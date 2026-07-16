@@ -28,7 +28,7 @@ const ihoSvc        = require('../services/ihoService');
 //         draft?, waveHeight?, forceRecompute? }
 // ─────────────────────────────────────────────────────────────────────────────
 exports.computeRoute = async (req, res) => {
-  const { origin, destination, draft, waveHeight, forceRecompute, bathyEngine } = req.body;
+  const { origin, destination, draft, waveHeight, forceRecompute, bathyEngine, maxJettyM } = req.body;
   if (!origin?.lat || !origin?.lon || !destination?.lat || !destination?.lon) {
     return res.status(400).json({ error: 'origin and destination with lat/lon required' });
   }
@@ -38,6 +38,7 @@ exports.computeRoute = async (req, res) => {
       waveHeight:    waveHeight   || 0,
       forceRecompute: !!forceRecompute,
       bathyEngine:   bathyEngine === 'batnas' ? 'batnas' : 'gebco',
+      maxJettyM:     maxJettyM    || 0,
     });
     res.json(result);
   } catch (e) {
@@ -57,18 +58,38 @@ exports.computeRoute = async (req, res) => {
 //   errors[]   – any failures
 // ─────────────────────────────────────────────────────────────────────────────
 exports.computeMultiRoute = async (req, res) => {
-  const {
-    places, draft, waveHeight, bathyEngine,
+  let {
+    places, draft, waveHeight, bathyEngine, maxJettyM,
     includeJetty = true,
     includeDepthProfile = true,
   } = req.body;
   if (!Array.isArray(places) || places.length < 2) {
     return res.status(400).json({ error: 'places[] with at least 2 entries required' });
   }
+
+  if (!draft) {
+    try {
+      const smallestVessel = await prisma.vessel.findFirst({
+        where: { draft: { not: null } },
+        orderBy: { capacityM3: 'asc' }
+      });
+      if (smallestVessel && smallestVessel.draft) {
+        draft = parseFloat(smallestVessel.draft);
+        console.log(`[MultiRoute] Draft tidak diberikan. Menggunakan draft kapal terkecil (${smallestVessel.name}): ${draft}m`);
+      } else {
+        draft = 6.5;
+      }
+    } catch (e) {
+      console.error("[MultiRoute] Gagal mengambil kapal terkecil dari database:", e);
+      draft = 6.5;
+    }
+  }
+
   const routeOpts = {
-    draft: draft || undefined,
+    draft: draft,
     waveHeight: waveHeight || 0,
     bathyEngine: bathyEngine === 'batnas' ? 'batnas' : 'gebco',
+    maxJettyM: maxJettyM || 0,
   };
   const results = [];
   const errors  = [];

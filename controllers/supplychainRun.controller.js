@@ -24,7 +24,6 @@ const {
   getDynamicOruCapex,
   computeWeatherLegReport,
   makeRouteKey,
-  UKC_CLEARANCE,
 } = require('../services/spatialRouteService');
 
 async function run(req, res) {
@@ -555,28 +554,39 @@ async function runUnified(req, res) {
         });
         if (jettyRows.length) {
           const topDraft = topResult?.['Draft (m)'] ?? null;
-          const UKC = UKC_CLEARANCE;
-          report.jetty = jettyRows.map(row => ({
-            locationName:  row.locationName,
-            landKm:        row.landKm,
-            jettyM:        row.jettyM,
-            berthDepth:    row.berthDepth,
-            requiredDepth: topDraft != null ? parseFloat((-(topDraft + UKC)).toFixed(2)) : null,
-            engineUsed:    row.engineUsed,
-          }));
+          let filteredRows = jettyRows;
+          if (topDraft != null) {
+              const expectedSafeD = -(topDraft + (topDraft * 0.10));
+              const expectedDraftStr = `draft:${expectedSafeD.toFixed(1)}`;
+              const selectedMap = new Map();
+              jettyRows.forEach(r => {
+                  if (!selectedMap.has(r.locationName) || r.cacheKey.includes(expectedDraftStr)) {
+                      selectedMap.set(r.locationName, r);
+                  }
+              });
+              filteredRows = Array.from(selectedMap.values());
+          }
+          report.jetty = filteredRows.map(row => ({
+              locationName:  row.locationName,
+              landKm:        row.landKm,
+              jettyM:        row.jettyM,
+              berthDepth:    row.berthDepth,
+              // Hitung UKC 10% langsung secara dinamis dari topDraft
+              requiredDepth: topDraft != null ? parseFloat((-(topDraft + (topDraft * 0.10))).toFixed(2)) : null,
+              engineUsed:    row.engineUsed,
+            }));
         }
       } catch (_) { /* non-fatal */ }
 
       // 3. Sea passage profiles from SpatialRouteCache
       if (spatialRoutes.length) {
         const topDraft = topResult?.['Draft (m)'] ?? null;
-        const UKC = UKC_CLEARANCE;
         const seaPassage = [];
         for (const leg of spatialRoutes) {
           const { origin, destination, distanceNm } = leg;
           let minDepth = null, maxDepth = null, ihoZones = null;
           try {
-            const cacheKey = makeRouteKey(origin, destination);
+            const cacheKey = makeRouteKey(origin, destination, topDraft);
             const cached = await prisma.spatialRouteCache.findUnique({ where: { routeKey: cacheKey } });
             if (cached) {
               minDepth = cached.minDepth;
@@ -584,7 +594,8 @@ async function runUnified(req, res) {
               ihoZones = Array.isArray(cached.weatherZones) ? cached.weatherZones : null;
             }
           } catch (_) { }
-          const requiredDepth = topDraft != null ? parseFloat((-(topDraft + UKC)).toFixed(2)) : null;
+          // Hitung UKC 10% langsung secara dinamis dari topDraft
+          const requiredDepth = topDraft != null ? parseFloat((-(topDraft + (topDraft * 0.10))).toFixed(2)) : null;
           const safe = (minDepth != null && requiredDepth != null) ? (minDepth <= requiredDepth) : null;
           seaPassage.push({ origin, destination, distanceNm, requiredDepth, minDepth, maxDepth, safe, ihoZones });
         }
@@ -674,6 +685,7 @@ async function runUnified(req, res) {
 
     const vesselCfg = vesselConfig || {};
     const engineConfig = {
+      maxJettyM: req.body.maxJettyM !== undefined ? parseFloat(req.body.maxJettyM) : 0,
       enforceSameVessel: vesselCfg.enforceSameVessel !== false,
       vesselNames: Array.isArray(vesselCfg.vesselNames) ? vesselCfg.vesselNames : undefined,
       shareTerminalORU: vesselCfg.shareTerminalORU !== false,
@@ -746,7 +758,7 @@ async function runUnified(req, res) {
           vessels, routes, oru, terminal,
           selectedLocations: locations, demandBBTUD: demand,
           params, inflationFactor, riskDB, geoMap,
-          weatherCacheByZone, spatialWaypointsMap,
+          weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
         });
         const topResult = results[0] || null;
         return saveAndRespond({ resultsObj: results, topResult, mode: 'single' });
@@ -755,7 +767,7 @@ async function runUnified(req, res) {
           vessels, routes, oru, terminal,
           selectedLocations: locations, demandBBTUD: demand,
           params, inflationFactor, geoMap,
-          weatherCacheByZone, spatialWaypointsMap,
+          weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
         });
         const topResult = results[0] || null;
         return saveAndRespond({ resultsObj: results, topResult, mode: 'single' });

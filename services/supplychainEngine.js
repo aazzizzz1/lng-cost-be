@@ -7,7 +7,8 @@
 // Holtrop & Mennen speed-loss model (imported from weatherService)
 const { calcSpeedLoss } = require('./weatherService');
 // Spatial route service: dynamic per-segment voyage hours (bathymetry-aware)
-const { computeDynamicVoyageHours } = require('./spatialRouteService');
+const { computeDynamicVoyageHours, computeRoute, makeRouteKey } = require('./spatialRouteService');
+const prisma = require('../config/db');
 
 // Twin-vessel probability logic:
 // - For each ratio (e.g., 50:50, 60:40...), split selectedLocations into two sets by combination count.
@@ -393,13 +394,14 @@ async function runSupplyChainModel(input) {
     vessels, routes, oru,
     terminal, selectedLocations, demandBBTUD,
     params, inflationFactor,
-    geoMap,
+    geoMap, berthData = {},
     spatialDistances, // optional Map: "Loc1|Loc2" → distanceNm from SpatialRouteCache
     weatherCacheByZone,   // optional: { 'Laut_Banda': {wave,wind}, ... } — Holtrop & Mennen
     spatialWaypointsMap,  // optional Map: "Loc1|Loc2" → { distanceNm } — spatial distance override
     numVessels = 1, // Python: cap_term divided by num_v
     isFeeder = false,
     resultLimit = 20,
+    maxJettyM,
   } = input;
 
   const tankSize  = TANK_SIZE_M3;
@@ -426,31 +428,126 @@ async function runSupplyChainModel(input) {
   const allLocations = [terminal, ...selectedLocations];
   const legHoursCache = await buildLegHoursCache(vesselAdj, allLocations, swMap, weatherCacheByZone);
 
-  for (const vessel of vesselAdj) {
-    const kapasitas_kapal = vessel.capacityM3;
+  let firstFeasibleIndex = -1; // Penanda kapal pertama yang lolos uji kelayakan
 
-    for (const route of allRoutes) {
+  for (let i = 0; i < vesselAdj.length; i++) {
+    const vessel = vesselAdj[i];
+    console.log(`\n[Engine] Memproses Kapal ke-${i+1}: ${vessel.name}, Draft: ${vessel.draft} m, Kapasitas: ${vessel.capacityM3} m3`);
+
+    // BLOKIR MUTLAK: Jika kapal tidak punya data draft, lewati! Jangan izinkan fallback garis lurus.
+    if (!vessel.draft || isNaN(parseFloat(vessel.draft))) {
+      console.warn(`[Engine Skip] Kapal ${vessel.name} dilewati karena tidak ada spesifikasi draft eksak.`);
+      continue;
+    }
+
+    // MEKANISME EARLY STOPPING: Berhenti setelah +2 kapal dari kapal yang pertama kali muat!
+    if (firstFeasibleIndex !== -1 && i > firstFeasibleIndex + 2) {
+      console.log(`[Engine] Stop di kapal ke-${i+1} (${vessel.name}) karena batas Look-Ahead +2 tercapai.`);
+      break; 
+    }
+
+    const kapasitas_kapal = vessel.capacityM3;
+    let vesselFeasible = false; // Flag penanda apakah kapal ini lolos syarat
+
+    for (const route of allRoutes) {
       const fullRoute = [terminal, ...route, terminal];
       let totalDistance = 0;
       let sailingTime = 0;
       const legs = []; // each entry: { dist, hours }
 
-      for (let i = 0; i < fullRoute.length - 1; i++) {
-        const origin = fullRoute[i];
-        const dest = fullRoute[i + 1];
-        // Prefer spatial waypoints distance, then sdMap, then DB table, then haversine
-        let dist;
-        if (swMap) {
-          const sw = swMap.get(`${origin}|${dest}`) || swMap.get(`${dest}|${origin}`);
-          if (sw && sw.distanceNm) dist = sw.distanceNm;
-        }
-        if (dist == null) dist = getDistanceNM(distanceMap, origin, dest, geoMap, sdMap);
-        if (!dist) { totalDistance = null; break; }
-        totalDistance += dist;
-        const legH = getLegHours(legHoursCache, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
-        sailingTime += legH;
-        legs.push({ dist, hours: legH });
-      }
+            // KODE BARU:
+      let combinedWaypoints = [];
+      let berthData = {}; // WADAH UNTUK MENYIMPAN KEDALAMAN BATNAS
+
+      for (let i = 0; i < fullRoute.length - 1; i++) {
+        const origin = fullRoute[i];
+        const dest = fullRoute[i + 1];
+        let dist = null;
+        let legWaypoints = [];
+
+        // 🌟 DYNAMIC A* ENGINE PANGGILAN LANGSUNG 🌟
+        if (geoMap && geoMap[origin] && geoMap[dest]) {
+          console.log(`  -> [Leg ${i+1}] ${origin} ke ${dest} | Draft: ${vessel.draft}m`);
+
+          try {
+            const rRes = await computeRoute(
+              { name: origin, lat: geoMap[origin].latitude, lon: geoMap[origin].longitude },
+              { name: dest,   lat: geoMap[dest].latitude,   lon: geoMap[dest].longitude },
+              { draft: vessel.draft, vesselId: vessel.id, vesselName: vessel.name, bathyEngine: 'batnas', weatherCacheByZone, maxJettyM }
+            );
+            if (rRes && rRes.distanceNm > 0) {
+              dist = rRes.distanceNm;
+              legWaypoints = rRes.waypoints || [];
+              // TANGKAP DATA BATNAS
+              if (rRes.berthOrigin) berthData[origin] = rRes.berthOrigin;
+              if (rRes.berthDest) berthData[dest] = rRes.berthDest;
+              console.log(`     ✅ A* Engine: ${rRes.fromCache ? 'CACHE DB' : 'HITUNG BARU'} | ${dist.toFixed(1)} NM | ${legWaypoints.length} waypoints`);
+            }
+          } catch (err) {
+            console.warn(`     ⚠️ A* Engine gagal: ${err.message} -> Menggunakan fallback swMap.`);
+          }
+        }
+
+        // Fallback jika A* gagal/tidak ada koordinat
+        if (dist == null) {
+          if (swMap) {
+            let sw = swMap.get(`${origin}|${dest}`);
+            let reversed = false;
+            if (!sw || !sw.distanceNm) {
+              sw = swMap.get(`${dest}|${origin}`);
+              reversed = true;
+            }
+            if (sw && sw.distanceNm) {
+              dist = sw.distanceNm; 
+              legWaypoints = reversed && sw.waypoints && sw.waypoints.length > 0 ? [...sw.waypoints].reverse() : (sw.waypoints || []);
+              if (!reversed) {
+                if (sw.berthOrigin) berthData[origin] = sw.berthOrigin;
+                if (sw.berthDest) berthData[dest] = sw.berthDest;
+              } else {
+                if (sw.berthDest) berthData[origin] = sw.berthDest;
+                if (sw.berthOrigin) berthData[dest] = sw.berthOrigin;
+              }
+              console.log(`     📦 Fallback swMap: ${dist.toFixed(1)} NM | ${legWaypoints.length} waypoints${reversed ? ' (dibalik)' : ''}`);
+
+              // 🔑 SIMPAN RUTE PER-KAPAL KE DATABASE (agar cache berisi data per vessel)
+              try {
+                const vesselKey = makeRouteKey(origin, dest, vessel.draft, vessel.name);
+                const dbRecord = {
+                  routeKey: vesselKey, origin, destination: dest,
+                  vesselId: vessel.id || null, vesselName: vessel.name || null,
+                  draft: parseFloat(vessel.draft),
+                  waypoints: legWaypoints,
+                  distanceNm: parseFloat(dist.toFixed(3)),
+                  minDepth: sw.minDepth || 0, maxDepth: sw.maxDepth || 0,
+                  engineUsed: sw.engineUsed || 'batnas',
+                  safeDepth: sw.safeDepth || 0,
+                  weatherZones: sw.weatherZones || []
+                };
+                await prisma.spatialRouteCache.upsert({ where: { routeKey: vesselKey }, update: dbRecord, create: dbRecord });
+                console.log(`     💾 Tersimpan ke DB: ${vesselKey}`);
+              } catch (dbErr) {
+                console.warn(`     ⚠️ Gagal simpan ke DB: ${dbErr.message}`);
+              }
+            }
+          }
+          if (dist == null) dist = getDistanceNM(distanceMap, origin, dest, geoMap, sdMap);
+        }
+        
+        if (!dist) { totalDistance = null; break; }
+        console.log(`     ✓ Leg selesai: ${origin} → ${dest} | Jarak: ${dist.toFixed(1)} NM | Waypoints: ${legWaypoints.length}\n`);
+        totalDistance += dist;
+
+        // Jahit Waypoints untuk Peta Frontend
+        if (combinedWaypoints.length > 0 && legWaypoints.length > 0) {
+          combinedWaypoints.push(...legWaypoints.slice(1));
+        } else if (legWaypoints.length > 0) {
+          combinedWaypoints.push(...legWaypoints);
+        }
+
+        const legH = getLegHours(legHoursCache, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
+        sailingTime += legH;
+        legs.push({ dist, hours: legH });
+      }
       if (totalDistance == null) continue;
 
       const totalLoadingTime = params.loading_hour * (route.length + 1);
@@ -465,35 +562,87 @@ async function runSupplyChainModel(input) {
       const nominal_capacity = max_fill / params.filling_pct;
 
       // CHECK 1: nominal_capacity <= kapasitas_kapal
-      if (nominal_capacity > kapasitas_kapal) continue;
+      if (nominal_capacity > kapasitas_kapal) {
+        console.log(`  -> [Gagal] Rute [${route.join('->')}] Nominal capacity (${nominal_capacity.toFixed(2)}) melebihi kapasitas kapal (${kapasitas_kapal}).`);
+        continue;
+      }
 
       const days_stock = working_volume_lngc / demand_m3_day;
       const voyages_year = 365 / days_stock;
       const Utilitasi_Factor_LNGC = (RTD * voyages_year / 365) * 100;
 
       // CHECK 2: utilisasi check
-      if (Utilitasi_Factor_LNGC > Batas_Maksimum_Utilisasi_LNGC) continue;
+      if (Utilitasi_Factor_LNGC > Batas_Maksimum_Utilisasi_LNGC) {
+        console.log(`  -> [Gagal] Rute [${route.join('->')}] Utilisasi (${Utilitasi_Factor_LNGC.toFixed(2)}%) melebihi batas maksimal (${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%).`);
+        continue;
+      }
+      
+      console.log(`  -> [Sukses] Rute [${route.join('->')}] memenuhi syarat! (Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%)`);
 
-      // CAPEX (Python: cap_locs + cap_term)
-      let cap_locs = 0;
-      let selected_storage_total = 0;
-      for (const loc of route) {
-        const demL_m3 = (demandBBTUD[loc] / 24.04) * 1000;
-        const s_st = roundUp((demL_m3 * RTD + buffer_day * demL_m3) * params.gross_storage_pct, tankSize);
-        selected_storage_total += s_st;
 
-        const tank_capex = (s_st / tankSize) * tankPrice * inflationFactor;
-        const oru_capex = oruMap.get(loc) || 0;
-        cap_locs += tank_capex + oru_capex;
-      }
+      // CAPEX (Python: cap_locs + cap_term)
+      let cap_locs = 0;
+      let selected_storage_total = 0;
+      for (const loc of route) {
+        const demL_m3 = (demandBBTUD[loc] / 24.04) * 1000;
+        const s_st = roundUp((demL_m3 * RTD + buffer_day * demL_m3) * params.gross_storage_pct, tankSize);
+        selected_storage_total += s_st;
 
-      // Terminal ORU (Python: capex_term_base inflated, divided by num_v for non-feeder)
-      let cap_term = 0;
-      if (!isFeeder && kapasitas_kapal < 20000) {
-        const capex_term_inflated = CAPEX_TERM_BASE * inflationFactor;
-        cap_term = capex_term_inflated / numVessels;
-      }
-      const total_capex = cap_locs + cap_term;
+        const tank_capex = (s_st / tankSize) * tankPrice * inflationFactor;
+        const oru_capex = oruMap.get(loc) || 0;
+        
+        // --- KODE BARU: CAPEX JETTY & TRESTLE LOKASI ---
+        const vessel_dwt = vessel.dwt || (kapasitas_kapal * 0.45);
+        const capex_jetty = 3000000 + (vessel_dwt * 100);
+
+        let capex_trestle = 0;
+        if (berthData[loc] && berthData[loc].shallowM !== undefined) {
+            // Menggunakan profiling kedalaman BATNAS murni
+            capex_trestle = (berthData[loc].shallowM * 15000) + 
+                            (berthData[loc].mediumM * 20000) + 
+                            (berthData[loc].deepM * 25000);
+        } else {
+            // Fallback statis
+            let panjang_trestle_m = (geoMap && geoMap[loc]) ? geoMap[loc].jettyM || 500 : 500;
+            let kedalaman_m = (geoMap && geoMap[loc]) ? geoMap[loc].berthDepth || 12 : 12;
+            let harga_per_meter = 15000;
+            if (kedalaman_m >= 20) harga_per_meter = 25000;
+            else if (kedalaman_m >= 10) harga_per_meter = 20000;
+            capex_trestle = panjang_trestle_m * harga_per_meter;
+        }
+        
+        cap_locs += tank_capex + oru_capex + capex_jetty + capex_trestle;
+      }
+
+      // Terminal ORU
+      let cap_term = 0;
+      if (!isFeeder && kapasitas_kapal < 20000) {
+        const capex_term_inflated = CAPEX_TERM_BASE * inflationFactor;
+        cap_term = capex_term_inflated / numVessels;
+      }
+      
+      // --- KODE BARU: CAPEX JETTY & TRESTLE UNTUK TERMINAL ---
+      let term_capex_trestle = 0;
+      if (berthData[terminal] && berthData[terminal].shallowM !== undefined) {
+          // Profiling BATNAS
+          term_capex_trestle = (berthData[terminal].shallowM * 15000) +
+                               (berthData[terminal].mediumM * 20000) +
+                               (berthData[terminal].deepM * 25000);
+      } else {
+          let term_trestle_m = (geoMap && geoMap[terminal]) ? geoMap[terminal].jettyM || 500 : 500;
+          let term_depth_m = (geoMap && geoMap[terminal]) ? geoMap[terminal].berthDepth || 12 : 12;
+          let term_harga_m = 15000;
+          if (term_depth_m >= 20) term_harga_m = 25000;
+          else if (term_depth_m >= 10) term_harga_m = 20000;
+          term_capex_trestle = term_trestle_m * term_harga_m;
+      }
+      
+      const term_vessel_dwt = vessel.dwt || (kapasitas_kapal * 0.45);
+      const term_capex_jetty = 3000000 + (term_vessel_dwt * 100);
+      
+      cap_term += term_capex_jetty + term_capex_trestle;
+
+      const total_capex = cap_locs + cap_term;
 
       const dem_tot_BBTUD = route.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
       const capex_usd_mmbtu = total_capex / (dem_tot_BBTUD * 1000 * 365 * Pyears);
@@ -572,11 +721,19 @@ async function runSupplyChainModel(input) {
         'Total OPEX (USD/MMBTU)': opex_usd_mmbtu,
         'Total Cost (USD/MMBTU)': total_cost,
         'Spokes': route.join(', '),
+        'Draft (m)': parseFloat(vessel.draft), // KUNCI PENTING: Kirim data Draft ke UI!
+        waypoints: combinedWaypoints // <-- KUNCI PENTING 2: Kirim Koordinat Jalur Laut agar peta bisa diklik!
       });
-    }
-  }
+      vesselFeasible = true; // Tandai bahwa kapal ini sukses melewati syarat kapasitas & utilitas
+    }
+    
+    // Jika kapal ini sukses dan merupakan kapal pertama yang muat, catat posisinya!
+    if (vesselFeasible && firstFeasibleIndex === -1) {
+      firstFeasibleIndex = i;
+    }
+  }
 
-  results.sort((a, b) => a['Total Cost (USD/MMBTU)'] - b['Total Cost (USD/MMBTU)']);
+  results.sort((a, b) => a['Total Cost (USD/MMBTU)'] - b['Total Cost (USD/MMBTU)']);
   return limitRows(results, resultLimit);
 }
 
@@ -584,13 +741,14 @@ async function runSupplyChainModel(input) {
 async function runSupplyChainModelRisk(input) {
   const {
     vessels, routes, oru, terminal, selectedLocations, demandBBTUD,
-    params, inflationFactor, riskDB, geoMap,
+    params, inflationFactor, riskDB, geoMap, berthData = {},
     spatialDistances,
     weatherCacheByZone,  // optional: Holtrop & Mennen speed
     spatialWaypointsMap, // optional Map: spatial distance override
     numVessels = 1, // Python: cap_term divided by num_v
     isFeeder = false,
     resultLimit = 20,
+    maxJettyM,
   } = input;
 
   const tankSize  = TANK_SIZE_M3;
@@ -622,29 +780,125 @@ async function runSupplyChainModelRisk(input) {
   const allLocations_risk = [terminal, ...selectedLocations];
   const legHoursCache_risk = await buildLegHoursCache(vesselAdj, allLocations_risk, swMap, weatherCacheByZone);
 
-  for (const vessel of vesselAdj) {
-    const kapasitas_kapal = vessel.capacityM3;
+  let firstFeasibleIndex = -1; 
 
-    for (const route of allRoutes) {
+  for (let i = 0; i < vesselAdj.length; i++) {
+    const vessel = vesselAdj[i];
+    console.log(`\n[Engine Risk] Memproses Kapal ke-${i+1}: ${vessel.name}, Draft: ${vessel.draft} m, Kapasitas: ${vessel.capacityM3} m3`);
+
+    // BLOKIR MUTLAK: Jika kapal tidak punya data draft, lewati! Jangan izinkan fallback garis lurus.
+    if (!vessel.draft || isNaN(parseFloat(vessel.draft))) {
+      console.warn(`[Engine Skip] Kapal ${vessel.name} dilewati karena tidak ada spesifikasi draft eksak.`);
+      continue;
+    }
+
+    if (firstFeasibleIndex !== -1 && i > firstFeasibleIndex + 2) {
+      console.log(`[Engine Risk] Stop di kapal ke-${i+1} (${vessel.name}) karena batas Look-Ahead +2 tercapai.`);
+      break; 
+    }
+
+    const kapasitas_kapal = vessel.capacityM3;
+    let vesselFeasible = false;
+
+    for (const route of allRoutes) {
       const fullRoute = [terminal, ...route, terminal];
       let totalDistance = 0;
       const legs = []; // each entry: { dist, hours } (hours WITHOUT risk multiplier)
 
-      for (let i = 0; i < fullRoute.length - 1; i++) {
-        const origin = fullRoute[i];
-        const dest = fullRoute[i + 1];
-        // Prefer spatial waypoints distance, then sdMap, then DB table, then haversine
-        let dist;
-        if (swMap) {
-          const sw = swMap.get(`${origin}|${dest}`) || swMap.get(`${dest}|${origin}`);
-          if (sw && sw.distanceNm) dist = sw.distanceNm;
-        }
-        if (dist == null) dist = getDistanceNM(distanceMap, origin, dest, geoMap, sdMap);
-        if (!dist) { totalDistance = null; break; }
-        totalDistance += dist;
-        const legH = getLegHours(legHoursCache_risk, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
-        legs.push({ dist, hours: legH });
-      }
+      // KODE BARU:
+            // KODE BARU:
+      let combinedWaypoints = [];
+      let berthData = {}; // WADAH UNTUK MENYIMPAN KEDALAMAN BATNAS
+
+      for (let i = 0; i < fullRoute.length - 1; i++) {
+        const origin = fullRoute[i];
+        const dest = fullRoute[i + 1];
+        let dist = null;
+        let legWaypoints = [];
+
+        // 🌟 DYNAMIC A* ENGINE PANGGILAN LANGSUNG 🌟
+        if (geoMap && geoMap[origin] && geoMap[dest]) {
+          console.log(`  -> [Leg ${i+1}] ${origin} ke ${dest} | Draft: ${vessel.draft}m`);
+
+          try {
+            const rRes = await computeRoute(
+              { name: origin, lat: geoMap[origin].latitude, lon: geoMap[origin].longitude },
+              { name: dest,   lat: geoMap[dest].latitude,   lon: geoMap[dest].longitude },
+              { draft: vessel.draft, vesselId: vessel.id, vesselName: vessel.name, bathyEngine: 'batnas', weatherCacheByZone, maxJettyM }
+            );
+            if (rRes && rRes.distanceNm > 0) {
+              dist = rRes.distanceNm;
+              legWaypoints = rRes.waypoints || [];
+              // TANGKAP DATA BATNAS
+              if (rRes.berthOrigin) berthData[origin] = rRes.berthOrigin;
+              if (rRes.berthDest) berthData[dest] = rRes.berthDest;
+              console.log(`     ✅ A* Engine (Risk): ${rRes.fromCache ? 'CACHE DB' : 'HITUNG BARU'} | ${dist.toFixed(1)} NM | ${legWaypoints.length} waypoints`);
+            }
+          } catch (err) {
+            console.warn(`     ⚠️ A* Engine (Risk) gagal: ${err.message} -> Menggunakan fallback swMap.`);
+          }
+        }
+
+        // Fallback jika A* gagal/tidak ada koordinat
+        if (dist == null) {
+          if (swMap) {
+            let sw = swMap.get(`${origin}|${dest}`);
+            let reversed = false;
+            if (!sw || !sw.distanceNm) {
+              sw = swMap.get(`${dest}|${origin}`);
+              reversed = true;
+            }
+            if (sw && sw.distanceNm) {
+              dist = sw.distanceNm; 
+              legWaypoints = reversed && sw.waypoints && sw.waypoints.length > 0 ? [...sw.waypoints].reverse() : (sw.waypoints || []);
+              if (!reversed) {
+                if (sw.berthOrigin) berthData[origin] = sw.berthOrigin;
+                if (sw.berthDest) berthData[dest] = sw.berthDest;
+              } else {
+                if (sw.berthDest) berthData[origin] = sw.berthDest;
+                if (sw.berthOrigin) berthData[dest] = sw.berthOrigin;
+              }
+              console.log(`     📦 Fallback swMap (Risk): ${dist.toFixed(1)} NM | ${legWaypoints.length} waypoints${reversed ? ' (dibalik)' : ''}`);
+
+              // 🔑 SIMPAN RUTE PER-KAPAL KE DATABASE
+              try {
+                const vesselKey = makeRouteKey(origin, dest, vessel.draft, vessel.name);
+                const dbRecord = {
+                  routeKey: vesselKey, origin, destination: dest,
+                  vesselId: vessel.id || null, vesselName: vessel.name || null,
+                  draft: parseFloat(vessel.draft),
+                  waypoints: legWaypoints,
+                  distanceNm: parseFloat(dist.toFixed(3)),
+                  minDepth: sw.minDepth || 0, maxDepth: sw.maxDepth || 0,
+                  engineUsed: sw.engineUsed || 'batnas',
+                  safeDepth: sw.safeDepth || 0,
+                  weatherZones: sw.weatherZones || []
+                };
+                await prisma.spatialRouteCache.upsert({ where: { routeKey: vesselKey }, update: dbRecord, create: dbRecord });
+                console.log(`     💾 Tersimpan ke DB: ${vesselKey}`);
+              } catch (dbErr) {
+                console.warn(`     ⚠️ Gagal simpan ke DB: ${dbErr.message}`);
+              }
+            }
+          }
+          if (dist == null) dist = getDistanceNM(distanceMap, origin, dest, geoMap, sdMap);
+        }
+        
+        if (!dist) { totalDistance = null; break; }
+        console.log(`     ✓ Leg selesai (Risk): ${origin} → ${dest} | Jarak: ${dist.toFixed(1)} NM | Waypoints: ${legWaypoints.length}\n`);
+        totalDistance += dist;
+
+        // Jahit Waypoints untuk Peta Frontend
+        if (combinedWaypoints.length > 0 && legWaypoints.length > 0) {
+          combinedWaypoints.push(...legWaypoints.slice(1));
+        } else if (legWaypoints.length > 0) {
+          combinedWaypoints.push(...legWaypoints);
+        }
+
+        const legH = getLegHours(legHoursCache, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
+        sailingTime += legH;
+        legs.push({ dist, hours: legH });
+      }
       if (totalDistance == null) continue;
 
       // Sailing time with risk
@@ -669,14 +923,22 @@ async function runSupplyChainModelRisk(input) {
       const nominal_capacity = max_fill / params.filling_pct;
 
       // CHECK 1: nominal_capacity <= kapasitas_kapal
-      if (nominal_capacity > kapasitas_kapal) continue;
+      if (nominal_capacity > kapasitas_kapal) {
+        console.log(`  -> [Gagal] Rute [${route.join('->')}] Nominal capacity (${nominal_capacity.toFixed(2)}) melebihi kapasitas kapal (${kapasitas_kapal}).`);
+        continue;
+      }
 
       const days_stock = working_volume_lngc / demand_m3_day;
       const voyages_year = 365 / days_stock;
       const Utilitasi_Factor_LNGC = (RTD * voyages_year / 365) * 100;
 
       // CHECK 2: utilisasi check
-      if (Utilitasi_Factor_LNGC > Batas_Maksimum_Utilisasi_LNGC) continue;
+      if (Utilitasi_Factor_LNGC > Batas_Maksimum_Utilisasi_LNGC) {
+        console.log(`  -> [Gagal] Rute [${route.join('->')}] Utilisasi (${Utilitasi_Factor_LNGC.toFixed(2)}%) melebihi batas maksimal (${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%).`);
+        continue;
+      }
+      
+      console.log(`  -> [Sukses] Rute [${route.join('->')}] memenuhi syarat! (Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%)`);
 
       // CAPEX with risk
       const risk_capex_6 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.6');
@@ -685,30 +947,74 @@ async function runSupplyChainModelRisk(input) {
       const impact_capex_start = (risk_capex_6 + risk_capex_7 + risk_capex_8) / 3 || 0;
       const impact_capex_end = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.1') || 0;
 
-      let total_capex = 0.0;
-      let selected_storage_total = 0;
+      let total_capex = 0.0;
+      let selected_storage_total = 0;
 
-      for (const loc of route) {
-        const gs_net = ((demandBBTUD[loc] / 24.04) * 1000) * RTD;
-        const gs_buffer = gs_net + (buffer_day * (demandBBTUD[loc] / 24.04) * 1000);
-        const net_storage = gs_buffer * params.gross_storage_pct;
-        const selected_storage = roundUp(net_storage, tankSize);
-        selected_storage_total += selected_storage;
+      for (const loc of route) {
+        const gs_net = ((demandBBTUD[loc] / 24.04) * 1000) * RTD;
+        const gs_buffer = gs_net + (buffer_day * (demandBBTUD[loc] / 24.04) * 1000);
+        const net_storage = gs_buffer * params.gross_storage_pct;
+        const selected_storage = roundUp(net_storage, tankSize);
+        selected_storage_total += selected_storage;
 
-        const tank_capex = (selected_storage / tankSize) * tankPrice * inflationFactor;
-        const oru_capex = oruMap.get(loc) || 0;
-        total_capex += tank_capex + (oru_capex * (1 + impact_capex_start));
-      }
+        const tank_capex = (selected_storage / tankSize) * tankPrice * inflationFactor;
+        const oru_capex = oruMap.get(loc) || 0;
 
-      let capex_terminal_risked = 0.0;
-      if (!isFeeder && kapasitas_kapal < 20000) {
-        const capex_term_inflated = CAPEX_TERM_BASE * inflationFactor;
-        capex_terminal_risked = (capex_term_inflated * (1 + impact_capex_end)) / numVessels;
-        total_capex += capex_terminal_risked;
-      }
+        // --- TAMBAHAN KODE: CAPEX JETTY & TRESTLE LOKASI (RISK) ---
+        const vessel_dwt = vessel.dwt || (kapasitas_kapal * 0.45);
+        const capex_jetty = 3000000 + (vessel_dwt * 100);
 
-      const dem_tot_BBTUD = route.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
-      const capex_usd_mmbtu = total_capex / (dem_tot_BBTUD * 1000 * 365 * Pyears);
+        let capex_trestle = 0;
+        if (berthData[loc] && berthData[loc].shallowM !== undefined) {
+            // Profiling kedalaman BATNAS murni
+            capex_trestle = (berthData[loc].shallowM * 15000) + 
+                            (berthData[loc].mediumM * 20000) + 
+                            (berthData[loc].deepM * 25000);
+        } else {
+            // Fallback statis
+            let panjang_trestle_m = (geoMap && geoMap[loc]) ? geoMap[loc].jettyM || 500 : 500;
+            let kedalaman_m = (geoMap && geoMap[loc]) ? geoMap[loc].berthDepth || 12 : 12;
+            let harga_per_meter = 15000;
+            if (kedalaman_m >= 20) harga_per_meter = 25000;
+            else if (kedalaman_m >= 10) harga_per_meter = 20000;
+            capex_trestle = panjang_trestle_m * harga_per_meter;
+        }
+
+        total_capex += tank_capex + ((oru_capex + capex_jetty + capex_trestle) * (1 + impact_capex_start));
+      }
+
+      let capex_terminal_risked = 0.0;
+      if (!isFeeder && kapasitas_kapal < 20000) {
+        const capex_term_inflated = CAPEX_TERM_BASE * inflationFactor;
+        capex_terminal_risked = (capex_term_inflated * (1 + impact_capex_end)) / numVessels;
+      }
+
+      // --- TAMBAHAN KODE: CAPEX JETTY & TRESTLE TERMINAL (RISK) ---
+      let term_capex_trestle = 0;
+      if (berthData[terminal] && berthData[terminal].shallowM !== undefined) {
+          // Profiling kedalaman BATNAS murni
+          term_capex_trestle = (berthData[terminal].shallowM * 15000) +
+                               (berthData[terminal].mediumM * 20000) +
+                               (berthData[terminal].deepM * 25000);
+      } else {
+          let term_trestle_m = (geoMap && geoMap[terminal]) ? geoMap[terminal].jettyM || 500 : 500;
+          let term_depth_m = (geoMap && geoMap[terminal]) ? geoMap[terminal].berthDepth || 12 : 12;
+          let term_harga_m = 15000;
+          if (term_depth_m >= 20) term_harga_m = 25000;
+          else if (term_depth_m >= 10) term_harga_m = 20000;
+          term_capex_trestle = term_trestle_m * term_harga_m;
+      }
+      
+      const term_vessel_dwt = vessel.dwt || (kapasitas_kapal * 0.45);
+      const term_capex_jetty = 3000000 + (term_vessel_dwt * 100);
+      
+      const capex_jetty_trestle_risked = (term_capex_jetty + term_capex_trestle) * (1 + impact_capex_end);
+      capex_terminal_risked += capex_jetty_trestle_risked;
+      
+      total_capex += capex_terminal_risked;
+
+      const dem_tot_BBTUD = route.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
+      const capex_usd_mmbtu = total_capex / (dem_tot_BBTUD * 1000 * 365 * Pyears);
 
       // OPEX with risk
       const risk_opex_6 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.6');
@@ -794,11 +1100,18 @@ async function runSupplyChainModelRisk(input) {
         'Total OPEX (USD/MMBTU)': opex_usd_mmbtu,
         'Total Cost (USD/MMBTU)': total_cost,
         'Spokes': route.join(', '),
+        'Draft (m)': parseFloat(vessel.draft), // KUNCI PENTING: Kirim data Draft ke UI!
+        waypoints: combinedWaypoints // <-- KUNCI PENTING 2: Kirim Koordinat Jalur Laut agar peta bisa diklik!
       });
-    }
-  }
+      vesselFeasible = true;
+    }
 
-  results.sort((a, b) => a['Total Cost (USD/MMBTU)'] - b['Total Cost (USD/MMBTU)']);
+    if (vesselFeasible && firstFeasibleIndex === -1) {
+      firstFeasibleIndex = i;
+    }
+  }
+
+  results.sort((a, b) => a['Total Cost (USD/MMBTU)'] - b['Total Cost (USD/MMBTU)']);
   return limitRows(results, resultLimit);
 }
 
@@ -2610,25 +2923,25 @@ async function runHubSpokeNVesselModel(input) {
  * PERBAIKAN 5: MENGIMPLEMENTASIKAN N-FEEDER SECARA UTUH
  */
 async function runHubSpokeNVesselModelRisk(input) {
-  const {
-    vessels, routes, oru, terminal,
-    selectedLocations: locs, demandBBTUD,
-    params, inflationFactor, riskDB, geoMap,
-    spatialDistances, spatialWaypointsMap, weatherCacheByZone,
-    numFeeders = 2,
-    enforceSameVessel = true,
-    vesselNames,
-  } = input;
+  const {
+    vessels, routes, oru, terminal,
+    selectedLocations: locs, demandBBTUD,
+    params, inflationFactor, riskDB, geoMap,
+    spatialDistances, spatialWaypointsMap, weatherCacheByZone,
+    numFeeders = 2,
+    enforceSameVessel = true,
+    vesselNames,
+  } = input;
 
-  if (!Array.isArray(locs) || locs.length === 0) {
-    const emptyResult = { mother: [], system: [] };
-    for (let i = 1; i <= numFeeders; i++) emptyResult[`feeder${i}`] = [];
-    return emptyResult;
-  }
+  if (!Array.isArray(locs) || locs.length === 0) {
+    const emptyResult = { mother: [], system: [] };
+    for (let i = 1; i <= numFeeders; i++) emptyResult[`feeder${i}`] = [];
+    return emptyResult;
+  }
 
-  // Jika cuma 1 atau 2, lempar ke fungsi yang sudah ada (efisiensi kecepatan A*)
-  if (numFeeders === 1) return runHubSpokeSingleModelRisk(input);
-  if (numFeeders === 2) return runHubSpokeTwoVesselModelRisk(input);
+  // PENGALIHAN LAMA DIHAPUS AGAR SEMUA JUMLAH KAPAL BERJALAN SECARA DINAMIS BERSAMA PETA
+  // if (numFeeders === 1) return runHubSpokeSingleModelRisk(input);
+  // if (numFeeders === 2) return runHubSpokeTwoVesselModelRisk(input);
 
   const total = [];
   const totCluster = locs.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
@@ -2645,7 +2958,7 @@ async function runHubSpokeNVesselModelRisk(input) {
       selectedLocations: [hub], demandBBTUD: { [hub]: totCluster }, // demand total
       params, inflationFactor, riskDB, geoMap,
       spatialDistances, weatherCacheByZone, spatialWaypointsMap,
-      numVessels: 1, isFeeder: false
+      numVessels: 1, isFeeder: false, maxJettyM
     });
     
     if (!motherRows.length) continue;
@@ -2753,11 +3066,12 @@ async function runHubSpokeNVesselModelRisk(input) {
   // Re-number scenarios sequentially
   top20.forEach((t, idx) => { t.row['No. Skenario'] = idx + 1; });
 
-  const result = { mother: [], system: [] };
-  for (let i = 1; i <= numFeeders; i++) result[`feeder${i}`] = [];
+  const result = { rankings: [], mother: [], system: [] }; // TAMBAH rankings
+  for (let i = 1; i <= numFeeders; i++) result[`feeder${i}`] = [];
 
-  for (const { row, feederCombo, rm } of top20) {
-    result.system.push(row);
+  for (const { row, feederCombo, rm } of top20) {
+    result.rankings.push(row); // PENTING: Untuk dibaca oleh sidebar UI Frontend!
+    result.system.push(row);
     
     const mRow = { 'No. Skenario': row['No. Skenario'], 'Skenario Hub': row['Skenario Hub'] };
     for (const [k, v] of Object.entries(rm)) mRow[k] = v;

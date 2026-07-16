@@ -201,6 +201,7 @@ model Vessel {
   gt                  Float?   // Gross Tonnage (for port tariff calculation)
   dwt                 Float?   // Deadweight Tonnage
   capexUSD            Float?   // Vessel acquisition CAPEX (USD)
+  spatialRouteCaches  SpatialRouteCache[]
   createdAt           DateTime @default(now())
 }
 
@@ -460,9 +461,16 @@ model InfraLibrary {
 // Cached A* computed sea-route between two berthing points
 model SpatialRouteCache {
   id              Int      @id @default(autoincrement())
-  routeKey        String   @unique  // SHA256(origin|destination)
+  routeKey        String   @unique  // Plaintext: Origin|Destination|VesselName|Draft
   origin          String
   destination     String
+  
+  // Vessel relations
+  vesselId        Int?
+  vessel          Vessel?  @relation(fields: [vesselId], references: [id], onDelete: Cascade)
+  vesselName      String?
+  draft           Float?
+
   // waypoints: [[lat, lon], ...] of the smoothed sea-path
   waypoints       Json
   distanceNm      Float
@@ -482,7 +490,8 @@ model SpatialRouteCache {
 // Per-location jetty / berthing infrastructure report
 model JettyBerthReport {
   id           Int      @id @default(autoincrement())
-  locationName String   @unique
+  cacheKey     String   @unique
+  locationName String
   origLat      Float
   origLon      Float
   shoreLat     Float    @default(0)
