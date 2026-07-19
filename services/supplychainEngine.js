@@ -563,7 +563,7 @@ async function runSupplyChainModel(input) {
 
       // CHECK 1: nominal_capacity <= kapasitas_kapal
       if (nominal_capacity > kapasitas_kapal) {
-        console.log(`  -> [Gagal] Rute [${route.join('->')}] Nominal capacity (${nominal_capacity.toFixed(2)}) melebihi kapasitas kapal (${kapasitas_kapal}).`);
+        console.log(`  -> [Gagal] Rute [${route.join('->')}] Muatan (${nominal_capacity.toFixed(2)}) / Kapasitas (${kapasitas_kapal}) | Utilitas: ${((nominal_capacity/kapasitas_kapal)*100).toFixed(2)}%`);
         continue;
       }
 
@@ -577,7 +577,7 @@ async function runSupplyChainModel(input) {
         continue;
       }
       
-      console.log(`  -> [Sukses] Rute [${route.join('->')}] memenuhi syarat! (Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%)`);
+      console.log(`  -> [Sukses] Rute [${route.join('->')}] Muatan (${nominal_capacity.toFixed(2)}) / Kapasitas (${kapasitas_kapal}) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
 
 
       // CAPEX (Python: cap_locs + cap_term)
@@ -722,7 +722,8 @@ async function runSupplyChainModel(input) {
         'Total Cost (USD/MMBTU)': total_cost,
         'Spokes': route.join(', '),
         'Draft (m)': parseFloat(vessel.draft), // KUNCI PENTING: Kirim data Draft ke UI!
-        waypoints: combinedWaypoints // <-- KUNCI PENTING 2: Kirim Koordinat Jalur Laut agar peta bisa diklik!
+        waypoints: combinedWaypoints, // <-- KUNCI PENTING 2: Kirim Koordinat Jalur Laut agar peta bisa diklik!
+        berthData: berthData // <-- KUNCI PENTING 3: Kirim Koordinat Sandar Kapal Aktual!
       });
       vesselFeasible = true; // Tandai bahwa kapal ini sukses melewati syarat kapasitas & utilitas
     }
@@ -924,7 +925,7 @@ async function runSupplyChainModelRisk(input) {
 
       // CHECK 1: nominal_capacity <= kapasitas_kapal
       if (nominal_capacity > kapasitas_kapal) {
-        console.log(`  -> [Gagal] Rute [${route.join('->')}] Nominal capacity (${nominal_capacity.toFixed(2)}) melebihi kapasitas kapal (${kapasitas_kapal}).`);
+        console.log(`  -> [Gagal] Rute [${route.join('->')}] Muatan (${nominal_capacity.toFixed(2)}) / Kapasitas (${kapasitas_kapal}) | Utilitas: ${((nominal_capacity/kapasitas_kapal)*100).toFixed(2)}%`);
         continue;
       }
 
@@ -938,7 +939,7 @@ async function runSupplyChainModelRisk(input) {
         continue;
       }
       
-      console.log(`  -> [Sukses] Rute [${route.join('->')}] memenuhi syarat! (Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%)`);
+      console.log(`  -> [Sukses] Rute [${route.join('->')}] Muatan (${nominal_capacity.toFixed(2)}) / Kapasitas (${kapasitas_kapal}) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
 
       // CAPEX with risk
       const risk_capex_6 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.6');

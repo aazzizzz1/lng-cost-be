@@ -125,6 +125,8 @@ exports.computeMultiRoute = async (req, res) => {
         try {
           const rpt = await spatialSvc.computeJettyReport(pl.name, pl.lat, pl.lon, routeOpts);
           jettyReports[pl.name] = {
+            origLat:    pl.lat,
+            origLon:    pl.lon,
             landKm:     rpt.landKm,
             jettyM:     rpt.jettyM,
             berthDepth: rpt.berthDepth,

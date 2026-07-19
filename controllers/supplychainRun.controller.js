@@ -549,34 +549,36 @@ async function runUnified(req, res) {
       // 2. Jetty / coastal infrastructure for all locations
       const allLocationNames = [...new Set([...terminals, ...(Array.isArray(locations) ? locations : [])])];
       try {
-        const jettyRows = await prisma.jettyBerthReport.findMany({
-          where: { locationName: { in: allLocationNames } },
-        });
-        if (jettyRows.length) {
-          const topDraft = topResult?.['Draft (m)'] ?? null;
-          let filteredRows = jettyRows;
-          if (topDraft != null) {
-              const expectedSafeD = -(topDraft + (topDraft * 0.10));
-              const expectedDraftStr = `draft:${expectedSafeD.toFixed(1)}`;
-              const selectedMap = new Map();
-              jettyRows.forEach(r => {
-                  if (!selectedMap.has(r.locationName) || r.cacheKey.includes(expectedDraftStr)) {
-                      selectedMap.set(r.locationName, r);
-                  }
-              });
-              filteredRows = Array.from(selectedMap.values());
+        // Flatten all result rows across any engine output shape (array, N-vessel, hub-spoke)
+        let _allResultRows = [];
+        if (Array.isArray(resultsObj)) {
+          _allResultRows = resultsObj;
+        } else if (resultsObj && typeof resultsObj === 'object') {
+          for (const key of Object.keys(resultsObj)) {
+            if (Array.isArray(resultsObj[key])) _allResultRows.push(...resultsObj[key]);
           }
-          report.jetty = filteredRows.map(row => ({
-              locationName:  row.locationName,
-              landKm:        row.landKm,
-              jettyM:        row.jettyM,
-              berthDepth:    row.berthDepth,
-              // Hitung UKC 10% langsung secara dinamis dari topDraft
-              requiredDepth: topDraft != null ? parseFloat((-(topDraft + (topDraft * 0.10))).toFixed(2)) : null,
-              engineUsed:    row.engineUsed,
-            }));
         }
-      } catch (_) { /* non-fatal */ }
+        const allVesselNames = [...new Set(_allResultRows.map(r =>
+          r['Nama Kapal'] || r['M_Nama Kapal'] || r['F1_Nama Kapal']
+        ).filter(Boolean))];
+        const jettyWhere = { locationName: { in: allLocationNames } };
+        if (allVesselNames.length > 0) jettyWhere.vesselName = { in: allVesselNames };
+        const jettyRows = await prisma.jettyBerthReport.findMany({ where: jettyWhere });
+        report.jetty = jettyRows.map(row => ({
+            locationName:  row.locationName,
+            vesselName:    row.vesselName,
+            landKm:        row.landKm,
+            jettyM:        row.jettyM,
+            berthDepth:    row.berthDepth,
+            berthLat:      row.berthLat,
+            berthLon:      row.berthLon,
+            origLat:       row.origLat,
+            origLon:       row.origLon,
+            safeDepth:     row.safeDepth,
+            requiredDepth: row.draft != null ? parseFloat((-(row.draft + (row.draft * 0.10))).toFixed(2)) : null,
+            engineUsed:    row.engineUsed,
+        }));
+      } catch (err) { console.error('[Report] Gagal generate jetty array:', err.message); }
 
       // 3. Sea passage profiles from SpatialRouteCache
       if (spatialRoutes.length) {

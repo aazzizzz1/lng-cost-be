@@ -1016,10 +1016,36 @@ async function computeRoute(origin, destination, options = {}) {
       maxDepth: mx === -Infinity ? 0 : parseFloat(mx.toFixed(3)), // Ubah ke 3
       engineUsed: options.bathyEngine,
       safeDepth: parseFloat(finalSafeD.toFixed(3)), // Ubah ke 3
-      weatherZones
+      weatherZones,
+      berthOrigin: bOrig,
+      berthDest: bDest
     };
 
-    try { await prisma.spatialRouteCache.upsert({ where: { routeKey: key }, update: dbRecord, create: dbRecord }); } catch (e) { console.error('[SpatialRoute] DB upsert error:', e.message); }
+    try { 
+      await prisma.spatialRouteCache.upsert({ where: { routeKey: key }, update: dbRecord, create: dbRecord }); 
+      
+      // ⚡ SIMPAN KE JETTY BERTH REPORT DENGAN SKEMA BARU: NamaLokasi|NamaKapal|Draft ⚡
+      if (bOrig) {
+        const jKey = `${origin.name}|${options.vesselName || 'Unknown'}|${parseFloat(vesselDraft).toFixed(2)}`;
+        const jOrig = {
+          cacheKey: jKey, locationName: origin.name, vesselName: options.vesselName || 'Unknown', draft: vesselDraft, weatherZones: weatherZones,
+          origLat: origin.lat, origLon: origin.lon, shoreLat: origin.lat, shoreLon: origin.lon,
+          berthLat: bOrig.berthLat, berthLon: bOrig.berthLon, landKm: parseFloat(bOrig.landKm.toFixed(3)), jettyM: parseFloat(bOrig.jettyM.toFixed(3)),
+          berthDepth: parseFloat(bOrig.berthDepth.toFixed(3)), safeDepth: parseFloat(bOrig.safeD.toFixed(3)), status, engineUsed: options.bathyEngine
+        };
+        await prisma.jettyBerthReport.upsert({ where: { cacheKey: jKey }, update: jOrig, create: jOrig });
+      }
+      if (bDest) {
+        const jKey = `${destination.name}|${options.vesselName || 'Unknown'}|${parseFloat(vesselDraft).toFixed(2)}`;
+        const jDest = {
+          cacheKey: jKey, locationName: destination.name, vesselName: options.vesselName || 'Unknown', draft: vesselDraft, weatherZones: weatherZones,
+          origLat: destination.lat, origLon: destination.lon, shoreLat: destination.lat, shoreLon: destination.lon,
+          berthLat: bDest.berthLat, berthLon: bDest.berthLon, landKm: parseFloat(bDest.landKm.toFixed(3)), jettyM: parseFloat(bDest.jettyM.toFixed(3)),
+          berthDepth: parseFloat(bDest.berthDepth.toFixed(3)), safeDepth: parseFloat(bDest.safeD.toFixed(3)), status, engineUsed: options.bathyEngine
+        };
+        await prisma.jettyBerthReport.upsert({ where: { cacheKey: jKey }, update: jDest, create: jDest });
+      }
+    } catch (e) { console.error('[SpatialRoute] DB upsert error:', e.message); }
 
     const res = { ...dbRecord, status, fromCache: false };
     if (_res) _res(res); return res;
@@ -1045,7 +1071,7 @@ async function computeJettyReport(locationName, lat, lon, options = {}) {
   // ⚡ [TAMBAHKAN BLOK INI] MEMBACA CACHE PELABUHAN ⚡
   if (!options.forceRecompute) {
     try {
-      const cachedJetty = await prisma.jettyBerthReport.findUnique({ where: { locationName } });
+      const cachedJetty = await prisma.jettyBerthReport.findFirst({ where: { locationName } });
       if (cachedJetty) {
         return { ...cachedJetty, landM: parseFloat((cachedJetty.landKm * 1000).toFixed(0)), fromCache: true };
       }

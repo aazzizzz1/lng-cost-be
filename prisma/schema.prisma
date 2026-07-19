@@ -492,6 +492,9 @@ model JettyBerthReport {
   id           Int      @id @default(autoincrement())
   cacheKey     String   @unique
   locationName String
+  vesselName   String?
+  draft        Float?
+  weatherZones Json?
   origLat      Float
   origLon      Float
   shoreLat     Float    @default(0)
