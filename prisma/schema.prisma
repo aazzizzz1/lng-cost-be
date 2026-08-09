@@ -19,10 +19,22 @@ model User {
   email    String  @unique
   password String
   role     String  @default("user")
+  // NEW: division/department, e.g. "Commercial", "Business Development", "Engineering"
+  // Used to scope visibility of Capex Requests to interested parties only.
+  division String?
   refreshToken String?
   createdAt DateTime @default(now())
   // NEW: each user can own many projects
   projects Project[]
+
+  // NEW: Capex Request relations
+  capexRequestsCreated  CapexRequest[]        @relation("CapexRequester")
+  capexRequestsAssigned CapexRequest[]        @relation("CapexEngineer")
+  capexRequestsKadep    CapexRequest[]        @relation("CapexKadep")
+  capexRequestsKadiv    CapexRequest[]        @relation("CapexKadiv")
+  capexRequestComments  CapexRequestComment[]
+  capexRequestHistory   CapexRequestHistory[]
+  notifications         Notification[]
 }
 
 model Project {
@@ -49,6 +61,8 @@ model Project {
   unitPrices        UnitPrice[]        // NEW: back-relation for UnitPrice.project
   // NEW: back relation for ConstructionCost.referenceProject
   referencedByConstructionCosts ConstructionCost[] @relation("ConstructionCostReferenceProject")
+  // NEW: back relation for CapexRequest.linkedProject (final archived result of a request)
+  capexRequests     CapexRequest[]
 }
 
 model ConstructionCost {
@@ -523,4 +537,116 @@ model WeatherZoneCache {
   updatedAt DateTime @updatedAt
 
   @@unique([zone, month, year])
+}
+
+// ============================
+// CAPEX REQUEST MODULE
+// Commercial/Business Development -> Engineering workflow with
+// review, assignment, internal work, dual approval (Kadep -> Kadiv),
+// comments, approval-progress history and notifications.
+// ============================
+
+model CapexRequest {
+  id        Int    @id @default(autoincrement())
+  requestNo String @unique // e.g. CR-2026-0001
+
+  // --- Input Request (per spec) ---
+  jenisPekerjaan        String  // FS, Pre-FEED, FEED, FID, Lainnya
+  jenisPekerjaanLainnya String? // free text when jenisPekerjaan = "Lainnya"
+  infrastruktur         String
+  projectName           String
+  scope                 String
+  projectInformation    String?
+  technicalBasicData    Json?   // free-form technical basic data key/value
+  volume                Float?
+  satuanVolume          String?
+  location              String
+  targetCompletion      DateTime?
+  // documents: [{ fileName, originalName, url, mimeType, size, uploadedAt }]
+  documents             Json    @default("[]")
+
+  // --- Workflow status ---
+  // SUBMITTED -> RETURNED | ASSIGNED -> IN_PROGRESS -> INTERNAL_REVIEW -> SUBMITTED_TO_KADEP
+  // -> KADEP_REJECTED(rework) | KADEP_APPROVED -> SUBMITTED_TO_KADIV
+  // -> KADIV_REJECTED(rework) | FINAL_APPROVED -> ARCHIVED
+  status String @default("SUBMITTED")
+
+  requester   User @relation("CapexRequester", fields: [requesterId], references: [id])
+  requesterId Int
+
+  assignedEngineer   User? @relation("CapexEngineer", fields: [assignedEngineerId], references: [id])
+  assignedEngineerId Int?
+
+  kadepReviewer   User?     @relation("CapexKadep", fields: [kadepId], references: [id])
+  kadepId         Int?
+  kadepDecisionAt DateTime?
+  kadepNote       String?
+
+  kadivReviewer   User?     @relation("CapexKadiv", fields: [kadivId], references: [id])
+  kadivId         Int?
+  kadivDecisionAt DateTime?
+  kadivNote       String?
+
+  returnNote String? // reason when returned to requester as incomplete
+
+  // link to the resulting CAPEX/OPEX project once finalized (report -> library/archive)
+  linkedProject   Project? @relation(fields: [linkedProjectId], references: [id], onDelete: SetNull)
+  linkedProjectId Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  comments      CapexRequestComment[]
+  history       CapexRequestHistory[]
+  notifications Notification[]
+
+  @@index([requesterId])
+  @@index([assignedEngineerId])
+  @@index([status])
+}
+
+// Communication log — comments stored per request, visible to interested parties
+model CapexRequestComment {
+  id         Int          @id @default(autoincrement())
+  request    CapexRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  requestId  Int
+  author     User         @relation(fields: [authorId], references: [id])
+  authorId   Int
+  message    String
+  createdAt  DateTime     @default(now())
+
+  @@index([requestId])
+}
+
+// Approval / progress tracking (audit trail of every workflow transition)
+model CapexRequestHistory {
+  id         Int          @id @default(autoincrement())
+  request    CapexRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  requestId  Int
+  action     String       // SUBMITTED, RETURNED, ASSIGNED, STATUS_CHANGE, KADEP_APPROVE, KADEP_REJECT, KADIV_APPROVE, KADIV_REJECT, ARCHIVED, COMMENT...
+  fromStatus String?
+  toStatus   String?
+  actor      User?        @relation(fields: [actorId], references: [id])
+  actorId    Int?
+  note       String?
+  createdAt  DateTime     @default(now())
+
+  @@index([requestId])
+}
+
+// In-app notification (email is a best-effort side-channel, not the primary workflow)
+model Notification {
+  id        Int           @id @default(autoincrement())
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    Int
+  request   CapexRequest? @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  requestId Int?
+  type      String        // STATUS_CHANGE, ASSIGNED, COMMENT, RETURNED, KADEP_DECISION, KADIV_DECISION, FINAL_APPROVED...
+  message   String
+  isRead    Boolean       @default(false)
+  emailSent Boolean       @default(false)
+  createdAt DateTime      @default(now())
+
+  @@index([userId, isRead])
+  @@index([requestId])
 }

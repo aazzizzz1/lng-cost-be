@@ -521,7 +521,9 @@ async function runSupplyChainModel(input) {
                   minDepth: sw.minDepth || 0, maxDepth: sw.maxDepth || 0,
                   engineUsed: sw.engineUsed || 'batnas',
                   safeDepth: sw.safeDepth || 0,
-                  weatherZones: sw.weatherZones || []
+                  weatherZones: sw.weatherZones || [],
+                  berthOrigin: sw.berthOrigin || null,
+                  berthDest: sw.berthDest || null
                 };
                 await prisma.spatialRouteCache.upsert({ where: { routeKey: vesselKey }, update: dbRecord, create: dbRecord });
                 console.log(`     💾 Tersimpan ke DB: ${vesselKey}`);
@@ -583,6 +585,10 @@ async function runSupplyChainModel(input) {
       // CAPEX (Python: cap_locs + cap_term)
       let cap_locs = 0;
       let selected_storage_total = 0;
+      
+      let total_jetty_capex = 0;
+      let total_trestle_capex = 0;
+
       for (const loc of route) {
         const demL_m3 = (demandBBTUD[loc] / 24.04) * 1000;
         const s_st = roundUp((demL_m3 * RTD + buffer_day * demL_m3) * params.gross_storage_pct, tankSize);
@@ -611,6 +617,8 @@ async function runSupplyChainModel(input) {
             capex_trestle = panjang_trestle_m * harga_per_meter;
         }
         
+        total_jetty_capex += capex_jetty;
+        total_trestle_capex += capex_trestle;
         cap_locs += tank_capex + oru_capex + capex_jetty + capex_trestle;
       }
 
@@ -640,6 +648,8 @@ async function runSupplyChainModel(input) {
       const term_vessel_dwt = vessel.dwt || (kapasitas_kapal * 0.45);
       const term_capex_jetty = 3000000 + (term_vessel_dwt * 100);
       
+      total_jetty_capex += term_capex_jetty;
+      total_trestle_capex += term_capex_trestle;
       cap_term += term_capex_jetty + term_capex_trestle;
 
       const total_capex = cap_locs + cap_term;
@@ -667,26 +677,27 @@ async function runSupplyChainModel(input) {
 
       // Port cost: dynamic when vessel has GT (Python hitung_biaya_pelabuhan),
       // otherwise fall back to static DB fields.
-      let portLTP, portDelay;
-      if (vessel.gt) {
-        const pc = hitungBiayaPelabuhan(vessel.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
-        portLTP  = pc.ltp;
-        portDelay = pc.delay;
-      } else {
-        portLTP  = vessel.portCostLTP;
-        portDelay = vessel.portCostDelay;
-      }
-      // Python: (1 + N_spokes) port calls per voyage × voyages_year
-      const port_cost = voyages_year * (1 + route.length) * (portLTP + portDelay);
 
-      const rent_cost = vessel.rentPerDayUSD * 365;
+      let portLTP, portDelay;
+      if (vessel.gt) {
+        const pc = hitungBiayaPelabuhan(vessel.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
+        portLTP  = pc.ltp;
+        portDelay = pc.delay;
+      } else {
+        portLTP  = vessel.portCostLTP * inflationFactor;
+        portDelay = vessel.portCostDelay * inflationFactor;
+      }
+      // Python: (1 + N_spokes) port calls per voyage × voyages_year
+      const port_cost = voyages_year * (1 + route.length) * (portLTP + portDelay);
 
-      const op_locs = cap_locs * 0.05;
-      const op_term = cap_term * 0.05;
-      const total_opex = lng_fuel_cost + port_cost + rent_cost + op_locs + op_term;
+      const rent_cost = vessel.rentPerDayUSD * 365 * inflationFactor;
 
-      const opex_usd_mmbtu = total_opex / (dem_tot_BBTUD * 1000 * 365);
-      const total_cost = capex_usd_mmbtu + opex_usd_mmbtu;
+      const op_locs = cap_locs * 0.05;
+      const op_term = cap_term * 0.05;
+      const total_opex = lng_fuel_cost + port_cost + rent_cost + op_locs + op_term;
+
+      const opex_usd_mmbtu = total_opex / (dem_tot_BBTUD * 1000 * 365);
+      const total_cost = capex_usd_mmbtu + opex_usd_mmbtu;
 
       globalScenarioId += 1;
       results.push({
@@ -720,6 +731,10 @@ async function runSupplyChainModel(input) {
         'Total OPEX (USD/year)': total_opex,
         'Total OPEX (USD/MMBTU)': opex_usd_mmbtu,
         'Total Cost (USD/MMBTU)': total_cost,
+        'Jetty CAPEX (USD)': total_jetty_capex,
+        'Jetty OPEX (USD/year)': total_jetty_capex * 0.05,
+        'Trestle CAPEX (USD)': total_trestle_capex,
+        'Trestle OPEX (USD/year)': total_trestle_capex * 0.05,
         'Spokes': route.join(', '),
         'Draft (m)': parseFloat(vessel.draft), // KUNCI PENTING: Kirim data Draft ke UI!
         waypoints: combinedWaypoints, // <-- KUNCI PENTING 2: Kirim Koordinat Jalur Laut agar peta bisa diklik!
@@ -735,53 +750,53 @@ async function runSupplyChainModel(input) {
   }
 
   results.sort((a, b) => a['Total Cost (USD/MMBTU)'] - b['Total Cost (USD/MMBTU)']);
-  return limitRows(results, resultLimit);
+  return limitRows(results, resultLimit);
 }
 
 // --- RISK-AWARE SINGLE VESSEL ENGINE (SAME REFACTOR) ---
 async function runSupplyChainModelRisk(input) {
-  const {
-    vessels, routes, oru, terminal, selectedLocations, demandBBTUD,
-    params, inflationFactor, riskDB, geoMap, berthData = {},
-    spatialDistances,
-    weatherCacheByZone,  // optional: Holtrop & Mennen speed
-    spatialWaypointsMap, // optional Map: spatial distance override
-    numVessels = 1, // Python: cap_term divided by num_v
-    isFeeder = false,
-    resultLimit = 20,
+  const {
+    vessels, routes, oru, terminal, selectedLocations, demandBBTUD,
+    params, inflationFactor, riskDB, geoMap, berthData = {},
+    spatialDistances,
+    weatherCacheByZone,  // optional: Holtrop & Mennen speed
+    spatialWaypointsMap, // optional Map: spatial distance override
+    numVessels = 1, // Python: cap_term divided by num_v
+    isFeeder = false,
+    resultLimit = 20,
     maxJettyM,
-  } = input;
+  } = input;
 
-  const tankSize  = TANK_SIZE_M3;
-  const tankPrice = TANK_PRICE_USD;
-  const distanceMap = buildDistanceMap(routes);
-  const sdMap = spatialDistances instanceof Map ? spatialDistances : null;
-  const swMap = spatialWaypointsMap instanceof Map ? spatialWaypointsMap : null;
-  const CAPEX_TERM_BASE = 3678949.0; // Baseline ORF/Terminal (Badak NGL Bontang)
-  const oruMap = new Map(oru.map(o => [o.plantName.trim(), o.fixCapexUSD * inflationFactor]));
-  // Python: NO inflation on rent/port. Only tank CAPEX uses inflationFactor.
-  const vesselAdj = vessels.slice().sort((a, b) => a.capacityM3 - b.capacityM3);
+  const tankSize  = TANK_SIZE_M3;
+  const tankPrice = TANK_PRICE_USD;
+  const distanceMap = buildDistanceMap(routes);
+  const sdMap = spatialDistances instanceof Map ? spatialDistances : null;
+  const swMap = spatialWaypointsMap instanceof Map ? spatialWaypointsMap : null;
+  const CAPEX_TERM_BASE = 3678949.0; // Baseline ORF/Terminal (Badak NGL Bontang)
+  const oruMap = new Map(oru.map(o => [o.plantName.trim(), o.fixCapexUSD * inflationFactor]));
+  // Python: NO inflation on rent/port. Only tank CAPEX uses inflationFactor.
+  const vesselAdj = vessels.slice().sort((a, b) => a.capacityM3 - b.capacityM3);
 
-  const allRoutes = permutations(selectedLocations);
-  const results = [];
-  const SCF_LNG = params.scf_lng;
-  const SCF_MGO = params.scf_mgo;
-  const Pyears = params.Penyaluran || 20;
-  const totalDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
-  let globalScenarioId = 0;
+  const allRoutes = permutations(selectedLocations);
+  const results = [];
+  const SCF_LNG = params.scf_lng;
+  const SCF_MGO = params.scf_mgo;
+  const Pyears = params.Penyaluran || 20;
+  const totalDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
+  let globalScenarioId = 0;
 
-  const Batas_Maksimum_Utilisasi_LNGC = ((365 - params.maintenance_days) / 365) * 100;
+  const Batas_Maksimum_Utilisasi_LNGC = ((365 - params.maintenance_days) / 365) * 100;
 
-  // Risk impacts
-  const im_s = getRiskImpact(riskDB, 'P2_Durasi', 'II.3');
-  const impact_lt_II2 = getRiskImpact(riskDB, 'P2_Durasi', 'II.2');
-  const impact_lt_II5 = getRiskImpact(riskDB, 'P2_Durasi', 'II.5');
+  // Risk impacts
+  const im_s = getRiskImpact(riskDB, 'P2_Durasi', 'II.3');
+  const impact_lt_II2 = getRiskImpact(riskDB, 'P2_Durasi', 'II.2');
+  const impact_lt_II5 = getRiskImpact(riskDB, 'P2_Durasi', 'II.5');
 
-  // Pre-compute per-leg voyage hours using spatial waypoints when available
-  const allLocations_risk = [terminal, ...selectedLocations];
-  const legHoursCache_risk = await buildLegHoursCache(vesselAdj, allLocations_risk, swMap, weatherCacheByZone);
+  // Pre-compute per-leg voyage hours using spatial waypoints when available
+  const allLocations_risk = [terminal, ...selectedLocations];
+  const legHoursCache_risk = await buildLegHoursCache(vesselAdj, allLocations_risk, swMap, weatherCacheByZone);
 
-  let firstFeasibleIndex = -1; 
+  let firstFeasibleIndex = -1; 
 
   for (let i = 0; i < vesselAdj.length; i++) {
     const vessel = vesselAdj[i];
@@ -802,11 +817,11 @@ async function runSupplyChainModelRisk(input) {
     let vesselFeasible = false;
 
     for (const route of allRoutes) {
-      const fullRoute = [terminal, ...route, terminal];
-      let totalDistance = 0;
-      const legs = []; // each entry: { dist, hours } (hours WITHOUT risk multiplier)
+      const fullRoute = [terminal, ...route, terminal];
+      let totalDistance = 0;
+      const legs = []; // each entry: { dist, hours } (hours WITHOUT risk multiplier)
 
-      // KODE BARU:
+      // KODE BARU:
             // KODE BARU:
       let combinedWaypoints = [];
       let berthData = {}; // WADAH UNTUK MENYIMPAN KEDALAMAN BATNAS
@@ -873,7 +888,9 @@ async function runSupplyChainModelRisk(input) {
                   minDepth: sw.minDepth || 0, maxDepth: sw.maxDepth || 0,
                   engineUsed: sw.engineUsed || 'batnas',
                   safeDepth: sw.safeDepth || 0,
-                  weatherZones: sw.weatherZones || []
+                  weatherZones: sw.weatherZones || [],
+                  berthOrigin: sw.berthOrigin || null,
+                  berthDest: sw.berthDest || null
                 };
                 await prisma.spatialRouteCache.upsert({ where: { routeKey: vesselKey }, update: dbRecord, create: dbRecord });
                 console.log(`     💾 Tersimpan ke DB: ${vesselKey}`);
@@ -900,53 +917,53 @@ async function runSupplyChainModelRisk(input) {
         sailingTime += legH;
         legs.push({ dist, hours: legH });
       }
-      if (totalDistance == null) continue;
+      if (totalDistance == null) continue;
 
-      // Sailing time with risk
-      let sailingTime = 0;
-      for (const leg of legs) {
-        sailingTime += leg.hours * (1 + im_s);
-      }
+      // Sailing time with risk
+      let sailingTime = 0;
+      for (const leg of legs) {
+        sailingTime += leg.hours * (1 + im_s);
+      }
 
-      // Loading time with risk
-      const totalLoadingTime = 
-        params.loading_hour * (1 + impact_lt_II2) + 
-        route.length * params.loading_hour * (1 + impact_lt_II5);
-      
-      const totalTimeHour = sailingTime + totalLoadingTime;
-      const RTD = totalTimeHour / 24;
-      const demand_m3_day = route.reduce((acc, l) => acc + ((demandBBTUD[l] / 24.04) * 1000), 0);
-      const buffer_day = roundUpDecimal((params.maintenance_days / 365) * RTD);
-      const working_volume_lngc = demand_m3_day * RTD + demand_m3_day * buffer_day;
-      const unpumpable_vol = ((1 / (1 - params.unpumpable_pct)) - 1) * working_volume_lngc;
-      const bog_vol = ((1 / (1 - params.bog_pct * RTD)) - 1) * working_volume_lngc;
-      const max_fill = working_volume_lngc + unpumpable_vol + bog_vol;
-      const nominal_capacity = max_fill / params.filling_pct;
+      // Loading time with risk
+      const totalLoadingTime = 
+        params.loading_hour * (1 + impact_lt_II2) + 
+        route.length * params.loading_hour * (1 + impact_lt_II5);
+      
+      const totalTimeHour = sailingTime + totalLoadingTime;
+      const RTD = totalTimeHour / 24;
+      const demand_m3_day = route.reduce((acc, l) => acc + ((demandBBTUD[l] / 24.04) * 1000), 0);
+      const buffer_day = roundUpDecimal((params.maintenance_days / 365) * RTD);
+      const working_volume_lngc = demand_m3_day * RTD + demand_m3_day * buffer_day;
+      const unpumpable_vol = ((1 / (1 - params.unpumpable_pct)) - 1) * working_volume_lngc;
+      const bog_vol = ((1 / (1 - params.bog_pct * RTD)) - 1) * working_volume_lngc;
+      const max_fill = working_volume_lngc + unpumpable_vol + bog_vol;
+      const nominal_capacity = max_fill / params.filling_pct;
 
-      // CHECK 1: nominal_capacity <= kapasitas_kapal
-      if (nominal_capacity > kapasitas_kapal) {
+      // CHECK 1: nominal_capacity <= kapasitas_kapal
+      if (nominal_capacity > kapasitas_kapal) {
         console.log(`  -> [Gagal] Rute [${route.join('->')}] Muatan (${nominal_capacity.toFixed(2)}) / Kapasitas (${kapasitas_kapal}) | Utilitas: ${((nominal_capacity/kapasitas_kapal)*100).toFixed(2)}%`);
         continue;
       }
 
-      const days_stock = working_volume_lngc / demand_m3_day;
-      const voyages_year = 365 / days_stock;
-      const Utilitasi_Factor_LNGC = (RTD * voyages_year / 365) * 100;
+      const days_stock = working_volume_lngc / demand_m3_day;
+      const voyages_year = 365 / days_stock;
+      const Utilitasi_Factor_LNGC = (RTD * voyages_year / 365) * 100;
 
-      // CHECK 2: utilisasi check
-      if (Utilitasi_Factor_LNGC > Batas_Maksimum_Utilisasi_LNGC) {
+      // CHECK 2: utilisasi check
+      if (Utilitasi_Factor_LNGC > Batas_Maksimum_Utilisasi_LNGC) {
         console.log(`  -> [Gagal] Rute [${route.join('->')}] Utilisasi (${Utilitasi_Factor_LNGC.toFixed(2)}%) melebihi batas maksimal (${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%).`);
         continue;
       }
       
       console.log(`  -> [Sukses] Rute [${route.join('->')}] Muatan (${nominal_capacity.toFixed(2)}) / Kapasitas (${kapasitas_kapal}) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
 
-      // CAPEX with risk
-      const risk_capex_6 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.6');
-      const risk_capex_7 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.7');
-      const risk_capex_8 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.8');
-      const impact_capex_start = (risk_capex_6 + risk_capex_7 + risk_capex_8) / 3 || 0;
-      const impact_capex_end = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.1') || 0;
+      // CAPEX with risk
+      const risk_capex_6 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.6');
+      const risk_capex_7 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.7');
+      const risk_capex_8 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.8');
+      const impact_capex_start = (risk_capex_6 + risk_capex_7 + risk_capex_8) / 3 || 0;
+      const impact_capex_end = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.1') || 0;
 
       let total_capex = 0.0;
       let selected_storage_total = 0;
@@ -981,6 +998,8 @@ async function runSupplyChainModelRisk(input) {
             capex_trestle = panjang_trestle_m * harga_per_meter;
         }
 
+        total_jetty_capex += capex_jetty;
+        total_trestle_capex += capex_trestle;
         total_capex += tank_capex + ((oru_capex + capex_jetty + capex_trestle) * (1 + impact_capex_start));
       }
 
@@ -1009,6 +1028,9 @@ async function runSupplyChainModelRisk(input) {
       const term_vessel_dwt = vessel.dwt || (kapasitas_kapal * 0.45);
       const term_capex_jetty = 3000000 + (term_vessel_dwt * 100);
       
+      total_jetty_capex += term_capex_jetty;
+      total_trestle_capex += term_capex_trestle;
+      
       const capex_jetty_trestle_risked = (term_capex_jetty + term_capex_trestle) * (1 + impact_capex_end);
       capex_terminal_risked += capex_jetty_trestle_risked;
       
@@ -1017,56 +1039,56 @@ async function runSupplyChainModelRisk(input) {
       const dem_tot_BBTUD = route.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
       const capex_usd_mmbtu = total_capex / (dem_tot_BBTUD * 1000 * 365 * Pyears);
 
-      // OPEX with risk
-      const risk_opex_6 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.6');
-      const risk_opex_7 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.7');
-      const risk_opex_8 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.8');
-      const impact_opex_start = (risk_opex_6 + risk_opex_7 + risk_opex_8) / 3 || 0;
-      const impact_opex_end = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.1') || 0;
+      // OPEX with risk
+      const risk_opex_6 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.6');
+      const risk_opex_7 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.7');
+      const risk_opex_8 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.8');
+      const impact_opex_start = (risk_opex_6 + risk_opex_7 + risk_opex_8) / 3 || 0;
+      const impact_opex_end = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.1') || 0;
 
-      let opex_oru = (total_capex - capex_terminal_risked) * 0.05 * (1 + impact_opex_start);
-      opex_oru += capex_terminal_risked * 0.05 * (1 + impact_opex_end);
+      let opex_oru = (total_capex - capex_terminal_risked) * 0.05 * (1 + impact_opex_start);
+      opex_oru += capex_terminal_risked * 0.05 * (1 + impact_opex_end);
 
-      // Fuel with risk
-      // Python: last leg (return to terminal) = ballast fuel only; all others = voyage fuel
-      const n_leg = legs.length;
-      let fuel_voyage = 0;
-      let fuel_ballast = 0;
-      for (let i = 0; i < n_leg; i++) {
-        const time_leg = legs[i].hours * (1 + im_s); // apply risk multiplier
-        if (i === n_leg - 1) {
-          fuel_ballast = (time_leg / 24) * vessel.ballastTonPerDay;
-        } else {
-          fuel_voyage += (time_leg / 24) * vessel.voyageTonPerDay;
-        }
-      }
-      const fuel_berth = (totalLoadingTime / 24) * vessel.berthTonPerDay;
-      const fuel_total = fuel_voyage + fuel_ballast + fuel_berth;
-      const lng_fuel = fuel_total * (SCF_LNG / SCF_MGO);
-      const lng_fuel_cost = voyages_year * lng_fuel * params.harga_lng;
+      // Fuel with risk
+      // Python: last leg (return to terminal) = ballast fuel only; all others = voyage fuel
+      const n_leg = legs.length;
+      let fuel_voyage = 0;
+      let fuel_ballast = 0;
+      for (let i = 0; i < n_leg; i++) {
+        const time_leg = legs[i].hours * (1 + im_s); // apply risk multiplier
+        if (i === n_leg - 1) {
+          fuel_ballast = (time_leg / 24) * vessel.ballastTonPerDay;
+        } else {
+          fuel_voyage += (time_leg / 24) * vessel.voyageTonPerDay;
+        }
+      }
+      const fuel_berth = (totalLoadingTime / 24) * vessel.berthTonPerDay;
+      const fuel_total = fuel_voyage + fuel_ballast + fuel_berth;
+      const lng_fuel = fuel_total * (SCF_LNG / SCF_MGO);
+      const lng_fuel_cost = voyages_year * lng_fuel * params.harga_lng;
 
-      // Port cost with risk — dynamic when vessel has GT
-      const impact_port_start = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.2');
-      const impact_port_next = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.5');
-      let port_ltp, port_delay;
-      if (vessel.gt) {
-        const pc = hitungBiayaPelabuhan(vessel.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
-        port_ltp  = pc.ltp;
-        port_delay = pc.delay;
-      } else {
-        port_ltp  = vessel.portCostLTP;
-        port_delay = vessel.portCostDelay;
-      }
-      // Python: risk applies to full port cost (ltp + delay), not ltp alone
-      const port_start_per_voyage = (port_ltp + port_delay) * (1 + impact_port_start);
-      const port_next_per_voyage = route.length * (port_ltp + port_delay) * (1 + impact_port_next);
-      const port_cost = voyages_year * (port_start_per_voyage + port_next_per_voyage);
+      // Port cost with risk — dynamic when vessel has GT
+      const impact_port_start = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.2');
+      const impact_port_next = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.5');
+      let port_ltp, port_delay;
+      if (vessel.gt) {
+        const pc = hitungBiayaPelabuhan(vessel.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
+        port_ltp  = pc.ltp;
+        port_delay = pc.delay;
+      } else {
+        port_ltp  = vessel.portCostLTP * inflationFactor;
+        port_delay = vessel.portCostDelay * inflationFactor;
+      }
+      // Python: risk applies to full port cost (ltp + delay), not ltp alone
+      const port_start_per_voyage = (port_ltp + port_delay) * (1 + impact_port_start);
+      const port_next_per_voyage = route.length * (port_ltp + port_delay) * (1 + impact_port_next);
+      const port_cost = voyages_year * (port_start_per_voyage + port_next_per_voyage);
 
-      const rent_cost = vessel.rentPerDayUSD * 365;
-      const total_opex = lng_fuel_cost + port_cost + rent_cost + opex_oru;
+      const rent_cost = vessel.rentPerDayUSD * 365 * inflationFactor;
+      const total_opex = lng_fuel_cost + port_cost + rent_cost + opex_oru;
 
-      const opex_usd_mmbtu = total_opex / (dem_tot_BBTUD * 1000 * 365);
-      const total_cost = capex_usd_mmbtu + opex_usd_mmbtu;
+      const opex_usd_mmbtu = total_opex / (dem_tot_BBTUD * 1000 * 365);
+      const total_cost = capex_usd_mmbtu + opex_usd_mmbtu;
 
       globalScenarioId += 1;
       results.push({
@@ -1100,6 +1122,10 @@ async function runSupplyChainModelRisk(input) {
         'Total OPEX (USD/year)': total_opex,
         'Total OPEX (USD/MMBTU)': opex_usd_mmbtu,
         'Total Cost (USD/MMBTU)': total_cost,
+        'Jetty CAPEX (USD)': total_jetty_capex,
+        'Jetty OPEX (USD/year)': total_jetty_capex * 0.05,
+        'Trestle CAPEX (USD)': total_trestle_capex,
+        'Trestle OPEX (USD/year)': total_trestle_capex * 0.05,
         'Spokes': route.join(', '),
         'Draft (m)': parseFloat(vessel.draft), // KUNCI PENTING: Kirim data Draft ke UI!
         waypoints: combinedWaypoints // <-- KUNCI PENTING 2: Kirim Koordinat Jalur Laut agar peta bisa diklik!
@@ -1113,86 +1139,86 @@ async function runSupplyChainModelRisk(input) {
   }
 
   results.sort((a, b) => a['Total Cost (USD/MMBTU)'] - b['Total Cost (USD/MMBTU)']);
-  return limitRows(results, resultLimit);
+  return limitRows(results, resultLimit);
 }
 
 // Twin vessel probability model
 async function runTwoVesselProbabilityModel(input) {
-  const {
-    vessels, routes, oru, terminal, selectedLocations, demandBBTUD,
-    params, inflationFactor,
-    enforceSameVessel = true,
-    vesselNames,
-    shareTerminalORU = true,
-    geoMap,
-    spatialDistances,
-    weatherCacheByZone,
-    spatialWaypointsMap,
-  } = input;
+  const {
+    vessels, routes, oru, terminal, selectedLocations, demandBBTUD,
+    params, inflationFactor,
+    enforceSameVessel = true,
+    vesselNames,
+    shareTerminalORU = true,
+    geoMap,
+    spatialDistances,
+    weatherCacheByZone,
+    spatialWaypointsMap,
+  } = input;
 
-  const total = [];
-  const n = selectedLocations.length;
-  if (n < 2) {
-    return { kapal_1: [], kapal_2: [], total: [] };
-  }
+  const total = [];
+  const n = selectedLocations.length;
+  if (n < 2) {
+    return { kapal_1: [], kapal_2: [], total: [] };
+  }
 
-  const Pyears = params.Penyaluran || 20;
-  const totalDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
-  const seen = new Set();
-  let globalScenarioId = 0;
+  const Pyears = params.Penyaluran || 20;
+  const totalDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
+  const seen = new Set();
+  let globalScenarioId = 0;
 
-  for (let n1 = 1; n1 <= n - 1; n1++) {
-    for (const comb of combinations(selectedLocations, n1)) {
-      const loc_k1 = comb.slice().sort();
-      const loc_k2 = selectedLocations.filter(l => !loc_k1.includes(l)).sort();
-      const key = JSON.stringify([loc_k1, loc_k2]);
-      if (seen.has(key)) continue;
-      seen.add(key);
+  for (let n1 = 1; n1 <= n - 1; n1++) {
+    for (const comb of combinations(selectedLocations, n1)) {
+      const loc_k1 = comb.slice().sort();
+      const loc_k2 = selectedLocations.filter(l => !loc_k1.includes(l)).sort();
+      const key = JSON.stringify([loc_k1, loc_k2]);
+      if (seen.has(key)) continue;
+      seen.add(key);
 
-      const demand_k1 = Object.fromEntries(loc_k1.map(k => [k, demandBBTUD[k]]));
-      const demand_k2 = Object.fromEntries(loc_k2.map(k => [k, demandBBTUD[k]]));
+      const demand_k1 = Object.fromEntries(loc_k1.map(k => [k, demandBBTUD[k]]));
+      const demand_k2 = Object.fromEntries(loc_k2.map(k => [k, demandBBTUD[k]]));
 
-      const df1 = await runSupplyChainModel({
-        vessels, routes, oru, terminal,
-        selectedLocations: loc_k1, demandBBTUD: demand_k1,
-        params, inflationFactor, geoMap,
-        spatialDistances, weatherCacheByZone, spatialWaypointsMap,
-        numVessels: 2,
-      });
-      const df2 = await runSupplyChainModel({
-        vessels, routes, oru, terminal,
-        selectedLocations: loc_k2, demandBBTUD: demand_k2,
-        params, inflationFactor, geoMap,
-        spatialDistances, weatherCacheByZone, spatialWaypointsMap,
-        numVessels: 2,
-      });
+      const df1 = await runSupplyChainModel({
+        vessels, routes, oru, terminal,
+        selectedLocations: loc_k1, demandBBTUD: demand_k1,
+        params, inflationFactor, geoMap,
+        spatialDistances, weatherCacheByZone, spatialWaypointsMap,
+        numVessels: 2,
+      });
+      const df2 = await runSupplyChainModel({
+        vessels, routes, oru, terminal,
+        selectedLocations: loc_k2, demandBBTUD: demand_k2,
+        params, inflationFactor, geoMap,
+        spatialDistances, weatherCacheByZone, spatialWaypointsMap,
+        numVessels: 2,
+      });
 
-      if (!df1.length || !df2.length) continue;
+      if (!df1.length || !df2.length) continue;
 
-      const label = `${loc_k1.length}:${loc_k2.length}`;
+      const label = `${loc_k1.length}:${loc_k2.length}`;
 
-      // Python: vol_1, vol_2 = demand volume for each partition subset
-      const vol_k1 = loc_k1.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
-      const vol_k2 = loc_k2.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
+      // Python: vol_1, vol_2 = demand volume for each partition subset
+      const vol_k1 = loc_k1.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
+      const vol_k2 = loc_k2.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
 
-      for (const k1 of df1) {
-        for (const k2 of df2) {
-          if (Array.isArray(vesselNames) && vesselNames.length === 2) {
-            if (k1['Nama Kapal'] !== vesselNames[0] || k2['Nama Kapal'] !== vesselNames[1]) continue;
-          } else if (enforceSameVessel) {
-            if (k1['Nama Kapal'] !== k2['Nama Kapal'] || k1['Kapasitas Kapal (m3)'] !== k2['Kapasitas Kapal (m3)']) continue;
-          }
+      for (const k1 of df1) {
+        for (const k2 of df2) {
+          if (Array.isArray(vesselNames) && vesselNames.length === 2) {
+            if (k1['Nama Kapal'] !== vesselNames[0] || k2['Nama Kapal'] !== vesselNames[1]) continue;
+          } else if (enforceSameVessel) {
+            if (k1['Nama Kapal'] !== k2['Nama Kapal'] || k1['Kapasitas Kapal (m3)'] !== k2['Kapasitas Kapal (m3)']) continue;
+          }
 
-          const c_usd = k1['Total CAPEX (USD)'] + k2['Total CAPEX (USD)'];
-          const o_usd_year = k1['Total OPEX (USD/year)'] + k2['Total OPEX (USD/year)'];
+          const c_usd = k1['Total CAPEX (USD)'] + k2['Total CAPEX (USD)'];
+          const o_usd_year = k1['Total OPEX (USD/year)'] + k2['Total OPEX (USD/year)'];
 
-          // Python Milk Run weighted system cost formula:
-          // cost_numerator = sum(Total_Cost_i * vol_i * 1000 * 365 - CAPEX_i / Pyears)
-          // sys_cost = (c_usd + cost_numerator * Pyears) / (tot_cluster * 1000 * 365 * Pyears)
-          const cost_numerator =
-            (k1['Total Cost (USD/MMBTU)'] * vol_k1 * 1000 * 365 - k1['Total CAPEX (USD)'] / Pyears) +
-            (k2['Total Cost (USD/MMBTU)'] * vol_k2 * 1000 * 365 - k2['Total CAPEX (USD)'] / Pyears);
-          const sys_cost = (c_usd + (cost_numerator * Pyears)) / (totalDemandBBTUD * 1000 * 365 * Pyears);
+          // Python Milk Run weighted system cost formula:
+          // cost_numerator = sum(Total_Cost_i * vol_i * 1000 * 365 - CAPEX_i / Pyears)
+          // sys_cost = (c_usd + cost_numerator * Pyears) / (tot_cluster * 1000 * 365 * Pyears)
+          const cost_numerator =
+            (k1['Total Cost (USD/MMBTU)'] * vol_k1 * 1000 * 365 - k1['Total CAPEX (USD)'] / Pyears) +
+            (k2['Total Cost (USD/MMBTU)'] * vol_k2 * 1000 * 365 - k2['Total CAPEX (USD)'] / Pyears);
+          const sys_cost = (c_usd + (cost_numerator * Pyears)) / (totalDemandBBTUD * 1000 * 365 * Pyears);
 
           globalScenarioId += 1;
           total.push({
@@ -1264,174 +1290,174 @@ async function runTwoVesselProbabilityModel(input) {
             'System OPEX (USD/year)': o_usd_year,
             'System Cost (USD/MMBTU)': sys_cost,
           });
-        }
-      }
-    }
-  }
+        }
+      }
+    }
+  }
 
-  total.sort((a, b) => a['System Cost (USD/MMBTU)'] - b['System Cost (USD/MMBTU)']);
-  const topTotal = total.slice(0, 20);
+  total.sort((a, b) => a['System Cost (USD/MMBTU)'] - b['System Cost (USD/MMBTU)']);
+  const topTotal = total.slice(0, 20);
 
-  // Re-number scenarios sequentially after sorting
-  topTotal.forEach((t, idx) => { t['No. Skenario'] = idx + 1; });
+  // Re-number scenarios sequentially after sorting
+  topTotal.forEach((t, idx) => { t['No. Skenario'] = idx + 1; });
 
-  // Build kapal_1 and kapal_2 tables with full columns
-  const kapal_1 = topTotal.map(t => ({
-    'No. Skenario': t['No. Skenario'],
-    'Probability': t['Probability'],
-    'Nama Kapal': t['Nama Kapal'],
-    'Rute': t['Rute Kapal 1'],
-    'Total Jarak (NM)': t['Total Jarak Kapal 1 (NM)'],
-    'RTD': t['RTD Kapal 1'],
-    'Demand LNG/day (m3)': t['Demand LNG/day Kapal 1 (m3)'],
-    'Nominal Capacity (m3)': t['Nominal Capacity Kapal 1 (m3)'],
-    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
-    'Speed (knot)': t['Speed Kapal 1 (knot)'],
-    'buffer day': t['buffer day Kapal 1'],
-    'days_stock': t['days_stock Kapal 1'],
-    'voyages_year': t['voyages_year Kapal 1'],
-    'Utilitasi_Factor_LNGC': t['Utilitasi_Factor_LNGC Kapal 1'],
-    'Batas_Maksimum_Utilisasi_LNGC': t['Batas_Maksimum_Utilisasi_LNGC Kapal 1'],
-    'selected_storage Total': t['selected_storage Total Kapal 1'],
-    'fuel_voyage': t['fuel_voyage Kapal 1'],
-    'fuel_ballast': t['fuel_ballast Kapal 1'],
-    'fuel_berth': t['fuel_berth Kapal 1'],
-    'lng_fuel_cost': t['lng_fuel_cost Kapal 1'],
-    'port_cost': t['port_cost Kapal 1'],
-    'rent_cost': t['rent_cost Kapal 1'],
-    'Total CAPEX (USD)': t['CAPEX Kapal 1'],
-    'Total CAPEX USD/MMBTU': t['CAPEX USD/MMBTU Kapal 1'],
-    'Total OPEX (USD/year)': t['OPEX Kapal 1'],
-    'Total OPEX (USD/MMBTU)': t['Total OPEX (USD/MMBTU) Kapal 1'],
-    'Total Cost (USD/MMBTU)': t['Cost Kapal 1'],
-    'Spokes': t['Spokes Kapal 1'],
-  }));
+  // Build kapal_1 and kapal_2 tables with full columns
+  const kapal_1 = topTotal.map(t => ({
+    'No. Skenario': t['No. Skenario'],
+    'Probability': t['Probability'],
+    'Nama Kapal': t['Nama Kapal'],
+    'Rute': t['Rute Kapal 1'],
+    'Total Jarak (NM)': t['Total Jarak Kapal 1 (NM)'],
+    'RTD': t['RTD Kapal 1'],
+    'Demand LNG/day (m3)': t['Demand LNG/day Kapal 1 (m3)'],
+    'Nominal Capacity (m3)': t['Nominal Capacity Kapal 1 (m3)'],
+    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
+    'Speed (knot)': t['Speed Kapal 1 (knot)'],
+    'buffer day': t['buffer day Kapal 1'],
+    'days_stock': t['days_stock Kapal 1'],
+    'voyages_year': t['voyages_year Kapal 1'],
+    'Utilitasi_Factor_LNGC': t['Utilitasi_Factor_LNGC Kapal 1'],
+    'Batas_Maksimum_Utilisasi_LNGC': t['Batas_Maksimum_Utilisasi_LNGC Kapal 1'],
+    'selected_storage Total': t['selected_storage Total Kapal 1'],
+    'fuel_voyage': t['fuel_voyage Kapal 1'],
+    'fuel_ballast': t['fuel_ballast Kapal 1'],
+    'fuel_berth': t['fuel_berth Kapal 1'],
+    'lng_fuel_cost': t['lng_fuel_cost Kapal 1'],
+    'port_cost': t['port_cost Kapal 1'],
+    'rent_cost': t['rent_cost Kapal 1'],
+    'Total CAPEX (USD)': t['CAPEX Kapal 1'],
+    'Total CAPEX USD/MMBTU': t['CAPEX USD/MMBTU Kapal 1'],
+    'Total OPEX (USD/year)': t['OPEX Kapal 1'],
+    'Total OPEX (USD/MMBTU)': t['Total OPEX (USD/MMBTU) Kapal 1'],
+    'Total Cost (USD/MMBTU)': t['Cost Kapal 1'],
+    'Spokes': t['Spokes Kapal 1'],
+  }));
 
-  const kapal_2 = topTotal.map(t => ({
-    'No. Skenario': t['No. Skenario'],
-    'Probability': t['Probability'],
-    'Nama Kapal': t['Nama Kapal'],
-    'Rute': t['Rute Kapal 2'],
-    'Total Jarak (NM)': t['Total Jarak Kapal 2 (NM)'],
-    'RTD': t['RTD Kapal 2'],
-    'Demand LNG/day (m3)': t['Demand LNG/day Kapal 2 (m3)'],
-    'Nominal Capacity (m3)': t['Nominal Capacity Kapal 2 (m3)'],
-    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
-    'Speed (knot)': t['Speed Kapal 2 (knot)'],
-    'buffer day': t['buffer day Kapal 2'],
-    'days_stock': t['days_stock Kapal 2'],
-    'voyages_year': t['voyages_year Kapal 2'],
-    'Utilitasi_Factor_LNGC': t['Utilitasi_Factor_LNGC Kapal 2'],
-    'Batas_Maksimum_Utilisasi_LNGC': t['Batas_Maksimum_Utilisasi_LNGC Kapal 2'],
-    'selected_storage Total': t['selected_storage Total Kapal 2'],
-    'fuel_voyage': t['fuel_voyage Kapal 2'],
-    'fuel_ballast': t['fuel_ballast Kapal 2'],
-    'fuel_berth': t['fuel_berth Kapal 2'],
-    'lng_fuel_cost': t['lng_fuel_cost Kapal 2'],
-    'port_cost': t['port_cost Kapal 2'],
-    'rent_cost': t['rent_cost Kapal 2'],
-    'Total CAPEX (USD)': t['CAPEX Kapal 2'],
-    'Total CAPEX USD/MMBTU': t['Total CAPEX USD/MMBTU Kapal 2'],
-    'Total OPEX (USD/year)': t['OPEX Kapal 2'],
-    'Total OPEX (USD/MMBTU)': t['Total OPEX (USD/MMBTU) Kapal 2'],
-    'Total Cost (USD/MMBTU)': t['Cost Kapal 2'],
-    'Spokes': t['Spokes Kapal 2'],
-  }));
+  const kapal_2 = topTotal.map(t => ({
+    'No. Skenario': t['No. Skenario'],
+    'Probability': t['Probability'],
+    'Nama Kapal': t['Nama Kapal'],
+    'Rute': t['Rute Kapal 2'],
+    'Total Jarak (NM)': t['Total Jarak Kapal 2 (NM)'],
+    'RTD': t['RTD Kapal 2'],
+    'Demand LNG/day (m3)': t['Demand LNG/day Kapal 2 (m3)'],
+    'Nominal Capacity (m3)': t['Nominal Capacity Kapal 2 (m3)'],
+    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
+    'Speed (knot)': t['Speed Kapal 2 (knot)'],
+    'buffer day': t['buffer day Kapal 2'],
+    'days_stock': t['days_stock Kapal 2'],
+    'voyages_year': t['voyages_year Kapal 2'],
+    'Utilitasi_Factor_LNGC': t['Utilitasi_Factor_LNGC Kapal 2'],
+    'Batas_Maksimum_Utilisasi_LNGC': t['Batas_Maksimum_Utilisasi_LNGC Kapal 2'],
+    'selected_storage Total': t['selected_storage Total Kapal 2'],
+    'fuel_voyage': t['fuel_voyage Kapal 2'],
+    'fuel_ballast': t['fuel_ballast Kapal 2'],
+    'fuel_berth': t['fuel_berth Kapal 2'],
+    'lng_fuel_cost': t['lng_fuel_cost Kapal 2'],
+    'port_cost': t['port_cost Kapal 2'],
+    'rent_cost': t['rent_cost Kapal 2'],
+    'Total CAPEX (USD)': t['CAPEX Kapal 2'],
+    'Total CAPEX USD/MMBTU': t['Total CAPEX USD/MMBTU Kapal 2'],
+    'Total OPEX (USD/year)': t['OPEX Kapal 2'],
+    'Total OPEX (USD/MMBTU)': t['Total OPEX (USD/MMBTU) Kapal 2'],
+    'Total Cost (USD/MMBTU)': t['Cost Kapal 2'],
+    'Spokes': t['Spokes Kapal 2'],
+  }));
 
-  // System table (simplified gabungan)
-  const system = topTotal.map(t => ({
-    'No. Skenario': t['No. Skenario'],
-    'Probability': t['Probability'],
-    'Nama Kapal': t['Nama Kapal'],
-    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
-    'Rute Kapal 1': t['Rute Kapal 1'],
-    'Spokes Kapal 1': t['Spokes Kapal 1'],
-    'Rute Kapal 2': t['Rute Kapal 2'],
-    'Spokes Kapal 2': t['Spokes Kapal 2'],
-    'System CAPEX (USD)': t['System CAPEX (USD)'],
-    'System OPEX (USD/year)': t['System OPEX (USD/year)'],
-    'System Cost (USD/MMBTU)': t['System Cost (USD/MMBTU)'],
-  }));
+  // System table (simplified gabungan)
+  const system = topTotal.map(t => ({
+    'No. Skenario': t['No. Skenario'],
+    'Probability': t['Probability'],
+    'Nama Kapal': t['Nama Kapal'],
+    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
+    'Rute Kapal 1': t['Rute Kapal 1'],
+    'Spokes Kapal 1': t['Spokes Kapal 1'],
+    'Rute Kapal 2': t['Rute Kapal 2'],
+    'Spokes Kapal 2': t['Spokes Kapal 2'],
+    'System CAPEX (USD)': t['System CAPEX (USD)'],
+    'System OPEX (USD/year)': t['System OPEX (USD/year)'],
+    'System Cost (USD/MMBTU)': t['System Cost (USD/MMBTU)'],
+  }));
 
-  return { kapal_1, kapal_2, total: system };
+  return { kapal_1, kapal_2, total: system };
 }
 
 // Twin vessel probability model (RISK)
 async function runTwoVesselProbabilityModelRisk(input) {
-  const {
-    vessels, routes, oru, terminal, selectedLocations, demandBBTUD,
-    params, inflationFactor, riskDB,
-    enforceSameVessel = true,
-    vesselNames,
-    geoMap,
-    spatialDistances,
-    weatherCacheByZone,
-    spatialWaypointsMap,
-  } = input;
+  const {
+    vessels, routes, oru, terminal, selectedLocations, demandBBTUD,
+    params, inflationFactor, riskDB,
+    enforceSameVessel = true,
+    vesselNames,
+    geoMap,
+    spatialDistances,
+    weatherCacheByZone,
+    spatialWaypointsMap,
+  } = input;
 
-  const total = [];
-  const n = selectedLocations.length;
-  if (n < 2) {
-    return { kapal_1: [], kapal_2: [], total: [] };
-  }
+  const total = [];
+  const n = selectedLocations.length;
+  if (n < 2) {
+    return { kapal_1: [], kapal_2: [], total: [] };
+  }
 
-  const Pyears = params.Penyaluran || 20;
-  const totalDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
-  const seen = new Set();
-  let globalScenarioId = 0;
+  const Pyears = params.Penyaluran || 20;
+  const totalDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
+  const seen = new Set();
+  let globalScenarioId = 0;
 
-  for (let n1 = 1; n1 <= n - 1; n1++) {
-    for (const comb of combinations(selectedLocations, n1)) {
-      const loc_k1 = comb.slice().sort();
-      const loc_k2 = selectedLocations.filter(l => !loc_k1.includes(l)).sort();
-      const key = JSON.stringify([loc_k1, loc_k2]);
-      if (seen.has(key)) continue;
-      seen.add(key);
+  for (let n1 = 1; n1 <= n - 1; n1++) {
+    for (const comb of combinations(selectedLocations, n1)) {
+      const loc_k1 = comb.slice().sort();
+      const loc_k2 = selectedLocations.filter(l => !loc_k1.includes(l)).sort();
+      const key = JSON.stringify([loc_k1, loc_k2]);
+      if (seen.has(key)) continue;
+      seen.add(key);
 
-      const demand_k1 = Object.fromEntries(loc_k1.map(k => [k, demandBBTUD[k]]));
-      const demand_k2 = Object.fromEntries(loc_k2.map(k => [k, demandBBTUD[k]]));
+      const demand_k1 = Object.fromEntries(loc_k1.map(k => [k, demandBBTUD[k]]));
+      const demand_k2 = Object.fromEntries(loc_k2.map(k => [k, demandBBTUD[k]]));
 
-      const df1 = await runSupplyChainModelRisk({
-        vessels, routes, oru, terminal,
-        selectedLocations: loc_k1, demandBBTUD: demand_k1,
-        params, inflationFactor, riskDB, geoMap,
-        spatialDistances, weatherCacheByZone, spatialWaypointsMap,
-        numVessels: 2,
-      });
-      const df2 = await runSupplyChainModelRisk({
-        vessels, routes, oru, terminal,
-        selectedLocations: loc_k2, demandBBTUD: demand_k2,
-        params, inflationFactor, riskDB, geoMap,
-        spatialDistances, weatherCacheByZone, spatialWaypointsMap,
-        numVessels: 2,
-      });
+      const df1 = await runSupplyChainModelRisk({
+        vessels, routes, oru, terminal,
+        selectedLocations: loc_k1, demandBBTUD: demand_k1,
+        params, inflationFactor, riskDB, geoMap,
+        spatialDistances, weatherCacheByZone, spatialWaypointsMap,
+        numVessels: 2,
+      });
+      const df2 = await runSupplyChainModelRisk({
+        vessels, routes, oru, terminal,
+        selectedLocations: loc_k2, demandBBTUD: demand_k2,
+        params, inflationFactor, riskDB, geoMap,
+        spatialDistances, weatherCacheByZone, spatialWaypointsMap,
+        numVessels: 2,
+      });
 
-      if (!df1.length || !df2.length) continue;
+      if (!df1.length || !df2.length) continue;
 
-      const label = `${loc_k1.length}:${loc_k2.length}`;
+      const label = `${loc_k1.length}:${loc_k2.length}`;
 
-      // Python: vol_1, vol_2 = demand volume for each partition subset
-      const vol_k1 = loc_k1.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
-      const vol_k2 = loc_k2.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
+      // Python: vol_1, vol_2 = demand volume for each partition subset
+      const vol_k1 = loc_k1.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
+      const vol_k2 = loc_k2.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
 
-      for (const k1 of df1) {
-        for (const k2 of df2) {
-          if (Array.isArray(vesselNames) && vesselNames.length === 2) {
-            if (k1['Nama Kapal'] !== vesselNames[0] || k2['Nama Kapal'] !== vesselNames[1]) continue;
-          } else if (enforceSameVessel) {
-            if (k1['Nama Kapal'] !== k2['Nama Kapal'] || k1['Kapasitas Kapal (m3)'] !== k2['Kapasitas Kapal (m3)']) continue;
-          }
+      for (const k1 of df1) {
+        for (const k2 of df2) {
+          if (Array.isArray(vesselNames) && vesselNames.length === 2) {
+            if (k1['Nama Kapal'] !== vesselNames[0] || k2['Nama Kapal'] !== vesselNames[1]) continue;
+          } else if (enforceSameVessel) {
+            if (k1['Nama Kapal'] !== k2['Nama Kapal'] || k1['Kapasitas Kapal (m3)'] !== k2['Kapasitas Kapal (m3)']) continue;
+          }
 
-          const c_usd = k1['Total CAPEX (USD)'] + k2['Total CAPEX (USD)'];
-          const o_usd_year = k1['Total OPEX (USD/year)'] + k2['Total OPEX (USD/year)'];
+          const c_usd = k1['Total CAPEX (USD)'] + k2['Total CAPEX (USD)'];
+          const o_usd_year = k1['Total OPEX (USD/year)'] + k2['Total OPEX (USD/year)'];
 
-          // Python Milk Run weighted system cost formula:
-          // cost_numerator = sum(Total_Cost_i * vol_i * 1000 * 365 - CAPEX_i / Pyears)
-          // sys_cost = (c_usd + cost_numerator * Pyears) / (tot_cluster * 1000 * 365 * Pyears)
-          const cost_numerator =
-            (k1['Total Cost (USD/MMBTU)'] * vol_k1 * 1000 * 365 - k1['Total CAPEX (USD)'] / Pyears) +
-            (k2['Total Cost (USD/MMBTU)'] * vol_k2 * 1000 * 365 - k2['Total CAPEX (USD)'] / Pyears);
-          const sys_cost = (c_usd + (cost_numerator * Pyears)) / (totalDemandBBTUD * 1000 * 365 * Pyears);
+          // Python Milk Run weighted system cost formula:
+          // cost_numerator = sum(Total_Cost_i * vol_i * 1000 * 365 - CAPEX_i / Pyears)
+          // sys_cost = (c_usd + cost_numerator * Pyears) / (tot_cluster * 1000 * 365 * Pyears)
+          const cost_numerator =
+            (k1['Total Cost (USD/MMBTU)'] * vol_k1 * 1000 * 365 - k1['Total CAPEX (USD)'] / Pyears) +
+            (k2['Total Cost (USD/MMBTU)'] * vol_k2 * 1000 * 365 - k2['Total CAPEX (USD)'] / Pyears);
+          const sys_cost = (c_usd + (cost_numerator * Pyears)) / (totalDemandBBTUD * 1000 * 365 * Pyears);
 
           globalScenarioId += 1;
           total.push({
@@ -1503,1053 +1529,673 @@ async function runTwoVesselProbabilityModelRisk(input) {
             'System OPEX (USD/year)': o_usd_year,
             'System Cost (USD/MMBTU)': sys_cost,
           });
-        }
-      }
-    }
-  }
+        }
+      }
+    }
+  }
 
-  total.sort((a, b) => a['System Cost (USD/MMBTU)'] - b['System Cost (USD/MMBTU)']);
-  const topTotal = total.slice(0, 20);
+  total.sort((a, b) => a['System Cost (USD/MMBTU)'] - b['System Cost (USD/MMBTU)']);
+  const topTotal = total.slice(0, 20);
 
-  // Re-number scenarios sequentially after sorting
-  topTotal.forEach((t, idx) => { t['No. Skenario'] = idx + 1; });
+  // Re-number scenarios sequentially after sorting
+  topTotal.forEach((t, idx) => { t['No. Skenario'] = idx + 1; });
 
-  // Build kapal_1 and kapal_2 tables with full columns
-  const kapal_1 = topTotal.map(t => ({
-    'No. Skenario': t['No. Skenario'],
-    'Probability': t['Probability'],
-    'Nama Kapal': t['Nama Kapal'],
-    'Rute': t['Rute Kapal 1'],
-    'Total Jarak (NM)': t['Total Jarak Kapal 1 (NM)'],
-    'RTD': t['RTD Kapal 1'],
-    'Demand LNG/day (m3)': t['Demand LNG/day Kapal 1 (m3)'],
-    'Nominal Capacity (m3)': t['Nominal Capacity Kapal 1 (m3)'],
-    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
-    'Speed (knot)': t['Speed Kapal 1 (knot)'],
-    'buffer day': t['buffer day Kapal 1'],
-    'days_stock': t['days_stock Kapal 1'],
-    'voyages_year': t['voyages_year Kapal 1'],
-    'Utilitasi_Factor_LNGC': t['Utilitasi_Factor_LNGC Kapal 1'],
-    'Batas_Maksimum_Utilisasi_LNGC': t['Batas_Maksimum_Utilisasi_LNGC Kapal 1'],
-    'selected_storage Total': t['selected_storage Total Kapal 1'],
-    'fuel_voyage': t['fuel_voyage Kapal 1'],
-    'fuel_ballast': t['fuel_ballast Kapal 1'],
-    'fuel_berth': t['fuel_berth Kapal 1'],
-    'lng_fuel_cost': t['lng_fuel_cost Kapal 1'],
-    'port_cost': t['port_cost Kapal 1'],
-    'rent_cost': t['rent_cost Kapal 1'],
-    'Total CAPEX (USD)': t['CAPEX Kapal 1'],
-    'Total CAPEX USD/MMBTU': t['CAPEX USD/MMBTU Kapal 1'],
-    'Total OPEX (USD/year)': t['OPEX Kapal 1'],
-    'Total OPEX (USD/MMBTU)': t['Total OPEX (USD/MMBTU) Kapal 1'],
-    'Total Cost (USD/MMBTU)': t['Cost Kapal 1'],
-    'Spokes': t['Spokes Kapal 1'],
-  }));
+  // Build kapal_1 and kapal_2 tables with full columns
+  const kapal_1 = topTotal.map(t => ({
+    'No. Skenario': t['No. Skenario'],
+    'Probability': t['Probability'],
+    'Nama Kapal': t['Nama Kapal'],
+    'Rute': t['Rute Kapal 1'],
+    'Total Jarak (NM)': t['Total Jarak Kapal 1 (NM)'],
+    'RTD': t['RTD Kapal 1'],
+    'Demand LNG/day (m3)': t['Demand LNG/day Kapal 1 (m3)'],
+    'Nominal Capacity (m3)': t['Nominal Capacity Kapal 1 (m3)'],
+    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
+    'Speed (knot)': t['Speed Kapal 1 (knot)'],
+    'buffer day': t['buffer day Kapal 1'],
+    'days_stock': t['days_stock Kapal 1'],
+    'voyages_year': t['voyages_year Kapal 1'],
+    'Utilitasi_Factor_LNGC': t['Utilitasi_Factor_LNGC Kapal 1'],
+    'Batas_Maksimum_Utilisasi_LNGC': t['Batas_Maksimum_Utilisasi_LNGC Kapal 1'],
+    'selected_storage Total': t['selected_storage Total Kapal 1'],
+    'fuel_voyage': t['fuel_voyage Kapal 1'],
+    'fuel_ballast': t['fuel_ballast Kapal 1'],
+    'fuel_berth': t['fuel_berth Kapal 1'],
+    'lng_fuel_cost': t['lng_fuel_cost Kapal 1'],
+    'port_cost': t['port_cost Kapal 1'],
+    'rent_cost': t['rent_cost Kapal 1'],
+    'Total CAPEX (USD)': t['CAPEX Kapal 1'],
+    'Total CAPEX USD/MMBTU': t['CAPEX USD/MMBTU Kapal 1'],
+    'Total OPEX (USD/year)': t['OPEX Kapal 1'],
+    'Total OPEX (USD/MMBTU)': t['Total OPEX (USD/MMBTU) Kapal 1'],
+    'Total Cost (USD/MMBTU)': t['Cost Kapal 1'],
+    'Spokes': t['Spokes Kapal 1'],
+  }));
 
-  const kapal_2 = topTotal.map(t => ({
-    'No. Skenario': t['No. Skenario'],
-    'Probability': t['Probability'],
-    'Nama Kapal': t['Nama Kapal'],
-    'Rute': t['Rute Kapal 2'],
-    'Total Jarak (NM)': t['Total Jarak Kapal 2 (NM)'],
-    'RTD': t['RTD Kapal 2'],
-    'Demand LNG/day (m3)': t['Demand LNG/day Kapal 2 (m3)'],
-    'Nominal Capacity (m3)': t['Nominal Capacity Kapal 2 (m3)'],
-    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
-    'Speed (knot)': t['Speed Kapal 2 (knot)'],
-    'buffer day': t['buffer day Kapal 2'],
-    'days_stock': t['days_stock Kapal 2'],
-    'voyages_year': t['voyages_year Kapal 2'],
-    'Utilitasi_Factor_LNGC': t['Utilitasi_Factor_LNGC Kapal 2'],
-    'Batas_Maksimum_Utilisasi_LNGC': t['Batas_Maksimum_Utilisasi_LNGC Kapal 2'],
-    'selected_storage Total': t['selected_storage Total Kapal 2'],
-    'fuel_voyage': t['fuel_voyage Kapal 2'],
-    'fuel_ballast': t['fuel_ballast Kapal 2'],
-    'fuel_berth': t['fuel_berth Kapal 2'],
-    'lng_fuel_cost': t['lng_fuel_cost Kapal 2'],
-    'port_cost': t['port_cost Kapal 2'],
-    'rent_cost': t['rent_cost Kapal 2'],
-    'Total CAPEX (USD)': t['CAPEX Kapal 2'],
-    'Total CAPEX USD/MMBTU': t['Total CAPEX USD/MMBTU Kapal 2'],
-    'Total OPEX (USD/year)': t['OPEX Kapal 2'],
-    'Total OPEX (USD/MMBTU)': t['Total OPEX (USD/MMBTU) Kapal 2'],
-    'Total Cost (USD/MMBTU)': t['Cost Kapal 2'],
-    'Spokes': t['Spokes Kapal 2'],
-  }));
+  const kapal_2 = topTotal.map(t => ({
+    'No. Skenario': t['No. Skenario'],
+    'Probability': t['Probability'],
+    'Nama Kapal': t['Nama Kapal'],
+    'Rute': t['Rute Kapal 2'],
+    'Total Jarak (NM)': t['Total Jarak Kapal 2 (NM)'],
+    'RTD': t['RTD Kapal 2'],
+    'Demand LNG/day (m3)': t['Demand LNG/day Kapal 2 (m3)'],
+    'Nominal Capacity (m3)': t['Nominal Capacity Kapal 2 (m3)'],
+    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
+    'Speed (knot)': t['Speed Kapal 2 (knot)'],
+    'buffer day': t['buffer day Kapal 2'],
+    'days_stock': t['days_stock Kapal 2'],
+    'voyages_year': t['voyages_year Kapal 2'],
+    'Utilitasi_Factor_LNGC': t['Utilitasi_Factor_LNGC Kapal 2'],
+    'Batas_Maksimum_Utilisasi_LNGC': t['Batas_Maksimum_Utilisasi_LNGC Kapal 2'],
+    'selected_storage Total': t['selected_storage Total Kapal 2'],
+    'fuel_voyage': t['fuel_voyage Kapal 2'],
+    'fuel_ballast': t['fuel_ballast Kapal 2'],
+    'fuel_berth': t['fuel_berth Kapal 2'],
+    'lng_fuel_cost': t['lng_fuel_cost Kapal 2'],
+    'port_cost': t['port_cost Kapal 2'],
+    'rent_cost': t['rent_cost Kapal 2'],
+    'Total CAPEX (USD)': t['CAPEX Kapal 2'],
+    'Total CAPEX USD/MMBTU': t['Total CAPEX USD/MMBTU Kapal 2'],
+    'Total OPEX (USD/year)': t['OPEX Kapal 2'],
+    'Total OPEX (USD/MMBTU)': t['Total OPEX (USD/MMBTU) Kapal 2'],
+    'Total Cost (USD/MMBTU)': t['Cost Kapal 2'],
+    'Spokes': t['Spokes Kapal 2'],
+  }));
 
-  // System table (simplified gabungan)
-  const system = topTotal.map(t => ({
-    'No. Skenario': t['No. Skenario'],
-    'Probability': t['Probability'],
-    'Nama Kapal': t['Nama Kapal'],
-    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
-    'Rute Kapal 1': t['Rute Kapal 1'],
-    'Spokes Kapal 1': t['Spokes Kapal 1'],
-    'Rute Kapal 2': t['Rute Kapal 2'],
-    'Spokes Kapal 2': t['Spokes Kapal 2'],
-    'System CAPEX (USD)': t['System CAPEX (USD)'],
-    'System OPEX (USD/year)': t['System OPEX (USD/year)'],
-    'System Cost (USD/MMBTU)': t['System Cost (USD/MMBTU)'],
-  }));
+  // System table (simplified gabungan)
+  const system = topTotal.map(t => ({
+    'No. Skenario': t['No. Skenario'],
+    'Probability': t['Probability'],
+    'Nama Kapal': t['Nama Kapal'],
+    'Kapasitas Kapal (m3)': t['Kapasitas Kapal (m3)'],
+    'Rute Kapal 1': t['Rute Kapal 1'],
+    'Spokes Kapal 1': t['Spokes Kapal 1'],
+    'Rute Kapal 2': t['Rute Kapal 2'],
+    'Spokes Kapal 2': t['Spokes Kapal 2'],
+    'System CAPEX (USD)': t['System CAPEX (USD)'],
+    'System OPEX (USD/year)': t['System OPEX (USD/year)'],
+    'System Cost (USD/MMBTU)': t['System Cost (USD/MMBTU)'],
+  }));
 
-  return { kapal_1, kapal_2, total: system };
+  return { kapal_1, kapal_2, total: system };
 }
 
 // NEW: partition generator (port dari Python generate_partitions)
 function generatePartitions(collection, numSubsets) {
-  const arr = Array.isArray(collection) ? collection.slice() : [];
-  const n = arr.length;
-  if (numSubsets < 1 || numSubsets > n) return [];
-  const results = [];
+  const arr = Array.isArray(collection) ? collection.slice() : [];
+  const n = arr.length;
+  if (numSubsets < 1 || numSubsets > n) return [];
+  const results = [];
 
-  function helper(index, current) {
-    if (index === n) {
-      if (current.length === numSubsets && current.every(g => g.length > 0)) {
-        results.push(current.map(g => g.slice()));
-      }
-      return;
-    }
-    const item = arr[index];
-    // option 1: put item in a new group (if we still can create groups)
-    if (current.length < numSubsets) {
-      helper(index + 1, [...current, [item]]);
-    }
-    // option 2: put item into existing groups
-    for (let i = 0; i < current.length; i++) {
-      const copy = current.map(g => g.slice());
-      copy[i].push(item);
-      helper(index + 1, copy);
-    }
-  }
+  function helper(index, current) {
+    if (index === n) {
+      if (current.length === numSubsets && current.every(g => g.length > 0)) {
+        results.push(current.map(g => g.slice()));
+      }
+      return;
+    }
+    const item = arr[index];
+    // option 1: put item in a new group (if we still can create groups)
+    if (current.length < numSubsets) {
+      helper(index + 1, [...current, [item]]);
+    }
+    // option 2: put item into existing groups
+    for (let i = 0; i < current.length; i++) {
+      const copy = current.map(g => g.slice());
+      copy[i].push(item);
+      helper(index + 1, copy);
+    }
+  }
 
-  helper(0, []);
-  return results;
+  helper(0, []);
+  return results;
 }
 
 // NEW: Hub & Spoke 2-vessel RISK engine (port dari Python cabang HUB & SPOKE, num_v=2)
 async function runHubSpokeTwoVesselModelRisk(input) {
-  const {
-    vessels,
-    routes,
-    oru,
-    terminal,
-    selectedLocations: locs,
-    demandBBTUD,
-    params,
-    inflationFactor,
-    riskDB,
-    geoMap, // NEW: dipakai di perhitungan mother & feeder
-    spatialDistances,
-    spatialWaypointsMap,
-    weatherCacheByZone,
-    // twinCfg (ratios, enforceSameVessel, vesselNames, ...) diabaikan di sini, karena
-    // algoritma Hub & Spoke N-dimensional tidak pakai rasio pembagian demand
-  } = input;
-
-  if (!Array.isArray(locs) || locs.length === 0) {
-    return { mother: [], feeder1: [], feeder2: [], system: [] };
-  }
-
-  const tankSize  = TANK_SIZE_M3;
-  const tankPrice = TANK_PRICE_USD; // internal constants, not user input
-  // Merge spatialWaypointsMap distances into sdMap so all distance lookups benefit from real routes
-  const sdMap = (() => {
-    const base = spatialDistances instanceof Map ? new Map(spatialDistances) : new Map();
-    if (spatialWaypointsMap instanceof Map) {
-      for (const [k, v] of spatialWaypointsMap) {
-        if (v && typeof v.distanceNm === 'number') base.set(k, v.distanceNm);
-      }
-    }
-    return base.size ? base : null;
-  })();
-  const numV = 2; // saat ini: 1 mother + 2 feeder (bisa di-generalize nanti)
-  const LNG_EC = 24.04;
-  const BASE_YEAR = 2022;
-  const Pyears = params.Penyaluran || 20;
-
-  // distance map dua-arah
-  const distMap = new Map();
-  for (const r of routes) {
-    distMap.set(`${r.origin} - ${r.destination}`, r.nauticalMiles);
-    distMap.set(`${r.destination} - ${r.origin}`, r.nauticalMiles);
-  }
-
-  const CAPEX_TERM_BASE = 3678949.0; // Baseline ORF/Terminal (Badak NGL Bontang)
-  const oruMap = new Map(oru.map(o => [o.plantName.trim(), o.fixCapexUSD * inflationFactor]));
-  // Python: NO inflation on rent/port. Only tank CAPEX uses inflationFactor.
-  const kSorted = vessels.slice().sort((a, b) => a.capacityM3 - b.capacityM3);
-
-  // Pre-compute per-leg voyage hours for all vessel × location pairs
-  const swMap2v = spatialWaypointsMap instanceof Map ? spatialWaypointsMap : null;
-  const hs2AllLocs = [terminal, ...locs];
-  const twoVesselLegHoursCache = await buildLegHoursCache(kSorted, hs2AllLocs, swMap2v, weatherCacheByZone);
-
-  const gr = (p, ii) => getRiskImpact(riskDB, p, ii) || 0.0;
-  const im_s = gr('P2_Durasi', 'II.3');
-
-  // HELPER: mother vessel (Terminal → Hub → Terminal)
-  function calcMother(hub, totDemBBTUD) {
-    const rows = [];
-    // CHANGED: jarak dari DB atau geoMap
-    const baseDist =
-      getDistanceNM(distMap, terminal, hub, geoMap, sdMap) ??
-      getDistanceNM(distMap, hub, terminal, geoMap, sdMap);
-    if (!baseDist) return rows;
-
-    const dist = baseDist;
-    const dem_m3 = (totDemBBTUD * 1000) / LNG_EC;
-    const risk_capex_6 = gr('P3_Biaya_Investasi', 'II.6');
-    const risk_capex_7 = gr('P3_Biaya_Investasi', 'II.7');
-    const risk_capex_8 = gr('P3_Biaya_Investasi', 'II.8');
-    const impact_capex_start = (risk_capex_6 + risk_capex_7 + risk_capex_8) / 3 || 0;
-    const impact_capex_end = gr('P3_Biaya_Investasi', 'II.1');
-
-    const risk_opex_6 = gr('P1_Biaya_Operasi', 'II.6');
-    const risk_opex_7 = gr('P1_Biaya_Operasi', 'II.7');
-    const risk_opex_8 = gr('P1_Biaya_Operasi', 'II.8');
-    const impact_opex_start = (risk_opex_6 + risk_opex_7 + risk_opex_8) / 3 || 0;
-    const impact_opex_end = gr('P1_Biaya_Operasi', 'II.1');
-
-    const impact_lt_II2 = gr('P2_Durasi', 'II.2');
-    const impact_lt_II5 = gr('P2_Durasi', 'II.5');
-
-    for (const k of kSorted) {
-      const rawH = getLegHours(twoVesselLegHoursCache, k.name, terminal, hub, dist, k, weatherCacheByZone);
-      const st = rawH * 2 * (1 + im_s); // jam
-      const lt =
-        params.loading_hour * (1 + impact_lt_II2) +
-        params.loading_hour * (1 + impact_lt_II5); // jam
-      const rtd = (st + lt) / 24.0;
-
-      const buf = roundUpDecimal((params.maintenance_days / 365.0) * rtd);
-      const w_vol = dem_m3 * rtd + dem_m3 * buf;
-
-      const nom_cap =
-        (w_vol +
-          (((1 / (1 - params.unpumpable_pct)) - 1) * w_vol) +
-          (((1 / (1 - params.bog_pct * rtd)) - 1) * w_vol)) /
-        params.filling_pct;
-      if (nom_cap > k.capacityM3) continue;
-
-      const ds = w_vol / dem_m3;
-      const vy = 365.0 / ds;
-      const ut = (rtd * vy / 365.0) * 100.0;
-      const utMax = ((365.0 - params.maintenance_days) / 365.0) * 100.0;
-      if (ut > utMax) continue;
-
-      const sel_st = roundUp(
-        (dem_m3 * rtd + buf * dem_m3) * params.gross_storage_pct,
-        500
-      );
-
-      const tankCapexHub = (sel_st / tankSize) * tankPrice * inflationFactor; // FIXED
-      const oruHub = oruMap.get(hub) || 0;
-      const cap_hub = tankCapexHub + oruHub * (1 + impact_capex_start);
-
-      const capex_term_inflated_hs = CAPEX_TERM_BASE * inflationFactor;
-      const cap_term =
-        k.capacityM3 < 20000 ? capex_term_inflated_hs * (1 + impact_capex_end) : 0;
-
-      const t_cap = cap_hub + cap_term;
-
-      // Python: mother forward (terminal→hub) = voyage fuel; return (hub→terminal) = ballast fuel
-      const fv = rawH * (1 + im_s) / 24.0 * k.voyageTonPerDay;
-      const fb = rawH * (1 + im_s) / 24.0 * k.ballastTonPerDay;
-      const fbt = (lt / 24.0) * k.berthTonPerDay;
-
-      const lng_c =
-        vy *
-        (fv + fb + fbt) *
-        (params.scf_lng / params.scf_mgo) *
-        params.harga_lng;
-
-      // Dynamic port cost; Python: pc = vy*(ltp+delay)*(2+risk2+risk5)
-      let portLTP_m, portDelay_m;
-      if (k.gt) {
-        const pcDyn = hitungBiayaPelabuhan(k.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
-        portLTP_m = pcDyn.ltp;
-        portDelay_m = pcDyn.delay;
-      } else {
-        portLTP_m = k.portCostLTP;
-        portDelay_m = k.portCostDelay;
-      }
-      const pc = vy * (portLTP_m + portDelay_m) *
-        (2 + gr('P1_Biaya_Operasi', 'II.2') + gr('P1_Biaya_Operasi', 'II.5'));
-
-      const rc = k.rentPerDayUSD * 365.0;
-
-      const op_hub = cap_hub * 0.05 * (1 + impact_opex_start);
-      const op_term = cap_term * 0.05 * (1 + impact_opex_end);
-      const t_op = lng_c + pc + rc + op_hub + op_term;
-
-      const c_unit =
-        t_cap / (totDemBBTUD * 1000.0 * 365.0 * Pyears);
-      const o_unit =
-        t_op / (totDemBBTUD * 1000.0 * 365.0);
-
-      rows.push({
-        'Nama Kapal': k.name,
-        'Rute': `${terminal} - ${hub} - ${terminal}`,
-        'Total Jarak (NM)': dist * 2,
-        'RTD (day)': rtd,
-        'RTD': rtd,
-        'Demand LNG/day (m3)': dem_m3,
-        'Nominal Capacity (m3)': nom_cap,
-        'Kapasitas Kapal (m3)': k.capacityM3,
-        'Speed (knot)': rawH > 0 ? dist / rawH : k.speedKnot,
-        'buffer day': buf,
-        'days_stock': ds,
-        'voyages_year': vy,
-        'Utilitasi_Factor_LNGC': ut,
-        'Batas_Maksimum_Utilisasi_LNGC': utMax,
-        'selected_storage Total': sel_st,
-        'fuel_voyage': fv,
-        'fuel_ballast': fb,
-        'fuel_berth': fbt,
-        'lng_fuel_cost': lng_c,
-        'port_cost': pc,
-        'rent_cost': rc,
-        'Total CAPEX (USD)': t_cap,
-        'Total CAPEX USD/MMBTU': c_unit,
-        'Total OPEX (USD/year)': t_op,
-        'Total OPEX (USD/MMBTU)': o_unit,
-        'Total Cost (USD/MMBTU)': c_unit + o_unit,
-      });
-
-      if (rows.length === 3) break; // maksimal 3 kandidat mother per Hub
-    }
-    return rows;
-  }
-
-  // HELPER: feeder routes (Hub → Spokes → Hub)
-  function calcFeederRoutes(ruteLocs, hub) {
-    const demTot = ruteLocs.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
-    const dem_m3 = (demTot * 1000.0) / LNG_EC;
-    const res = [];
-
-    const impact_capex_6 = gr('P3_Biaya_Investasi', 'II.6');
-    const impact_capex_7 = gr('P3_Biaya_Investasi', 'II.7');
-    const impact_capex_8 = gr('P3_Biaya_Investasi', 'II.8');
-    const impact_capex_start = (impact_capex_6 + impact_capex_7 + impact_capex_8) / 3 || 0;
-
-    const risk_opex_6 = gr('P1_Biaya_Operasi', 'II.6');
-    const risk_opex_7 = gr('P1_Biaya_Operasi', 'II.7');
-    const risk_opex_8 = gr('P1_Biaya_Operasi', 'II.8');
-    const impact_opex_start = (risk_opex_6 + risk_opex_7 + risk_opex_8) / 3 || 0;
-    const impact_opex_end = gr('P1_Biaya_Operasi', 'II.1');
-
-    const impact_lt_II2 = gr('P2_Durasi', 'II.2');
-    const impact_lt_II5 = gr('P2_Durasi', 'II.5');
-
-    const impact_port_start = gr('P1_Biaya_Operasi', 'II.2');
-    const impact_port_next = gr('P1_Biaya_Operasi', 'II.5');
-
-    const perms = permutations(ruteLocs);
-    for (const p of perms) {
-      const fr = [hub, ...p, hub];
-      let tdist = 0;
-      const legs = [];
-      let valid = true;
-
-      for (let i = 0; i < fr.length - 1; i++) {
-        const origin = fr[i];
-        const dest = fr[i + 1];
-        const d = getDistanceNM(distMap, origin, dest, geoMap, sdMap);
-        if (!d) {
-          valid = false;
-          break;
-        }
-        tdist += d;
-        legs.push(d);
-      }
-      if (!valid) continue;
-
-      for (const k of kSorted) {
-        // Python: lt with risk = loading*(1+risk_II2) + nLocs*loading*(1+risk_II5)
-        const lt = params.loading_hour * (1 + impact_lt_II2) +
-          ruteLocs.length * params.loading_hour * (1 + impact_lt_II5);
-        // Dynamic voyage hours per leg, accumulated with risk
-        const legHours2v = [];
-        let st = 0;
-        for (let i = 0; i < legs.length; i++) {
-          const h = getLegHours(twoVesselLegHoursCache, k.name, fr[i], fr[i + 1], legs[i], k, weatherCacheByZone);
-          legHours2v.push(h);
-          st += h * (1 + im_s);
-        }
-        const rtd = (st + lt) / 24.0;
-
-        const buf = roundUpDecimal((params.maintenance_days / 365.0) * rtd);
-        const w_vol = dem_m3 * rtd + dem_m3 * buf;
-
-        const nom_cap =
-          (w_vol +
-            (((1 / (1 - params.unpumpable_pct)) - 1) * w_vol) +
-            (((1 / (1 - params.bog_pct * rtd)) - 1) * w_vol)) /
-          params.filling_pct;
-        if (nom_cap > k.capacityM3) continue;
-
-        const ds = w_vol / dem_m3;
-        const vy = 365.0 / ds;
-        const ut = (rtd * vy / 365.0) * 100.0;
-        const utMax = ((365.0 - params.maintenance_days) / 365.0) * 100.0;
-        if (ut > utMax) continue;
-
-        let sel_tot = 0.0;
-        let cap_locs = 0.0;
-        for (const l of ruteLocs) {
-          const demL = demandBBTUD[l] || 0;
-          const s_st = roundUp(
-            (((demL * 1000.0) / LNG_EC) * rtd + buf * (demL * 1000.0) / LNG_EC) * params.gross_storage_pct,
-            tankSize
-          );
-          sel_tot += s_st;
-          const tankCapex = (s_st / tankSize) * tankPrice * inflationFactor;
-          const oruL = oruMap.get(l) || 0;
-          cap_locs += tankCapex + oruL * (1 + impact_capex_start);
-        }
-
-        const cap_term = 0; // feeder tidak menanggung ORU terminal
-        const t_cap = cap_locs + cap_term;
-
-        let fv = 0.0;
-        let fb = 0.0;
-        for (let i = 0; i < legs.length; i++) {
-          const t_leg = legHours2v[i] * (1 + im_s);
-          // Python: last leg (return to hub) = ballast only
-          if (i === legs.length - 1) {
-            fb = (t_leg / 24.0) * k.ballastTonPerDay;
-          } else {
-            fv += (t_leg / 24.0) * k.voyageTonPerDay;
-          }
-        }
-        const fbt = (lt / 24.0) * k.berthTonPerDay;
-
-        const lng_c =
-          vy *
-          (fv + fb + fbt) *
-          (params.scf_lng / params.scf_mgo) *
-          params.harga_lng;
-
-        // Dynamic port cost; Python: risk applied to full (ltp+delay)
-        let portLTP_f2, portDelay_f2;
-        if (k.gt) {
-          const pcDyn = hitungBiayaPelabuhan(k.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
-          portLTP_f2 = pcDyn.ltp;
-          portDelay_f2 = pcDyn.delay;
-        } else {
-          portLTP_f2 = k.portCostLTP;
-          portDelay_f2 = k.portCostDelay;
-        }
-        const port_start_per_voyage =
-          (portLTP_f2 + portDelay_f2) * (1 + impact_port_start);
-        const port_next_per_voyage =
-          ruteLocs.length * (portLTP_f2 + portDelay_f2) * (1 + impact_port_next);
-        const pc = vy * (port_start_per_voyage + port_next_per_voyage);
-
-        const rc = k.rentPerDayUSD * 365.0;
-
-        const op_locs = cap_locs * 0.05 * (1 + impact_opex_start);
-        const op_term = 0;
-        const t_op = lng_c + pc + rc + op_locs + op_term;
-
-        const c_unit =
-          t_cap / (demTot * 1000.0 * 365.0 * Pyears);
-        const o_unit =
-          t_op / (demTot * 1000.0 * 365.0);
-
-        res.push({
-          'Nama Kapal': k.name,
-          'Rute': fr.join(' - '),
-          'Total Jarak (NM)': tdist,
-          'RTD (day)': rtd,
-          'Demand LNG/day (m3)': dem_m3,
-          'Nominal Capacity (m3)': nom_cap,
-          'Kapasitas Kapal (m3)': k.capacityM3,
-          'Speed (knot)': (st / (1 + im_s)) > 0 ? tdist / (st / (1 + im_s)) : k.speedKnot,
-          'buffer day': buf,
-          'days_stock': ds,
-          'voyages_year': vy,
-          'Utilitasi_Factor_LNGC': ut,
-          'Batas_Maksimum_Utilisasi_LNGC': utMax,
-          'selected_storage Total': sel_tot,
-          'fuel_voyage': fv,
-          'fuel_ballast': fb,
-          'fuel_berth': fbt,
-          'lng_fuel_cost': lng_c,
-          'port_cost': pc,
-          'rent_cost': rc,
-          'Total CAPEX (USD)': t_cap,
-          'Total CAPEX USD/MMBTU': c_unit,
-          'Total OPEX (USD/year)': t_op,
-          'Total OPEX (USD/MMBTU)': o_unit,
-          'Total Cost (USD/MMBTU)': c_unit + o_unit,
-          'Spokes': ruteLocs.join(', '),
-        });
-
-        if (res.length >= 3) break; // max 3 feeder candidate per subset
-      }
-    }
-
-    return res;
-  }
-
-  const allCombos = [];
-  const totCluster = locs.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
-  let it_c = 0;
-
-  for (const hub of locs) {
-    const spk_all = locs.filter(x => x !== hub);
-    if (numV > spk_all.length) continue;
-
-    const motherRows = calcMother(hub, totCluster);
-    if (!motherRows.length) continue;
-
-    // Python: for partition in generate_partitions(spk_all, num_v)
-    const partitions = generatePartitions(spk_all, numV);
-
-    for (const partition of partitions) {
-      // Run feeder engine for each subset in partition
-      const feederDfs = [];
-      let allValid = true;
-
-      for (let si = 0; si < numV; si++) {
-        const subset = partition[si];
-        const feederResult = calcFeederRoutes(subset, hub);
-        if (!feederResult.length) {
-          allValid = false;
-          break;
-        }
-        // Python: limit results per subset
-        const topN = numV <= 2 ? 50 : 20;
-        feederDfs.push(feederResult.slice(0, topN));
-      }
-      if (!allValid || feederDfs.length !== numV) continue;
-
-      // Cross-join feeder results (Python: merged_f = merge on 'k')
-      // For numV=2: cross-join feederDfs[0] x feederDfs[1]
-      const crossJoinFeeders = (arrays) => {
-        if (arrays.length === 0) return [[]];
-        const [first, ...rest] = arrays;
-        const restCombos = crossJoinFeeders(rest);
-        const result = [];
-        for (const item of first) {
-          for (const combo of restCombos) {
-            result.push([item, ...combo]);
-          }
-        }
-        return result;
-      };
-
-      const feederCombos = crossJoinFeeders(feederDfs);
-
-      for (const feederCombo of feederCombos) {
-        // Python twin constraint: if enforceSameVessel, all feeders must be same vessel
-        // (In Python: merged on ['Nama Kapal', 'Kapasitas Kapal (m3)', 'k'])
-        if (numV > 1) {
-          const firstName = feederCombo[0]['Nama Kapal'];
-          const firstCap = feederCombo[0]['Kapasitas Kapal (m3)'];
-          const allSame = feederCombo.every(f =>
-            f['Nama Kapal'] === firstName && f['Kapasitas Kapal (m3)'] === firstCap
-          );
-          if (!allSame) continue; // twin constraint for feeders
-        }
-
-        for (const rm of motherRows) {
-          it_c += 1;
-
-          let c_usd = rm['Total CAPEX (USD)'];
-          let o_usd_year = rm['Total OPEX (USD/year)'];
-          for (const f of feederCombo) {
-            c_usd += f['Total CAPEX (USD)'];
-            o_usd_year += f['Total OPEX (USD/year)'];
-          }
-          const sys_cost = (c_usd + (o_usd_year * Pyears)) / (totCluster * 1000.0 * 365.0 * Pyears);
-
-          const row = {
-            'No. Skenario': it_c,
-            'Skenario Hub': hub,
-            'Probability': numV > 1 ? 'Split' : 'Full',
-            'System CAPEX (USD)': c_usd,
-            'System OPEX (USD/year)': o_usd_year,
-            'System Cost (USD/MMBTU)': sys_cost,
-          };
-
-          for (const [k, v] of Object.entries(rm)) row[`M_${k}`] = v;
-          for (let fi = 0; fi < numV; fi++) {
-            for (const [k, v] of Object.entries(feederCombo[fi])) {
-              row[`F${fi + 1}_${k}`] = v;
-            }
-            row[`F${fi + 1}_Spokes`] = partition[fi].join(', ');
-          }
-
-          allCombos.push(row);
-        }
-      }
-    }
-  }
-
-  if (!allCombos.length) {
-    return { mother: [], feeder1: [], feeder2: [], system: [] };
-  }
-
-  // Sort & ambil Top 20 global
-  const sortedAll = allCombos
-    .slice()
-    .sort((a, b) => a['System Cost (USD/MMBTU)'] - b['System Cost (USD/MMBTU)'])
-    .slice(0, 20);
-
-  // Mother table
-  const mother = sortedAll.map(r => {
-    const out = {
-      'No. Skenario': r['No. Skenario'],
-      'Skenario Hub': r['Skenario Hub'],
-    };
-    for (const [k, v] of Object.entries(r)) {
-      if (k.startsWith('M_')) {
-        out[k.substring(2)] = v;
-      }
-    }
-    return out;
-  });
-
-  // Feeder tables (dynamic for N feeders)
-  const feederTables = {};
-  for (let fi = 1; fi <= numV; fi++) {
-    const prefix = `F${fi}_`;
-    feederTables[`feeder${fi}`] = sortedAll.map(r => {
-      const out = {
-        'No. Skenario': r['No. Skenario'],
-        'Skenario Hub': r['Skenario Hub'],
-      };
-      for (const [k, v] of Object.entries(r)) {
-        if (k.startsWith(prefix)) {
-          out[k.substring(prefix.length)] = v;
-        }
-      }
-      return out;
-    });
-  }
-
-  // System gabungan (ringkas)
-  const system = sortedAll.map(r => {
-    const out = {
-      'No. Skenario': r['No. Skenario'],
-      'Skenario Hub': r['Skenario Hub'],
-      'M_Nama Kapal': r['M_Nama Kapal'],
-    };
-    for (let fi = 1; fi <= numV; fi++) {
-      out[`F${fi}_Nama Kapal`] = r[`F${fi}_Nama Kapal`] || null;
-    }
-    out['System CAPEX (USD)'] = r['System CAPEX (USD)'];
-    out['System OPEX (USD/year)'] = r['System OPEX (USD/year)'];
-    out['System Cost (USD/MMBTU)'] = r['System Cost (USD/MMBTU)'];
-    return out;
-  });
-
-  return { rankings: sortedAll, mother, ...feederTables, system };
+  const {
+    vessels,
+    routes,
+    oru,
+    terminal,
+    selectedLocations: locs,
+    demandBBTUD,
+    params,
+    inflationFactor,
+    riskDB,
+    geoMap, // NEW: dipakai di perhitungan mother & feeder
+    spatialDistances,
+    spatialWaypointsMap,
+    weatherCacheByZone,
+    // twinCfg (ratios, enforceSameVessel, vesselNames, ...) diabaikan di sini, karena
+    // algoritma Hub & Spoke N-dimensional tidak pakai rasio pembagian demand
+  } = input;
+
+  if (!Array.isArray(locs) || locs.length === 0) {
+    return { mother: [], feeder1: [], feeder2: [], system: [] };
+  }
+
+  const tankSize  = TANK_SIZE_M3;
+  const tankPrice = TANK_PRICE_USD; // internal constants, not user input
+  // Merge spatialWaypointsMap distances into sdMap so all distance lookups benefit from real routes
+  const sdMap = (() => {
+    const base = spatialDistances instanceof Map ? new Map(spatialDistances) : new Map();
+    if (spatialWaypointsMap instanceof Map) {
+      for (const [k, v] of spatialWaypointsMap) {
+        if (v && typeof v.distanceNm === 'number') base.set(k, v.distanceNm);
+      }
+    }
+    return base.size ? base : null;
+  })();
+  const numV = 2; // saat ini: 1 mother + 2 feeder (bisa di-generalize nanti)
+  const LNG_EC = 24.04;
+  const BASE_YEAR = 2022;
+  const Pyears = params.Penyaluran || 20;
+
+  // distance map dua-arah
+  const distMap = new Map();
+  for (const r of routes) {
+    distMap.set(`${r.origin} - ${r.destination}`, r.nauticalMiles);
+    distMap.set(`${r.destination} - ${r.origin}`, r.nauticalMiles);
+  }
+
+  const CAPEX_TERM_BASE = 3678949.0; // Baseline ORF/Terminal (Badak NGL Bontang)
+  const oruMap = new Map(oru.map(o => [o.plantName.trim(), o.fixCapexUSD * inflationFactor]));
+  // Python: NO inflation on rent/port. Only tank CAPEX uses inflationFactor.
+  const kSorted = vessels.slice().sort((a, b) => a.capacityM3 - b.capacityM3);
+
+  // Pre-compute per-leg voyage hours for all vessel × location pairs
+  const swMap2v = spatialWaypointsMap instanceof Map ? spatialWaypointsMap : null;
+  const hs2AllLocs = [terminal, ...locs];
+  const twoVesselLegHoursCache = await buildLegHoursCache(kSorted, hs2AllLocs, swMap2v, weatherCacheByZone);
+
+  const gr = (p, ii) => getRiskImpact(riskDB, p, ii) || 0.0;
+  const im_s = gr('P2_Durasi', 'II.3');
+
+  // HELPER: mother vessel (Terminal → Hub → Terminal)
+  function calcMother(hub, totDemBBTUD) {
+    const rows = [];
+    // CHANGED: jarak dari DB atau geoMap
+    const baseDist =
+      getDistanceNM(distMap, terminal, hub, geoMap, sdMap) ??
+      getDistanceNM(distMap, hub, terminal, geoMap, sdMap);
+    if (!baseDist) return rows;
+
+    const dist = baseDist;
+    const dem_m3 = (totDemBBTUD * 1000) / LNG_EC;
+    const risk_capex_6 = gr('P3_Biaya_Investasi', 'II.6');
+    const risk_capex_7 = gr('P3_Biaya_Investasi', 'II.7');
+    const risk_capex_8 = gr('P3_Biaya_Investasi', 'II.8');
+    const impact_capex_start = (risk_capex_6 + risk_capex_7 + risk_capex_8) / 3 || 0;
+    const impact_capex_end = gr('P3_Biaya_Investasi', 'II.1');
+
+    const risk_opex_6 = gr('P1_Biaya_Operasi', 'II.6');
+    const risk_opex_7 = gr('P1_Biaya_Operasi', 'II.7');
+    const risk_opex_8 = gr('P1_Biaya_Operasi', 'II.8');
+    const impact_opex_start = (risk_opex_6 + risk_opex_7 + risk_opex_8) / 3 || 0;
+    const impact_opex_end = gr('P1_Biaya_Operasi', 'II.1');
+
+    const impact_lt_II2 = gr('P2_Durasi', 'II.2');
+    const impact_lt_II5 = gr('P2_Durasi', 'II.5');
+
+    for (const k of kSorted) {
+      const rawH = getLegHours(twoVesselLegHoursCache, k.name, terminal, hub, dist, k, weatherCacheByZone);
+      const st = rawH * 2 * (1 + im_s); // jam
+      const lt =
+        params.loading_hour * (1 + impact_lt_II2) +
+        params.loading_hour * (1 + impact_lt_II5); // jam
+      const rtd = (st + lt) / 24.0;
+
+      const buf = roundUpDecimal((params.maintenance_days / 365.0) * rtd);
+      const w_vol = dem_m3 * rtd + dem_m3 * buf;
+
+      const nom_cap =
+        (w_vol +
+          (((1 / (1 - params.unpumpable_pct)) - 1) * w_vol) +
+          (((1 / (1 - params.bog_pct * rtd)) - 1) * w_vol)) /
+        params.filling_pct;
+      if (nom_cap > k.capacityM3) continue;
+
+      const ds = w_vol / dem_m3;
+      const vy = 365.0 / ds;
+      const ut = (rtd * vy / 365.0) * 100.0;
+      const utMax = ((365.0 - params.maintenance_days) / 365.0) * 100.0;
+      if (ut > utMax) continue;
+
+      const sel_st = roundUp(
+        (dem_m3 * rtd + buf * dem_m3) * params.gross_storage_pct,
+        500
+      );
+
+      const tankCapexHub = (sel_st / tankSize) * tankPrice * inflationFactor; // FIXED
+      const oruHub = oruMap.get(hub) || 0;
+      const cap_hub = tankCapexHub + oruHub * (1 + impact_capex_start);
+
+      const capex_term_inflated_hs = CAPEX_TERM_BASE * inflationFactor;
+      const cap_term =
+        k.capacityM3 < 20000 ? capex_term_inflated_hs * (1 + impact_capex_end) : 0;
+
+      const t_cap = cap_hub + cap_term;
+
+      // Python: mother forward (terminal→hub) = voyage fuel; return (hub→terminal) = ballast fuel
+      const fv = rawH * (1 + im_s) / 24.0 * k.voyageTonPerDay;
+      const fb = rawH * (1 + im_s) / 24.0 * k.ballastTonPerDay;
+      const fbt = (lt / 24.0) * k.berthTonPerDay;
+
+      const lng_c =
+        vy *
+        (fv + fb + fbt) *
+        (params.scf_lng / params.scf_mgo) *
+        params.harga_lng;
+
+      // Dynamic port cost; Python: pc = vy*(ltp+delay)*(2+risk2+risk5)
+      let portLTP_m, portDelay_m;
+      if (k.gt) {
+        const pcDyn = hitungBiayaPelabuhan(k.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
+        portLTP_m = pcDyn.ltp;
+        portDelay_m = pcDyn.delay;
+      } else {
+        portLTP_m = k.portCostLTP * inflationFactor;
+        portDelay_m = k.portCostDelay * inflationFactor;
+      }
+      const pc = vy * (portLTP_m + portDelay_m) *
+        (2 + gr('P1_Biaya_Operasi', 'II.2') + gr('P1_Biaya_Operasi', 'II.5'));
+
+      const rc = k.rentPerDayUSD * 365.0 * inflationFactor;
+
+      const op_hub = cap_hub * 0.05 * (1 + impact_opex_start);
+      const op_term = cap_term * 0.05 * (1 + impact_opex_end);
+      const t_op = lng_c + pc + rc + op_hub + op_term;
+
+      const c_unit =
+        t_cap / (totDemBBTUD * 1000.0 * 365.0 * Pyears);
+      const o_unit =
+        t_op / (totDemBBTUD * 1000.0 * 365.0);
+
+      rows.push({
+        'Nama Kapal': k.name,
+        'Rute': `${terminal} - ${hub} - ${terminal}`,
+        'Total Jarak (NM)': dist * 2,
+        'RTD (day)': rtd,
+        'RTD': rtd,
+        'Demand LNG/day (m3)': dem_m3,
+        'Nominal Capacity (m3)': nom_cap,
+        'Kapasitas Kapal (m3)': k.capacityM3,
+        'Speed (knot)': rawH > 0 ? dist / rawH : k.speedKnot,
+        'buffer day': buf,
+        'days_stock': ds,
+        'voyages_year': vy,
+        'Utilitasi_Factor_LNGC': ut,
+        'Batas_Maksimum_Utilisasi_LNGC': utMax,
+        'selected_storage Total': sel_st,
+        'fuel_voyage': fv,
+        'fuel_ballast': fb,
+        'fuel_berth': fbt,
+        'lng_fuel_cost': lng_c,
+        'port_cost': pc,
+        'rent_cost': rc,
+        'Total CAPEX (USD)': t_cap,
+        'Total CAPEX USD/MMBTU': c_unit,
+        'Total OPEX (USD/year)': t_op,
+        'Total OPEX (USD/MMBTU)': o_unit,
+        'Total Cost (USD/MMBTU)': c_unit + o_unit,
+      });
+
+      if (rows.length === 3) break; // maksimal 3 kandidat mother per Hub
+    }
+    return rows;
+  }
+
+  // HELPER: feeder routes (Hub → Spokes → Hub)
+  function calcFeederRoutes(ruteLocs, hub) {
+    const demTot = ruteLocs.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
+    const dem_m3 = (demTot * 1000.0) / LNG_EC;
+    const res = [];
+
+    const impact_capex_6 = gr('P3_Biaya_Investasi', 'II.6');
+    const impact_capex_7 = gr('P3_Biaya_Investasi', 'II.7');
+    const impact_capex_8 = gr('P3_Biaya_Investasi', 'II.8');
+    const impact_capex_start = (impact_capex_6 + impact_capex_7 + impact_capex_8) / 3 || 0;
+
+    const risk_opex_6 = gr('P1_Biaya_Operasi', 'II.6');
+    const risk_opex_7 = gr('P1_Biaya_Operasi', 'II.7');
+    const risk_opex_8 = gr('P1_Biaya_Operasi', 'II.8');
+    const impact_opex_start = (risk_opex_6 + risk_opex_7 + risk_opex_8) / 3 || 0;
+    const impact_opex_end = gr('P1_Biaya_Operasi', 'II.1');
+
+    const impact_lt_II2 = gr('P2_Durasi', 'II.2');
+    const impact_lt_II5 = gr('P2_Durasi', 'II.5');
+
+    const impact_port_start = gr('P1_Biaya_Operasi', 'II.2');
+    const impact_port_next = gr('P1_Biaya_Operasi', 'II.5');
+
+    const perms = permutations(ruteLocs);
+    for (const p of perms) {
+      const fr = [hub, ...p, hub];
+      let tdist = 0;
+      const legs = [];
+      let valid = true;
+
+      for (let i = 0; i < fr.length - 1; i++) {
+        const origin = fr[i];
+        const dest = fr[i + 1];
+        const d = getDistanceNM(distMap, origin, dest, geoMap, sdMap);
+        if (!d) {
+          valid = false;
+          break;
+        }
+        tdist += d;
+        legs.push(d);
+      }
+      if (!valid) continue;
+
+      for (const k of kSorted) {
+        // Python: lt with risk = loading*(1+risk_II2) + nLocs*loading*(1+risk_II5)
+        const lt = params.loading_hour * (1 + impact_lt_II2) +
+          ruteLocs.length * params.loading_hour * (1 + impact_lt_II5);
+        // Dynamic voyage hours per leg, accumulated with risk
+        const legHours2v = [];
+        let st = 0;
+        for (let i = 0; i < legs.length; i++) {
+          const h = getLegHours(twoVesselLegHoursCache, k.name, fr[i], fr[i + 1], legs[i], k, weatherCacheByZone);
+          legHours2v.push(h);
+          st += h * (1 + im_s);
+        }
+        const rtd = (st + lt) / 24.0;
+
+        const buf = roundUpDecimal((params.maintenance_days / 365.0) * rtd);
+        const w_vol = dem_m3 * rtd + dem_m3 * buf;
+
+        const nom_cap =
+          (w_vol +
+            (((1 / (1 - params.unpumpable_pct)) - 1) * w_vol) +
+            (((1 / (1 - params.bog_pct * rtd)) - 1) * w_vol)) /
+          params.filling_pct;
+        if (nom_cap > k.capacityM3) continue;
+
+        const ds = w_vol / dem_m3;
+        const vy = 365.0 / ds;
+        const ut = (rtd * vy / 365.0) * 100.0;
+        const utMax = ((365.0 - params.maintenance_days) / 365.0) * 100.0;
+        if (ut > utMax) continue;
+
+        let sel_tot = 0.0;
+        let cap_locs = 0.0;
+        for (const l of ruteLocs) {
+          const demL = demandBBTUD[l] || 0;
+          const s_st = roundUp(
+            (((demL * 1000.0) / LNG_EC) * rtd + buf * (demL * 1000.0) / LNG_EC) * params.gross_storage_pct,
+            tankSize
+          );
+          sel_tot += s_st;
+          const tankCapex = (s_st / tankSize) * tankPrice * inflationFactor;
+          const oruL = oruMap.get(l) || 0;
+          cap_locs += tankCapex + oruL * (1 + impact_capex_start);
+        }
+
+        const cap_term = 0; // feeder tidak menanggung ORU terminal
+        const t_cap = cap_locs + cap_term;
+
+        let fv = 0.0;
+        let fb = 0.0;
+        for (let i = 0; i < legs.length; i++) {
+          const t_leg = legHours2v[i] * (1 + im_s);
+          // Python: last leg (return to hub) = ballast only
+          if (i === legs.length - 1) {
+            fb = (t_leg / 24.0) * k.ballastTonPerDay;
+          } else {
+            fv += (t_leg / 24.0) * k.voyageTonPerDay;
+          }
+        }
+        const fbt = (lt / 24.0) * k.berthTonPerDay;
+
+        const lng_c =
+          vy *
+          (fv + fb + fbt) *
+          (params.scf_lng / params.scf_mgo) *
+          params.harga_lng;
+
+        // Dynamic port cost; Python: risk applied to full (ltp+delay)
+        let portLTP_f2, portDelay_f2;
+        if (k.gt) {
+          const pcDyn = hitungBiayaPelabuhan(k.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
+          portLTP_f2 = pcDyn.ltp;
+          portDelay_f2 = pcDyn.delay;
+        } else {
+          portLTP_f2 = k.portCostLTP * inflationFactor;
+          portDelay_f2 = k.portCostDelay * inflationFactor;
+        }
+        const port_start_per_voyage =
+          (portLTP_f2 + portDelay_f2) * (1 + impact_port_start);
+        const port_next_per_voyage =
+          ruteLocs.length * (portLTP_f2 + portDelay_f2) * (1 + impact_port_next);
+        const pc = vy * (port_start_per_voyage + port_next_per_voyage);
+
+        const rc = k.rentPerDayUSD * 365.0 * inflationFactor;
+
+        const op_locs = cap_locs * 0.05 * (1 + impact_opex_start);
+        const op_term = 0;
+        const t_op = lng_c + pc + rc + op_locs + op_term;
+
+        const c_unit =
+          t_cap / (demTot * 1000.0 * 365.0 * Pyears);
+        const o_unit =
+          t_op / (demTot * 1000.0 * 365.0);
+
+        res.push({
+          'Nama Kapal': k.name,
+          'Rute': fr.join(' - '),
+          'Total Jarak (NM)': tdist,
+          'RTD (day)': rtd,
+          'Demand LNG/day (m3)': dem_m3,
+          'Nominal Capacity (m3)': nom_cap,
+          'Kapasitas Kapal (m3)': k.capacityM3,
+          'Speed (knot)': (st / (1 + im_s)) > 0 ? tdist / (st / (1 + im_s)) : k.speedKnot,
+          'buffer day': buf,
+          'days_stock': ds,
+          'voyages_year': vy,
+          'Utilitasi_Factor_LNGC': ut,
+          'Batas_Maksimum_Utilisasi_LNGC': utMax,
+          'selected_storage Total': sel_tot,
+          'fuel_voyage': fv,
+          'fuel_ballast': fb,
+          'fuel_berth': fbt,
+          'lng_fuel_cost': lng_c,
+          'port_cost': pc,
+          'rent_cost': rc,
+          'Total CAPEX (USD)': t_cap,
+          'Total CAPEX USD/MMBTU': c_unit,
+          'Total OPEX (USD/year)': t_op,
+          'Total OPEX (USD/MMBTU)': o_unit,
+          'Total Cost (USD/MMBTU)': c_unit + o_unit,
+          'Spokes': ruteLocs.join(', '),
+        });
+
+        if (res.length >= 3) break; // max 3 feeder candidate per subset
+      }
+    }
+
+    return res;
+  }
+
+  const allCombos = [];
+  const totCluster = locs.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
+  let it_c = 0;
+
+  for (const hub of locs) {
+    const spk_all = locs.filter(x => x !== hub);
+    if (numV > spk_all.length) continue;
+
+    const motherRows = calcMother(hub, totCluster);
+    if (!motherRows.length) continue;
+
+    // Python: for partition in generate_partitions(spk_all, num_v)
+    const partitions = generatePartitions(spk_all, numV);
+
+    for (const partition of partitions) {
+      // Run feeder engine for each subset in partition
+      const feederDfs = [];
+      let allValid = true;
+
+      for (let si = 0; si < numV; si++) {
+        const subset = partition[si];
+        const feederResult = calcFeederRoutes(subset, hub);
+        if (!feederResult.length) {
+          allValid = false;
+          break;
+        }
+        // Python: limit results per subset
+        const topN = numV <= 2 ? 50 : 20;
+        feederDfs.push(feederResult.slice(0, topN));
+      }
+      if (!allValid || feederDfs.length !== numV) continue;
+
+      // Cross-join feeder results (Python: merged_f = merge on 'k')
+      // For numV=2: cross-join feederDfs[0] x feederDfs[1]
+      const crossJoinFeeders = (arrays) => {
+        if (arrays.length === 0) return [[]];
+        const [first, ...rest] = arrays;
+        const restCombos = crossJoinFeeders(rest);
+        const result = [];
+        for (const item of first) {
+          for (const combo of restCombos) {
+            result.push([item, ...combo]);
+          }
+        }
+        return result;
+      };
+
+      const feederCombos = crossJoinFeeders(feederDfs);
+
+      for (const feederCombo of feederCombos) {
+        // Python twin constraint: if enforceSameVessel, all feeders must be same vessel
+        // (In Python: merged on ['Nama Kapal', 'Kapasitas Kapal (m3)', 'k'])
+        if (numV > 1) {
+          const firstName = feederCombo[0]['Nama Kapal'];
+          const firstCap = feederCombo[0]['Kapasitas Kapal (m3)'];
+          const allSame = feederCombo.every(f =>
+            f['Nama Kapal'] === firstName && f['Kapasitas Kapal (m3)'] === firstCap
+          );
+          if (!allSame) continue; // twin constraint for feeders
+        }
+
+        for (const rm of motherRows) {
+          it_c += 1;
+
+          let c_usd = rm['Total CAPEX (USD)'];
+          let o_usd_year = rm['Total OPEX (USD/year)'];
+          for (const f of feederCombo) {
+            c_usd += f['Total CAPEX (USD)'];
+            o_usd_year += f['Total OPEX (USD/year)'];
+          }
+          const sys_cost = (c_usd + (o_usd_year * Pyears)) / (totCluster * 1000.0 * 365.0 * Pyears);
+
+          const row = {
+            'No. Skenario': it_c,
+            'Skenario Hub': hub,
+            'Probability': numV > 1 ? 'Split' : 'Full',
+            'System CAPEX (USD)': c_usd,
+            'System OPEX (USD/year)': o_usd_year,
+            'System Cost (USD/MMBTU)': sys_cost,
+          };
+
+          for (const [k, v] of Object.entries(rm)) row[`M_${k}`] = v;
+          for (let fi = 0; fi < numV; fi++) {
+            for (const [k, v] of Object.entries(feederCombo[fi])) {
+              row[`F${fi + 1}_${k}`] = v;
+            }
+            row[`F${fi + 1}_Spokes`] = partition[fi].join(', ');
+          }
+
+          allCombos.push(row);
+        }
+      }
+    }
+  }
+
+  if (!allCombos.length) {
+    return { mother: [], feeder1: [], feeder2: [], system: [] };
+  }
+
+  // Sort & ambil Top 20 global
+  const sortedAll = allCombos
+    .slice()
+    .sort((a, b) => a['System Cost (USD/MMBTU)'] - b['System Cost (USD/MMBTU)'])
+    .slice(0, 20);
+
+  // Mother table
+  const mother = sortedAll.map(r => {
+    const out = {
+      'No. Skenario': r['No. Skenario'],
+      'Skenario Hub': r['Skenario Hub'],
+    };
+    for (const [k, v] of Object.entries(r)) {
+      if (k.startsWith('M_')) {
+        out[k.substring(2)] = v;
+      }
+    }
+    return out;
+  });
+
+  // Feeder tables (dynamic for N feeders)
+  const feederTables = {};
+  for (let fi = 1; fi <= numV; fi++) {
+    const prefix = `F${fi}_`;
+    feederTables[`feeder${fi}`] = sortedAll.map(r => {
+      const out = {
+        'No. Skenario': r['No. Skenario'],
+        'Skenario Hub': r['Skenario Hub'],
+      };
+      for (const [k, v] of Object.entries(r)) {
+        if (k.startsWith(prefix)) {
+          out[k.substring(prefix.length)] = v;
+        }
+      }
+      return out;
+    });
+  }
+
+  // System gabungan (ringkas)
+  const system = sortedAll.map(r => {
+    const out = {
+      'No. Skenario': r['No. Skenario'],
+      'Skenario Hub': r['Skenario Hub'],
+      'M_Nama Kapal': r['M_Nama Kapal'],
+    };
+    for (let fi = 1; fi <= numV; fi++) {
+      out[`F${fi}_Nama Kapal`] = r[`F${fi}_Nama Kapal`] || null;
+    }
+    out['System CAPEX (USD)'] = r['System CAPEX (USD)'];
+    out['System OPEX (USD/year)'] = r['System OPEX (USD/year)'];
+    out['System Cost (USD/MMBTU)'] = r['System Cost (USD/MMBTU)'];
+    return out;
+  });
+
+  return { rankings: sortedAll, mother, ...feederTables, system };
 }
 
 /**
- * Hub & Spoke, 1 feeder, NO-RISK
- * Delegates to risk version with empty riskDB
- */
+ * Hub & Spoke, 1 feeder, NO-RISK
+ * Delegates to risk version with empty riskDB
+ */
 async function runHubSpokeSingleModel(input) {
-  const emptyRiskDB = {
-    P1_Biaya_Operasi: {}, P2_Durasi: {}, P3_Biaya_Investasi: {},
-    P4_Panjang_Jalur: {}, P5_Kecepatan_Kapal: {},
-  };
-  return runHubSpokeSingleModelRisk({ ...input, riskDB: emptyRiskDB });
+  const emptyRiskDB = {
+    P1_Biaya_Operasi: {}, P2_Durasi: {}, P3_Biaya_Investasi: {},
+    P4_Panjang_Jalur: {}, P5_Kecepatan_Kapal: {},
+  };
+  return runHubSpokeSingleModelRisk({ ...input, riskDB: emptyRiskDB });
 }
 
 /**
- * Hub & Spoke, 1 feeder, WITH RISK
- * Python CABANG 2: HUB & SPOKE with num_v=1
- * For each hub (each demand location):
- * - Mother: terminal -> hub -> terminal
- * - Feeder: hub -> all remaining spokes -> hub
- */
+ * Hub & Spoke, 1 feeder, WITH RISK
+ * Python CABANG 2: HUB & SPOKE with num_v=1
+ * For each hub (each demand location):
+ * - Mother: terminal -> hub -> terminal
+ * - Feeder: hub -> all remaining spokes -> hub
+ */
 async function runHubSpokeSingleModelRisk(input) {
-  const {
-    vessels, routes, oru, terminal,
-    selectedLocations: locs, demandBBTUD,
-    params, inflationFactor, riskDB, geoMap,
-    spatialDistances,
-    spatialWaypointsMap,
-    weatherCacheByZone,
-  } = input;
-
-  if (!Array.isArray(locs) || locs.length === 0) {
-    return { mother: [], feeder1: [], system: [] };
-  }
-
-  const tankSize  = TANK_SIZE_M3;
-  const tankPrice = TANK_PRICE_USD; // internal constants, not user input
-  // Merge spatialWaypointsMap distances into sdMap so all distance lookups benefit from real routes
-  const sdMap = (() => {
-    const base = spatialDistances instanceof Map ? new Map(spatialDistances) : new Map();
-    if (spatialWaypointsMap instanceof Map) {
-      for (const [k, v] of spatialWaypointsMap) {
-        if (v && typeof v.distanceNm === 'number') base.set(k, v.distanceNm);
-      }
-    }
-    return base.size ? base : null;
-  })();
-  const LNG_EC = 24.04;
-  const BASE_YEAR = 2022;
-  const Pyears = params.Penyaluran || 20;
-  const numV = 1; // 1 feeder
-
-  const distMap = new Map();
-  for (const r of routes) {
-    distMap.set(`${r.origin} - ${r.destination}`, r.nauticalMiles);
-    distMap.set(`${r.destination} - ${r.origin}`, r.nauticalMiles);
-  }
-
-  const CAPEX_TERM_BASE = 3678949.0; // Baseline ORF/Terminal (Badak NGL Bontang)
-  const oruMap = new Map(oru.map(o => [o.plantName.trim(), o.fixCapexUSD * inflationFactor]));
-  const kSorted = vessels.slice().sort((a, b) => a.capacityM3 - b.capacityM3);
-
-  // Pre-compute per-leg voyage hours for all vessel × location pairs
-  const swMap = spatialWaypointsMap instanceof Map ? spatialWaypointsMap : null;
-  const hsAllLocs = [terminal, ...locs];
-  const hubLegHoursCache = await buildLegHoursCache(kSorted, hsAllLocs, swMap, weatherCacheByZone);
-
-  const gr = (p, ii) => getRiskImpact(riskDB, p, ii) || 0.0;
-  const im_s = gr('P2_Durasi', 'II.3');
-  const impact_lt_II2 = gr('P2_Durasi', 'II.2');
-  const impact_lt_II5 = gr('P2_Durasi', 'II.5');
-
-  const risk_capex_6 = gr('P3_Biaya_Investasi', 'II.6');
-  const risk_capex_7 = gr('P3_Biaya_Investasi', 'II.7');
-  const risk_capex_8 = gr('P3_Biaya_Investasi', 'II.8');
-  const impact_capex_start = (risk_capex_6 + risk_capex_7 + risk_capex_8) / 3;
-  const impact_capex_end = gr('P3_Biaya_Investasi', 'II.1');
-
-  const risk_opex_6 = gr('P1_Biaya_Operasi', 'II.6');
-  const risk_opex_7 = gr('P1_Biaya_Operasi', 'II.7');
-  const risk_opex_8 = gr('P1_Biaya_Operasi', 'II.8');
-  const impact_opex_start = (risk_opex_6 + risk_opex_7 + risk_opex_8) / 3;
-  const impact_opex_end = gr('P1_Biaya_Operasi', 'II.1');
-
-  // HELPER: mother vessel (Terminal -> Hub -> Terminal)
-  function calcMother(hub, totDemBBTUD) {
-    const rows = [];
-    const baseDist =
-      getDistanceNM(distMap, terminal, hub, geoMap, sdMap) ??
-      getDistanceNM(distMap, hub, terminal, geoMap, sdMap);
-    if (!baseDist) return rows;
-
-    const dist = baseDist;
-    const dem_m3 = (totDemBBTUD * 1000) / LNG_EC;
-    let countShips = 0;
-
-    for (const k of kSorted) {
-      const rawH = getLegHours(hubLegHoursCache, k.name, terminal, hub, dist, k, weatherCacheByZone);
-      const st = rawH * 2 * (1 + im_s); // round trip sailing time (hours)
-      const lt = params.loading_hour * (1 + impact_lt_II2) +
-        params.loading_hour * (1 + impact_lt_II5);
-      const rtd = (st + lt) / 24.0;
-
-      const buf = roundUpDecimal((params.maintenance_days / 365.0) * rtd);
-      const w_vol = dem_m3 * rtd + dem_m3 * buf;
-
-      const nom_cap =
-        (w_vol +
-          (((1 / (1 - params.unpumpable_pct)) - 1) * w_vol) +
-          (((1 / (1 - params.bog_pct * rtd)) - 1) * w_vol)) /
-        params.filling_pct;
-      if (nom_cap > k.capacityM3) continue;
-
-      const ds = w_vol / dem_m3;
-      const vy = 365.0 / ds;
-      const ut = (rtd * vy / 365.0) * 100.0;
-      const utMax = ((365.0 - params.maintenance_days) / 365.0) * 100.0;
-      if (ut > utMax) continue;
-
-      const sel_st = roundUp(
-        (dem_m3 * rtd + buf * dem_m3) * params.gross_storage_pct,
-        500
-      );
-
-      const tankCapexHub = (sel_st / tankSize) * tankPrice * inflationFactor;
-      const oruHub = oruMap.get(hub) || 0;
-      const cap_hub = tankCapexHub + oruHub * (1 + impact_capex_start);
-
-      const capex_term_inflated_rhs = CAPEX_TERM_BASE * inflationFactor;
-      const cap_term = k.capacityM3 < 20000 ? capex_term_inflated_rhs * (1 + impact_capex_end) : 0;
-      const t_cap = cap_hub + cap_term;
-
-      // Python: mother forward (terminal→hub) = voyage fuel; return (hub→terminal) = ballast fuel
-      const fv = rawH * (1 + im_s) / 24.0 * k.voyageTonPerDay;
-      const fb = rawH * (1 + im_s) / 24.0 * k.ballastTonPerDay;
-      const fbt = (lt / 24.0) * k.berthTonPerDay;
-      const lng_c = vy * (fv + fb + fbt) * (params.scf_lng / params.scf_mgo) * params.harga_lng;
-
-      // Dynamic port cost (same as milk-run); Python: pc = vy*(ltp+delay)*(2+risk2+risk5)
-      let portLTP_m, portDelay_m;
-      if (k.gt) {
-        const pcDyn = hitungBiayaPelabuhan(k.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
-        portLTP_m = pcDyn.ltp;
-        portDelay_m = pcDyn.delay;
-      } else {
-        portLTP_m = k.portCostLTP;
-        portDelay_m = k.portCostDelay;
-      }
-      const pc = vy * (portLTP_m + portDelay_m) *
-        (2 + gr('P1_Biaya_Operasi', 'II.2') + gr('P1_Biaya_Operasi', 'II.5'));
-      const rc = k.rentPerDayUSD * 365.0;
-
-      const op_hub = cap_hub * 0.05 * (1 + impact_opex_start);
-      const op_term = cap_term * 0.05 * (1 + impact_opex_end);
-      const t_op = lng_c + pc + rc + op_hub + op_term;
-
-      const c_unit = t_cap / (totDemBBTUD * 1000.0 * 365.0 * Pyears);
-      const o_unit = t_op / (totDemBBTUD * 1000.0 * 365.0);
-
-      rows.push({
-        'Nama Kapal': k.name,
-        'Rute': `${terminal} - ${hub} - ${terminal}`,
-        'Total Jarak (NM)': dist * 2,
-        'RTD': rtd,
-        'Demand LNG/day (m3)': dem_m3,
-        'Nominal Capacity (m3)': nom_cap,
-        'Kapasitas Kapal (m3)': k.capacityM3,
-        'Speed (knot)': rawH > 0 ? dist / rawH : k.speedKnot,
-        'buffer day': buf,
-        'days_stock': ds,
-        'voyages_year': vy,
-        'Utilitasi_Factor_LNGC': ut,
-        'Batas_Maksimum_Utilisasi_LNGC': utMax,
-        'selected_storage Total': sel_st,
-        'fuel_voyage': fv, 'fuel_ballast': fb, 'fuel_berth': fbt,
-        'lng_fuel_cost': lng_c, 'port_cost': pc, 'rent_cost': rc,
-        'Total CAPEX (USD)': t_cap,
-        'Total CAPEX USD/MMBTU': c_unit,
-        'Total OPEX (USD/year)': t_op,
-        'Total OPEX (USD/MMBTU)': o_unit,
-        'Total Cost (USD/MMBTU)': c_unit + o_unit,
-      });
-
-      countShips++;
-      if (countShips === 3) break;
-    }
-    return rows;
-  }
-
-  // HELPER: feeder routes (Hub -> Spokes -> Hub)
-  function calcFeederRoutes(ruteLocs, hub) {
-    const demTot = ruteLocs.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
-    const dem_m3 = (demTot * 1000.0) / LNG_EC;
-    const res = [];
-
-    const impact_port_start = gr('P1_Biaya_Operasi', 'II.2');
-    const impact_port_next = gr('P1_Biaya_Operasi', 'II.5');
-
-    const perms = permutations(ruteLocs);
-    for (const p of perms) {
-      const fr = [hub, ...p, hub];
-      let tdist = 0;
-      const legs = [];
-      let valid = true;
-
-      for (let i = 0; i < fr.length - 1; i++) {
-        const d = getDistanceNM(distMap, fr[i], fr[i + 1], geoMap, sdMap);
-        if (!d) { valid = false; break; }
-        tdist += d;
-        legs.push(d);
-      }
-      if (!valid) continue;
-
-      let countShips = 0;
-      for (const k of kSorted) {
-        const lt = params.loading_hour * (1 + impact_lt_II2) +
-          ruteLocs.length * params.loading_hour * (1 + impact_lt_II5);
-        const legHours = [];
-        let stTotal = 0;
-        for (let i = 0; i < legs.length; i++) {
-          const h = getLegHours(hubLegHoursCache, k.name, fr[i], fr[i + 1], legs[i], k, weatherCacheByZone);
-          legHours.push(h);
-          stTotal += h * (1 + im_s);
-        }
-        const rtd = (stTotal + lt) / 24.0;
-
-        const buf = roundUpDecimal((params.maintenance_days / 365.0) * rtd);
-        const w_vol = dem_m3 * rtd + dem_m3 * buf;
-
-        const nom_cap =
-          (w_vol +
-            (((1 / (1 - params.unpumpable_pct)) - 1) * w_vol) +
-            (((1 / (1 - params.bog_pct * rtd)) - 1) * w_vol)) /
-          params.filling_pct;
-        if (nom_cap > k.capacityM3) continue;
-
-        const ds = w_vol / dem_m3;
-        const vy = 365.0 / ds;
-        const ut = (rtd * vy / 365.0) * 100.0;
-        const utMax = ((365.0 - params.maintenance_days) / 365.0) * 100.0;
-        if (ut > utMax) continue;
-
-        let sel_tot = 0.0;
-        let cap_locs = 0.0;
-        for (const l of ruteLocs) {
-          const demL = demandBBTUD[l] || 0;
-          const s_st = roundUp(
-            (((demL * 1000.0) / LNG_EC) * rtd + buf * (demL * 1000.0) / LNG_EC) * params.gross_storage_pct,
-            tankSize
-          );
-          sel_tot += s_st;
-          const tankCapex = (s_st / tankSize) * tankPrice * inflationFactor;
-          const oruL = oruMap.get(l) || 0;
-          cap_locs += tankCapex + oruL * (1 + impact_capex_start);
-        }
-
-        const cap_term = 0; // feeder: no terminal ORU
-        const t_cap = cap_locs + cap_term;
-
-        let fv = 0.0;
-        let fb = 0.0;
-        for (let i = 0; i < legs.length; i++) {
-          const t_leg = legHours[i] * (1 + im_s);
-          // Python: last leg (return to hub) = ballast only
-          if (i === legs.length - 1) {
-            fb = (t_leg / 24.0) * k.ballastTonPerDay;
-          } else {
-            fv += (t_leg / 24.0) * k.voyageTonPerDay;
-          }
-        }
-        const fbt = (lt / 24.0) * k.berthTonPerDay;
-
-        const lng_c = vy * (fv + fb + fbt) * (params.scf_lng / params.scf_mgo) * params.harga_lng;
-
-        // Dynamic port cost; Python: risk applied to full (ltp+delay)
-        let portLTP_f, portDelay_f;
-        if (k.gt) {
-          const pcDyn = hitungBiayaPelabuhan(k.gt, params.loading_hour, params.analysis_year, params.inflation_rate);
-          portLTP_f = pcDyn.ltp;
-          portDelay_f = pcDyn.delay;
-        } else {
-          portLTP_f = k.portCostLTP;
-          portDelay_f = k.portCostDelay;
-        }
-        const port_start_per_voyage = (portLTP_f + portDelay_f) * (1 + impact_port_start);
-        const port_next_per_voyage = ruteLocs.length * (portLTP_f + portDelay_f) * (1 + impact_port_next);
-        const pc = vy * (port_start_per_voyage + port_next_per_voyage);
-        const rc = k.rentPerDayUSD * 365.0;
-
-        const op_locs = cap_locs * 0.05 * (1 + impact_opex_start);
-        const t_op = lng_c + pc + rc + op_locs;
-
-        const c_unit = t_cap / (demTot * 1000.0 * 365.0 * Pyears);
-        const o_unit = t_op / (demTot * 1000.0 * 365.0);
-
-        res.push({
-          'Nama Kapal': k.name,
-          'Rute': fr.join(' - '),
-          'Total Jarak (NM)': tdist,
-          'RTD': rtd,
-          'Demand LNG/day (m3)': dem_m3,
-          'Nominal Capacity (m3)': nom_cap,
-          'Kapasitas Kapal (m3)': k.capacityM3,
-          'Speed (knot)': (stTotal / (1 + im_s)) > 0 ? tdist / (stTotal / (1 + im_s)) : k.speedKnot,
-          'buffer day': buf,
-          'days_stock': ds,
-          'voyages_year': vy,
-          'Utilitasi_Factor_LNGC': ut,
-          'Batas_Maksimum_Utilisasi_LNGC': utMax,
-          'selected_storage Total': sel_tot,
-          'fuel_voyage': fv, 'fuel_ballast': fb, 'fuel_berth': fbt,
-          'lng_fuel_cost': lng_c, 'port_cost': pc, 'rent_cost': rc,
-          'Total CAPEX (USD)': t_cap,
-          'Total CAPEX USD/MMBTU': c_unit,
-          'Total OPEX (USD/year)': t_op,
-          'Total OPEX (USD/MMBTU)': o_unit,
-          'Total Cost (USD/MMBTU)': c_unit + o_unit,
-          'Spokes': ruteLocs.join(', '),
-        });
-
-        countShips++;
-        if (countShips === 3) break;
-      }
-    }
-    return res;
-  }
-
-  // Main loop: iterate over all possible hubs
-  const allCombos = [];
-  const totCluster = locs.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
-  let it_c = 0;
-
-  for (const hub of locs) {
-    const spk_all = locs.filter(x => x !== hub);
-    if (spk_all.length === 0) continue;
-
-    const motherRows = calcMother(hub, totCluster);
-    if (!motherRows.length) continue;
-
-    // For numV=1: all spokes go to one feeder
-    const feederRows = calcFeederRoutes(spk_all, hub);
-    if (!feederRows.length) continue;
-
-    for (const rm of motherRows) {
-      for (const f1 of feederRows) {
-        it_c += 1;
-
-        const c_usd = rm['Total CAPEX (USD)'] + f1['Total CAPEX (USD)'];
-        const o_usd_year = rm['Total OPEX (USD/year)'] + f1['Total OPEX (USD/year)'];
-        const sys_cost = (c_usd + (o_usd_year * Pyears)) / (totCluster * 1000.0 * 365.0 * Pyears);
-
-        const row = {
-          'No. Skenario': it_c,
-          'Skenario Hub': hub,
-          'System CAPEX (USD)': c_usd,
-          'System OPEX (USD/year)': o_usd_year,
-          'System Cost (USD/MMBTU)': sys_cost,
-        };
-
-        for (const [k, v] of Object.entries(rm)) row[`M_${k}`] = v;
-        for (const [k, v] of Object.entries(f1)) row[`F1_${k}`] = v;
-
-        allCombos.push(row);
-      }
-    }
-  }
-
-  if (!allCombos.length) {
-    return { mother: [], feeder1: [], system: [] };
-  }
-
-  const sortedAll = allCombos
-    .slice()
-    .sort((a, b) => a['System Cost (USD/MMBTU)'] - b['System Cost (USD/MMBTU)'])
-    .slice(0, 20);
-
-  const mother = sortedAll.map(r => {
-    const out = { 'No. Skenario': r['No. Skenario'], 'Skenario Hub': r['Skenario Hub'] };
-    for (const [k, v] of Object.entries(r)) {
-      if (k.startsWith('M_')) out[k.substring(2)] = v;
-    }
-    return out;
-  });
-
-  const feeder1 = sortedAll.map(r => {
-    const out = { 'No. Skenario': r['No. Skenario'], 'Skenario Hub': r['Skenario Hub'] };
-    for (const [k, v] of Object.entries(r)) {
-      if (k.startsWith('F1_')) out[k.substring(3)] = v;
-    }
-    return out;
-  });
-
-  const system = sortedAll.map(r => ({
-    'No. Skenario': r['No. Skenario'],
-    'Skenario Hub': r['Skenario Hub'],
-    'M_Nama Kapal (Mother)': r['M_Nama Kapal'],
-    'F1_Nama Kapal (Feeder)': r['F1_Nama Kapal'],
-    'System CAPEX (USD)': r['System CAPEX (USD)'],
-    'System OPEX (USD/year)': r['System OPEX (USD/year)'],
-    'System Cost (USD/MMBTU)': r['System Cost (USD/MMBTU)'],
-  }));
-
-  return { rankings: sortedAll, mother, feeder1, system };
+  return runHubSpokeNVesselModelRisk({ ...input, numFeeders: 1 });
 }
 
 /**

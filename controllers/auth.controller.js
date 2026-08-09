@@ -27,10 +27,12 @@ const setTokenCookies = (res, accessToken, refreshToken) => {
   res.cookie('refreshToken', refreshToken, cookieOpts(7 * 24 * 60 * 60 * 1000)); // 7 days
 };
 
-const ALLOWED_ROLES = ['user', 'engineer', 'admin']; // NEW: role whitelist
+// NEW: kadep (Kepala Departemen Engineering) and kadiv (Kepala Divisi Engineering)
+// added for the Capex Request approval workflow
+const ALLOWED_ROLES = ['user', 'engineer', 'kadep', 'kadiv', 'admin']; // NEW: role whitelist
 
 exports.register = async (req, res) => {
-  const { username, email, password } = req.body;
+  const { username, email, password, division } = req.body;
   const hashedPassword = await bcrypt.hash(password, 10);
   try {
     const user = await prisma.user.create({
@@ -38,6 +40,7 @@ exports.register = async (req, res) => {
         username,
         email,
         password: hashedPassword,
+        division: division || null,
       },
     });
     res.status(201).json({
@@ -143,6 +146,7 @@ exports.getUserById = async (req, res) => {
         username: true,
         email: true,
         role: true,
+        division: true,
         createdAt: true,
       },
     });
@@ -234,7 +238,7 @@ exports.me = async (req, res) => {
     const id = req.user.userId;
     const user = await prisma.user.findUnique({
       where: { id },
-      select: { id: true, username: true, email: true, role: true, createdAt: true },
+      select: { id: true, username: true, email: true, role: true, division: true, createdAt: true },
     });
     if (!user) return res.status(404).json({ error: 'User not found' });
     res.json({ data: user });
@@ -251,7 +255,7 @@ exports.getAllUsers = async (req, res) => {
     }
 
     const users = await prisma.user.findMany({
-      select: { id: true, username: true, email: true, role: true, createdAt: true },
+      select: { id: true, username: true, email: true, role: true, division: true, createdAt: true },
       orderBy: { id: 'asc' },
     });
 
@@ -269,11 +273,12 @@ exports.updateUser = async (req, res) => {
     }
 
     const { id } = req.params;
-    const { username, email, role, password } = req.body;
+    const { username, email, role, password, division } = req.body;
 
     const data = {};
     if (username !== undefined) data.username = username;
     if (email !== undefined) data.email = email;
+    if (division !== undefined) data.division = division || null;
     if (role !== undefined) {
       if (!ALLOWED_ROLES.includes(role)) {
         return res.status(400).json({ error: `Invalid role. Allowed: ${ALLOWED_ROLES.join(', ')}` });
@@ -287,7 +292,7 @@ exports.updateUser = async (req, res) => {
     const updated = await prisma.user.update({
       where: { id: Number(id) },
       data,
-      select: { id: true, username: true, email: true, role: true, createdAt: true },
+      select: { id: true, username: true, email: true, role: true, division: true, createdAt: true },
     });
 
     res.json({ message: 'User updated', data: updated });

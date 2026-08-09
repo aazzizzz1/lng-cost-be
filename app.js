@@ -19,6 +19,8 @@ const supplychainRoutes = require('./routes/supplychain.routes'); // NEW: Supply
 const jettyDolphinRoutes = require('./routes/jettyDolphin.routes'); // NEW: Jetty & Dolphins routes
 const libraryRoutes = require('./routes/library.routes'); // NEW: Infrastructure Library routes
 const spatialRoutingRoutes = require('./routes/spatialRouting.routes'); // NEW: Spatial Routing & Bathymetry
+const capexRequestRoutes = require('./routes/capexRequest.routes'); // NEW: Capex Request workflow
+const notificationRoutes = require('./routes/notification.routes'); // NEW: In-app notifications
 
 // Pre-warm IHO shapefile in the background so it's ready for the first request
 // (loading the 149 MB shapefile takes ~2 min; this avoids blocking route calls)
@@ -132,6 +134,8 @@ app.use('/api/supplychain', supplychainRoutes); // NEW: Supply Chain LNG engine
 app.use('/api/jetty-dolphin', jettyDolphinRoutes); // NEW: Jetty & Dolphins engine
 app.use('/api/library', libraryRoutes); // NEW: Infrastructure Library
 app.use('/api/spatial-routing', spatialRoutingRoutes); // NEW: Spatial Routing (BATNAS/GEBCO A* engine)
+app.use('/api/capex-requests', capexRequestRoutes); // NEW: Capex Request workflow (FS/Pre-FEED/FEED/FID)
+app.use('/api/notifications', notificationRoutes); // NEW: In-app notifications
 
 // Serve uploaded library images as static files.
 // Helmet is configured globally with crossOriginResourcePolicy: 'cross-origin'
@@ -150,6 +154,14 @@ const libraryStaticMiddleware = [
 ];
 app.use('/api/uploads/library', ...libraryStaticMiddleware); // production (via Apache /api proxy)
 app.use('/uploads/library', ...libraryStaticMiddleware);      // development / direct access
+
+// Serve Capex Request supporting documents the same way as library images.
+const capexRequestStaticMiddleware = [
+  cors({ origin: true, credentials: false }),
+  express.static(path.join(__dirname, 'uploads', 'capex-requests')),
+];
+app.use('/api/uploads/capex-requests', ...capexRequestStaticMiddleware);
+app.use('/uploads/capex-requests', ...capexRequestStaticMiddleware);
 
 // NEW: friendly JSON parse / generic error handler (forces JSON response)
 app.use((err, req, res, next) => {

@@ -963,18 +963,6 @@ async function computeRoute(origin, destination, options = {}) {
         console.log(`      ⚠️ RUTE ALAMI BUNTU: Tidak ada jalur murni air yang memenuhi syarat kedalaman baseSafeD=${baseSafeD.toFixed(1)}m.`);
         console.log(`      ⚠️ Mengirimkan data kosong agar rute dicoret dari sistem.`);
         routeResult = { waypoints: [], distanceNm: -1.0 }; 
-    } else {
-        // --- TAMBAHAN BARU: JAHIT BACKEND KE ANCHOR LOKAL ---
-        // Memastikan ujung rute sama persis dengan ikon jangkar UI
-        // Kita hubungkan titik sandar (laut) langsung ke titik koordinat asli (ikon UI Peta)
-        if (origin.lat !== bOrig.berthLat || origin.lon !== bOrig.berthLon) {
-            routeResult.waypoints.unshift([origin.lat, origin.lon]);
-            routeResult.distanceNm += fast_nm_dist([origin.lat, origin.lon], [bOrig.berthLat, bOrig.berthLon]);
-        }
-        if (destination.lat !== bDest.berthLat || destination.lon !== bDest.berthLon) {
-            routeResult.waypoints.push([destination.lat, destination.lon]);
-            routeResult.distanceNm += fast_nm_dist([destination.lat, destination.lon], [bDest.berthLat, bDest.berthLon]);
-        }
     }
 
     let mn = Infinity, mx = -Infinity;
