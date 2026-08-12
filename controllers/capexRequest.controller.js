@@ -200,7 +200,7 @@ exports.create = async (req, res) => {
       requestId: created.id,
       type: 'STATUS_CHANGE',
       message: `New Capex Request ${created.requestNo} (${created.projectName}) submitted for engineering review.`,
-      emailSubject: `[Capex Request] ${created.requestNo} submitted for review`,
+      emailSubject: `[Capex Request ENERGIS] ${created.requestNo} submitted for review`,
     });
 
     res.status(201).json({ message: 'Capex request submitted successfully.', data: created });
@@ -332,7 +332,7 @@ exports.review = async (req, res) => {
       requestId: id,
       type: result.updated.status === STATUS.RETURNED ? 'RETURNED' : 'ASSIGNED',
       message: result.notify.message,
-      emailSubject: `[Capex Request] ${result.updated.requestNo} ${result.updated.status}`,
+      emailSubject: `[Capex Request ENERGIS] ${result.updated.requestNo} ${result.updated.status}`,
     });
 
     res.json({ message: 'Capex request reviewed successfully.', data: result.updated });
@@ -387,7 +387,7 @@ exports.resubmit = async (req, res) => {
       requestId: id,
       type: 'STATUS_CHANGE',
       message: `Capex Request ${result.requestNo} was resubmitted after being returned.`,
-      emailSubject: `[Capex Request] ${result.requestNo} resubmitted`,
+      emailSubject: `[Capex Request ENERGIS] ${result.requestNo} resubmitted`,
     });
 
     res.json({ message: 'Capex request resubmitted successfully.', data: result });
@@ -437,7 +437,7 @@ exports.linkProject = async (req, res) => {
         requestId: id,
         type: 'STATUS_CHANGE',
         message: `Capex Request ${existing.requestNo} was linked to project "${project.name}".`,
-        emailSubject: `[Capex Request] ${existing.requestNo} project linked`,
+        emailSubject: `[Capex Request ENERGIS] ${existing.requestNo} project linked`,
       });
     }
 
@@ -486,7 +486,7 @@ exports.reassignEngineer = async (req, res) => {
       requestId: id,
       type: 'ASSIGNED',
       message: `Capex Request ${existing.requestNo} was reassigned to ${engineer.username}.`,
-      emailSubject: `[Capex Request] ${existing.requestNo} reassigned`,
+      emailSubject: `[Capex Request ENERGIS] ${existing.requestNo} reassigned`,
     });
 
     res.json({ message: 'Engineer reassigned successfully.', data: updated });
@@ -539,7 +539,7 @@ exports.updateProgress = async (req, res) => {
         requestId: id,
         type: 'STATUS_CHANGE',
         message: `Capex Request ${result.updated.requestNo} was submitted for Kadep approval.`,
-        emailSubject: `[Capex Request] ${result.updated.requestNo} awaiting Kadep approval`,
+        emailSubject: `[Capex Request ENERGIS] ${result.updated.requestNo} awaiting Kadep approval`,
       });
     } else {
       await notifyUser({
@@ -547,7 +547,7 @@ exports.updateProgress = async (req, res) => {
         requestId: id,
         type: 'STATUS_CHANGE',
         message: `Capex Request ${result.updated.requestNo} progress updated to ${result.updated.status}.`,
-        emailSubject: `[Capex Request] ${result.updated.requestNo} update`,
+        emailSubject: `[Capex Request ENERGIS] ${result.updated.requestNo} update`,
       });
     }
 
@@ -598,7 +598,7 @@ exports.kadepDecision = async (req, res) => {
         requestId: id,
         type: 'KADEP_DECISION',
         message: `Capex Request ${result.updated.requestNo} was approved by Kadep and is now awaiting Kadiv approval.`,
-        emailSubject: `[Capex Request] ${result.updated.requestNo} approved by Kadep`,
+        emailSubject: `[Capex Request ENERGIS] ${result.updated.requestNo} approved by Kadep`,
       });
     } else {
       await notifyUsers({
@@ -606,7 +606,7 @@ exports.kadepDecision = async (req, res) => {
         requestId: id,
         type: 'KADEP_DECISION',
         message: `Capex Request ${result.updated.requestNo} was rejected by Kadep: ${note}`,
-        emailSubject: `[Capex Request] ${result.updated.requestNo} rejected by Kadep`,
+        emailSubject: `[Capex Request ENERGIS] ${result.updated.requestNo} rejected by Kadep`,
       });
     }
 
@@ -663,7 +663,7 @@ exports.kadivDecision = async (req, res) => {
       requestId: id,
       type: 'KADIV_DECISION',
       message: `Capex Request ${result.updated.requestNo} is ${label}.`,
-      emailSubject: `[Capex Request] ${result.updated.requestNo} ${result.updated.status}`,
+      emailSubject: `[Capex Request ENERGIS] ${result.updated.requestNo} ${result.updated.status}`,
     });
 
     res.json({ message: 'Kadiv decision recorded successfully.', data: result.updated });
@@ -714,7 +714,7 @@ exports.archive = async (req, res) => {
       requestId: id,
       type: 'STATUS_CHANGE',
       message: `Capex Request ${updated.requestNo} report has been archived to the library.`,
-      emailSubject: `[Capex Request] ${updated.requestNo} archived`,
+      emailSubject: `[Capex Request ENERGIS] ${updated.requestNo} archived`,
     });
 
     res.json({ message: 'Capex request archived successfully.', data: updated });
@@ -747,7 +747,7 @@ exports.addComment = async (req, res) => {
       requestId: id,
       type: 'COMMENT',
       message: `New comment on Capex Request ${request.requestNo}: ${message.trim().slice(0, 140)}`,
-      emailSubject: `[Capex Request] New comment on ${request.requestNo}`,
+      emailSubject: `[Capex Request ENERGIS] New comment on ${request.requestNo}`,
     });
 
     res.status(201).json({ message: 'Comment added successfully.', data: comment });

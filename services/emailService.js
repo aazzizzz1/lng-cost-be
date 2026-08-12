@@ -40,7 +40,7 @@ exports.sendNotificationEmail = async ({ to, subject, text, html }) => {
     if (!t) return false;
 
     await t.sendMail({
-      from: process.env.SMTP_FROM || 'LNG Cost Engine <no_reply@pgnlng.co.id>',
+      from: process.env.SMTP_FROM || 'LNG ENERGIS <no_reply@pgnlng.co.id>',
       to,
       subject,
       text,

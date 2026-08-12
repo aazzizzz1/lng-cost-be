@@ -21,7 +21,7 @@ const notifyUser = async ({ userId, requestId, type, message, emailSubject }) =>
         if (!user?.email) return;
         return sendNotificationEmail({
           to: user.email,
-          subject: emailSubject || `[Capex Request] ${type}`,
+          subject: emailSubject || `[Capex Request ENERGIS] ${type}`,
           text: message,
         });
       })
