@@ -11,10 +11,15 @@ let transporter = null;
 const getTransporter = () => {
   if (transporter) return transporter;
   if (!process.env.SMTP_HOST) return null;
+  const secure = process.env.SMTP_SECURE === 'true'; // true = implicit TLS (port 465)
   transporter = nodemailer.createTransport({
     host: process.env.SMTP_HOST,
     port: Number(process.env.SMTP_PORT || 587),
-    secure: process.env.SMTP_SECURE === 'true',
+    secure,
+    requireTLS: !secure, // STARTTLS on port 587 (e.g. Office365), mirrors PHPMailer ENCRYPTION_STARTTLS
+    connectionTimeout: 30000,
+    greetingTimeout: 30000,
+    socketTimeout: 30000,
     auth: process.env.SMTP_USER
       ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
       : undefined,
@@ -35,7 +40,7 @@ exports.sendNotificationEmail = async ({ to, subject, text, html }) => {
     if (!t) return false;
 
     await t.sendMail({
-      from: process.env.SMTP_FROM || 'LNG Cost Engine <no-reply@pgnlng.co.id>',
+      from: process.env.SMTP_FROM || 'LNG Cost Engine <no_reply@pgnlng.co.id>',
       to,
       subject,
       text,
