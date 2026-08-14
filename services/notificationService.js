@@ -7,12 +7,17 @@ const { sendNotificationEmail } = require('./emailService');
 
 /**
  * Create a notification for a single user and (best-effort) email them.
+ * Pass `sendEmail: false` to skip the email side-channel entirely (the in-app
+ * Notification row is still created) — used for high-frequency events like
+ * comments so an active discussion thread doesn't flood people's inboxes.
  */
-const notifyUser = async ({ userId, requestId, type, message, emailSubject }) => {
+const notifyUser = async ({ userId, requestId, type, message, emailSubject, sendEmail = true }) => {
   try {
     const notif = await prisma.notification.create({
       data: { userId, requestId: requestId ?? null, type, message },
     });
+
+    if (!sendEmail) return notif;
 
     // Best-effort email — do not await-block the caller on SMTP latency/failures.
     prisma.user
@@ -42,11 +47,12 @@ exports.notifyUser = notifyUser;
 
 /**
  * Notify several userIds (deduplicated, skips null/undefined) with the same message.
+ * `sendEmail` is forwarded to notifyUser for every recipient (see notifyUser above).
  */
-exports.notifyUsers = async ({ userIds, requestId, type, message, emailSubject }) => {
+exports.notifyUsers = async ({ userIds, requestId, type, message, emailSubject, sendEmail = true }) => {
   const uniqueIds = [...new Set((userIds || []).filter(Boolean))];
   return Promise.all(
-    uniqueIds.map((userId) => notifyUser({ userId, requestId, type, message, emailSubject }))
+    uniqueIds.map((userId) => notifyUser({ userId, requestId, type, message, emailSubject, sendEmail }))
   );
 };
 

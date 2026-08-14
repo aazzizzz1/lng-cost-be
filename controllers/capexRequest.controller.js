@@ -199,8 +199,8 @@ exports.create = async (req, res) => {
       userIds: kadepIds,
       requestId: created.id,
       type: 'STATUS_CHANGE',
-      message: `New Capex Request ${created.requestNo} (${created.projectName}) submitted for engineering review.`,
-      emailSubject: `[Capex Request ENERGIS] ${created.requestNo} submitted for review`,
+      message: `New Capex Request ${created.requestNo} (${created.projectName}) needs your review — please assign an engineer or return it if incomplete.`,
+      emailSubject: `[Capex Request ENERGIS] Action needed: ${created.requestNo} awaiting your review`,
     });
 
     res.status(201).json({ message: 'Capex request submitted successfully.', data: created });
@@ -267,7 +267,11 @@ exports.getById = async (req, res) => {
         assignedEngineer: { select: REQUESTER_SELECT },
         kadepReviewer: { select: REQUESTER_SELECT },
         kadivReviewer: { select: REQUESTER_SELECT },
-        linkedProject: { include: { constructionCosts: true } },
+        // Include the full cost build-up (construction costs + unit prices) so
+        // kadep/kadiv can review the engineer's work directly from this response,
+        // regardless of whatever access rules the standalone /api/projects/:id
+        // route applies (kadep/kadiv may not be the Project's owner).
+        linkedProject: { include: { constructionCosts: true, unitPrices: true } },
         comments: { include: { author: { select: REQUESTER_SELECT } }, orderBy: { createdAt: 'asc' } },
         history: { include: { actor: { select: REQUESTER_SELECT } }, orderBy: { createdAt: 'asc' } },
       },
@@ -748,6 +752,10 @@ exports.addComment = async (req, res) => {
       type: 'COMMENT',
       message: `New comment on Capex Request ${request.requestNo}: ${message.trim().slice(0, 140)}`,
       emailSubject: `[Capex Request ENERGIS] New comment on ${request.requestNo}`,
+      // Comments can be frequent (back-and-forth discussion) — keep this to an
+      // in-app notification only so people's inboxes don't get flooded. All the
+      // other workflow events (status changes, assignments, decisions) still email.
+      sendEmail: false,
     });
 
     res.status(201).json({ message: 'Comment added successfully.', data: comment });

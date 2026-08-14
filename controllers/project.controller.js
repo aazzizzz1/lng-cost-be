@@ -15,6 +15,36 @@ const getRequester = (req) => {
   }
 };
 
+// Statuses at which a "kadiv" can see a Capex Request (mirrors KADIV_VISIBLE_STATUSES
+// in capexRequest.controller.js). Duplicated here rather than imported to keep this
+// controller self-contained — keep the two lists in sync if the workflow changes.
+const KADIV_VISIBLE_CAPEX_STATUSES = ['SUBMITTED_TO_KADIV', 'KADIV_REJECTED', 'FINAL_APPROVED', 'ARCHIVED'];
+
+// A Project being built up for a Capex Request (the numbers Kadep/Kadiv are asked to
+// review) isn't marked approval=true until Kadiv finally approves it — so without this,
+// Kadep/Kadiv/the assigned engineer would get a 403 just from clicking "View Project"
+// on the Capex Request detail page while the review is still in progress. This grants
+// access when the project is linked to a Capex Request the requester is allowed to see,
+// using the exact same visibility rules as capexRequest.controller.js:
+//  - kadep can review any linked request, at any stage
+//  - kadiv only once the request has reached their stage (or they're the assigned kadiv)
+//  - engineer only their own assigned request
+const hasCapexReviewAccess = async (requester, projectId) => {
+  if (!['kadep', 'kadiv', 'engineer'].includes(requester.role)) return false;
+  const linkingRequest = await prisma.capexRequest.findFirst({
+    where: {
+      linkedProjectId: projectId,
+      ...(requester.role === 'kadiv'
+        ? { OR: [{ kadivId: requester.userId }, { status: { in: KADIV_VISIBLE_CAPEX_STATUSES } }] }
+        : requester.role === 'engineer'
+        ? { assignedEngineerId: requester.userId }
+        : {}), // kadep
+    },
+    select: { id: true },
+  });
+  return Boolean(linkingRequest);
+};
+
 // NEW: helper to mirror ConstructionCost -> UnitPrice row
 const mirrorCostToUnitPrice = (cost, projectName, projectId) => ({
   workcode: cost.workcode,
@@ -394,8 +424,11 @@ exports.getProjectById = async (req, res) => {
     }
 
     const isAdmin = requester.role === 'admin';
-    // CHANGED: allow access if project.approval === true
-    if (!isAdmin && project.userId !== requester.userId && !project.approval) {
+    // CHANGED: allow access if project.approval === true, or if this project is
+    // linked to a Capex Request the requester is reviewing (see hasCapexReviewAccess).
+    let hasAccess = isAdmin || project.userId === requester.userId || project.approval;
+    if (!hasAccess) hasAccess = await hasCapexReviewAccess(requester, project.id);
+    if (!hasAccess) {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
@@ -822,8 +855,10 @@ exports.calculateProjectEstimation = async (req, res) => {
     }
 
     const isAdmin = requester.role === 'admin';
-    // CHANGED: allow if approved
-    if (!isAdmin && project.userId !== requester.userId && !project.approval) {
+    // CHANGED: allow if approved, or if linked to a Capex Request the requester is reviewing
+    let hasAccess = isAdmin || project.userId === requester.userId || project.approval;
+    if (!hasAccess) hasAccess = await hasCapexReviewAccess(requester, project.id);
+    if (!hasAccess) {
       return res.status(403).json({ message: 'Forbidden' });
     }
 
