@@ -553,11 +553,22 @@ model CapexRequest {
   // --- Input Request (per spec) ---
   jenisPekerjaan        String  // FS, Pre-FEED, FEED, FID, Lainnya
   jenisPekerjaanLainnya String? // free text when jenisPekerjaan = "Lainnya"
-  infrastruktur         String
+  infrastruktur         String  // one of INFRASTRUCTURE_OPTIONS (capexInfrastructureFields.js) — drives which fields appear in infrastructureRequirement
   projectName           String
-  scope                 String
-  projectInformation    String?
-  technicalBasicData    Json?   // free-form technical basic data key/value
+  scope                 String  // "Project Objective / Background"
+  projectScope          String? // NEW: "Project Scope / Description" (boundary & key assumptions)
+  purposeOfEstimate     String? // NEW: "Purpose of CAPEX Estimate" — Economic/Feasibility/Budgetary/Other
+  targetYear            Int?    // NEW: target year for the project
+  priority              String  @default("Normal") // NEW: Normal / High / Urgent
+  priorityReason        String? // NEW: required when priority = "Urgent"
+  projectInformation    String? // "Additional Requirement / Information (Optional)"
+  // NEW: dynamic per-infrastructure requirement fields, shape defined by
+  // INFRASTRUCTURE_FIELD_MAP[infrastruktur] in capexInfrastructureFields.js
+  // e.g. { "capacity": "1.5", "plantStatus": "New", ... }
+  infrastructureRequirement Json?
+  // DEPRECATED: superseded by infrastructureRequirement above. Columns kept
+  // (nullable) so historical requests created before this change still read back
+  // correctly; no longer written to by new submissions.
   volume                Float?
   satuanVolume          String?
   location              String

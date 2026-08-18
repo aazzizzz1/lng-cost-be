@@ -89,7 +89,12 @@ const interestedPartyIds = (request, excludeUserId) =>
 // ============================
 
 exports.getOptions = async (_req, res) => {
-  res.json({ data: { jenisPekerjaan: JENIS_PEKERJAAN_OPTIONS, status: STATUS_LIST } });
+  res.json({
+    data: {
+      jenisPekerjaan: JENIS_PEKERJAAN_OPTIONS,
+      status: STATUS_LIST,
+    },
+  });
 };
 
 exports.getEngineers = async (req, res) => {
@@ -140,9 +145,14 @@ exports.create = async (req, res) => {
   try {
     const {
       jenisPekerjaan, jenisPekerjaanLainnya, infrastruktur, projectName, scope,
-      projectInformation, technicalBasicData, volume, satuanVolume, location, targetCompletion,
+      projectScope, purposeOfEstimate, targetYear, priority, priorityReason,
+      infrastructureRequirement, projectInformation, location, targetCompletion,
+      // Legacy fields — no longer sent by the current form, but still accepted
+      // for backward compatibility with any older client still in the wild.
+      volume, satuanVolume,
     } = req.body;
 
+    // --- Section 1: Project Details ---
     if (!jenisPekerjaan || !infrastruktur || !projectName || !scope || !location) {
       return res.status(400).json({
         message: 'jenisPekerjaan, infrastruktur, projectName, scope and location are required',
@@ -151,10 +161,29 @@ exports.create = async (req, res) => {
     if (!JENIS_PEKERJAAN_OPTIONS.includes(jenisPekerjaan)) {
       return res.status(400).json({ message: `jenisPekerjaan must be one of: ${JENIS_PEKERJAAN_OPTIONS.join(', ')}` });
     }
+    if (!purposeOfEstimate) {
+      return res.status(400).json({ message: 'purposeOfEstimate is required' });
+    }
 
-    let parsedTBD = technicalBasicData;
-    if (typeof parsedTBD === 'string' && parsedTBD.trim()) {
-      try { parsedTBD = JSON.parse(parsedTBD); } catch { return res.status(400).json({ message: 'technicalBasicData must be valid JSON' }); }
+    // --- Section 2: Infrastructure Requirement ---
+    // The set of fields and which ones are mandatory is entirely owned by the
+    // frontend (Pages/CapexRequest/capexInfrastructureFields.js) and depends on
+    // the selected `infrastruktur`. The backend does not keep its own copy of
+    // that map — it just stores whatever structured object the form sends,
+    // matching the `infrastructureRequirement Json?` column in schema.prisma.
+    let parsedRequirement = infrastructureRequirement;
+    if (typeof parsedRequirement === 'string' && parsedRequirement.trim()) {
+      try { parsedRequirement = JSON.parse(parsedRequirement); } catch { return res.status(400).json({ message: 'infrastructureRequirement must be valid JSON' }); }
+    }
+    parsedRequirement = parsedRequirement && typeof parsedRequirement === 'object' ? parsedRequirement : {};
+
+    // --- Section 3: Supporting Information ---
+    if (!targetCompletion) {
+      return res.status(400).json({ message: 'targetCompletion is required' });
+    }
+    const priorityValue = priority || 'Normal';
+    if (priorityValue === 'Urgent' && !String(priorityReason || '').trim()) {
+      return res.status(400).json({ message: 'priorityReason is required when priority is Urgent' });
     }
 
     const documents = (req.files || []).map((f) => mapDocument(f, req.user.userId));
@@ -173,12 +202,17 @@ exports.create = async (req, res) => {
               infrastruktur,
               projectName,
               scope,
+              projectScope: projectScope || null,
+              purposeOfEstimate,
+              targetYear: targetYear != null && targetYear !== '' ? Number(targetYear) : null,
+              priority: priorityValue,
+              priorityReason: priorityValue === 'Urgent' ? priorityReason : null,
+              infrastructureRequirement: parsedRequirement,
               projectInformation: projectInformation || null,
-              technicalBasicData: parsedTBD ?? undefined,
-              volume: volume != null ? Number(volume) : null,
+              volume: volume != null && volume !== '' ? Number(volume) : null,
               satuanVolume: satuanVolume || null,
               location,
-              targetCompletion: targetCompletion ? new Date(targetCompletion) : null,
+              targetCompletion: new Date(targetCompletion),
               documents,
               status: STATUS.SUBMITTED,
               requesterId: req.user.userId,
@@ -354,7 +388,10 @@ exports.resubmit = async (req, res) => {
     const id = parseInt(req.params.id);
     const editable = [
       'jenisPekerjaan', 'jenisPekerjaanLainnya', 'infrastruktur', 'projectName', 'scope',
-      'projectInformation', 'technicalBasicData', 'volume', 'satuanVolume', 'location', 'targetCompletion',
+      'projectScope', 'purposeOfEstimate', 'targetYear', 'priority', 'priorityReason',
+      'infrastructureRequirement', 'projectInformation', 'location', 'targetCompletion',
+      // legacy, kept for backward compatibility
+      'volume', 'satuanVolume',
     ];
 
     const result = await prisma.$transaction(async (tx) => {
@@ -369,8 +406,28 @@ exports.resubmit = async (req, res) => {
 
       const data = {};
       for (const k of editable) if (req.body[k] !== undefined) data[k] = req.body[k];
-      if (data.volume !== undefined) data.volume = data.volume != null ? Number(data.volume) : null;
+      if (data.volume !== undefined) data.volume = data.volume != null && data.volume !== '' ? Number(data.volume) : null;
+      if (data.targetYear !== undefined) data.targetYear = data.targetYear != null && data.targetYear !== '' ? Number(data.targetYear) : null;
       if (data.targetCompletion !== undefined) data.targetCompletion = data.targetCompletion ? new Date(data.targetCompletion) : null;
+
+      // Infrastructure Requirement is just stored as sent — the frontend
+      // (capexInfrastructureFields.js) owns which fields exist/are mandatory
+      // per infrastructure, matching the `infrastructureRequirement Json?` column.
+      if (data.infrastructureRequirement !== undefined) {
+        let requirement = data.infrastructureRequirement;
+        if (typeof requirement === 'string' && requirement.trim()) {
+          try { requirement = JSON.parse(requirement); } catch { throw Object.assign(new Error('infrastructureRequirement must be valid JSON'), { status: 400 }); }
+        }
+        data.infrastructureRequirement = requirement && typeof requirement === 'object' ? requirement : {};
+      }
+
+      const effectivePriority = data.priority || existing.priority || 'Normal';
+      if (effectivePriority === 'Urgent') {
+        const effectiveReason = data.priorityReason !== undefined ? data.priorityReason : existing.priorityReason;
+        if (!String(effectiveReason || '').trim()) {
+          throw Object.assign(new Error('priorityReason is required when priority is Urgent'), { status: 400 });
+        }
+      }
 
       if (req.files && req.files.length) {
         const newDocs = req.files.map((f) => mapDocument(f, req.user.userId));
