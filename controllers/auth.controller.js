@@ -32,7 +32,17 @@ const setTokenCookies = (res, accessToken, refreshToken) => {
 const ALLOWED_ROLES = ['user', 'engineer', 'kadep', 'kadiv', 'admin']; // NEW: role whitelist
 
 exports.register = async (req, res) => {
-  const { username, email, password, division } = req.body;
+  const { username, email, password, division, role } = req.body;
+  // NEW: honor an explicitly-provided role, but ONLY when the caller is an
+  // authenticated admin (this endpoint is also used by the public Sign Up
+  // page for self-registration, so a bare `role` in the body must never be
+  // trusted — otherwise anyone could self-register as admin).
+  // Previously `role` was silently dropped entirely, so creating a user via
+  // User Management with a non-default role never actually worked.
+  const isAdminCaller = req.user && req.user.role === 'admin';
+  if (role !== undefined && isAdminCaller && !ALLOWED_ROLES.includes(role)) {
+    return res.status(400).json({ message: `Invalid role. Allowed: ${ALLOWED_ROLES.join(', ')}` });
+  }
   const hashedPassword = await bcrypt.hash(password, 10);
   try {
     const user = await prisma.user.create({
@@ -41,6 +51,7 @@ exports.register = async (req, res) => {
         email,
         password: hashedPassword,
         division: division || null,
+        ...(role !== undefined && isAdminCaller ? { role } : {}),
       },
     });
     res.status(201).json({

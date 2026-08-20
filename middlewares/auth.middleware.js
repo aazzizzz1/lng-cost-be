@@ -73,6 +73,29 @@ exports.authenticate = async (req, res, next) => {
   }
 };
 
+// === Optional Authentication (soft) ===
+// Populates req.user if a valid access token is present, but NEVER blocks the
+// request — for routes that must stay public (e.g. self-registration) while
+// also serving an authenticated caller (e.g. admin creating a user via User
+// Management) who needs req.user available for a privilege check downstream.
+// Deliberately does not attempt a silent refresh here: an anonymous caller
+// with no/expired token should just proceed as anonymous, not trigger cookie
+// side-effects meant for authenticated sessions.
+exports.optionalAuthenticate = async (req, res, next) => {
+  const bearer = req.headers?.authorization;
+  const headerToken = bearer && bearer.startsWith('Bearer ') ? bearer.split(' ')[1] : null;
+  const token = req.cookies?.accessToken || headerToken;
+
+  if (!token) return next();
+
+  try {
+    req.user = jwt.verify(token, process.env.JWT_SECRET);
+  } catch {
+    // invalid/expired — proceed anonymous rather than failing the request
+  }
+  next();
+};
+
 // === Role-based Middleware ===
 exports.authorizeRoles = (...allowedRoles) => {
   return (req, res, next) => {

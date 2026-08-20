@@ -2,7 +2,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const authController = require('../controllers/auth.controller');
-const { authenticate } = require('../middlewares/auth.middleware');
+const { authenticate, optionalAuthenticate } = require('../middlewares/auth.middleware');
 
 // NEW: limiter factory that ignores preflight
 const limiter = (max) =>
@@ -23,7 +23,7 @@ const authorizeAdmin = (req, res, next) => {
   next();
 };
 
-router.post('/register', limiter(5), authController.register);
+router.post('/register', limiter(5), optionalAuthenticate, authController.register);
 router.post('/login', limiter(10), authController.login);
 router.post('/refresh-token', authController.refreshToken);
 router.post('/logout', authController.logout);
