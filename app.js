@@ -12,6 +12,7 @@ const unitPriceRoutes = require('./routes/unitPrice.routes');
 const constructionCostRoutes = require('./routes/constructionCost.routes');
 const uploadRoutes = require('./routes/upload.routes');
 const cciRoutes = require('./routes/cci.routes'); // Import CCI routes
+const inflasiRoutes = require('./routes/inflasi.routes'); // NEW: annual inflation rate CRUD
 const calculatorRoutes = require('./routes/calculator.routes'); // Import Calculator routes
 const opexRoutes = require('./routes/opex.routes'); // NEW: OPEX routes
 const mooringRoutes = require('./routes/mooring.routes'); // NEW: Mooring settings routes
@@ -127,6 +128,7 @@ app.use('/api/unit-prices', unitPriceRoutes);
 app.use('/api/construction-costs', constructionCostRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/cci', cciRoutes); // Add CCI routes
+app.use('/api/inflasi', inflasiRoutes); // NEW: annual inflation rate CRUD (used for year-based cost escalation)
 app.use('/api/calculator', calculatorRoutes); // Add Calculator routes
 app.use('/api/opex', opexRoutes); // NEW: OPEX routes
 app.use('/api/mooring', mooringRoutes); // NEW: Mooring settings routes

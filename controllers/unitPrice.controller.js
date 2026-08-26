@@ -1,4 +1,5 @@
 const prisma = require('../config/db');
+const { getInflationRateMap, computeCompoundFactor } = require('../services/inflationService');
 
 exports.createUnitPrice = async (req, res) => {
   try {
@@ -238,16 +239,21 @@ exports.recommendUnitPrices = async (req, res) => {
     };
 
     // Semua perhitungan dilakukan di objek baru, tidak mengubah/mengupdate tabel UnitPrice
+    // Fetched once (not per-item inside the loop below) since the table is
+    // tiny — see services/inflationService.js.
+    const inflationRateMap = await getInflationRateMap();
     const recommendedCosts = await Promise.all(
       filteredUnitPrices.map(async (item) => {
         const hargaSatuanItem = item.hargaSatuan || item.harga || 0;
 
-        // Step 5: Adjust price based on inflation
+        // Step 5: Adjust price based on inflation (year-by-year, database-first)
         const n = Number(tahun) - Number(item.tahun || tahun);
-        const r = Number(inflasi) / 100;
         let hargaTahunProject = hargaSatuanItem;
+        let inflasiSteps = [];
         if (n > 0) {
-          hargaTahunProject = hargaSatuanItem * Math.pow(1 + r, n);
+          const { factor, steps } = computeCompoundFactor(item.tahun || tahun, tahun, inflationRateMap, inflasi);
+          hargaTahunProject = hargaSatuanItem * factor;
+          inflasiSteps = steps;
         }
 
         // Step 6: Convert price to reference CCI
@@ -279,6 +285,7 @@ exports.recommendUnitPrices = async (req, res) => {
           volume: volume,
           // NEW: force AACE Level 5 for all recommended items
           aaceClass: 5,
+          _inflasiSteps: inflasiSteps, // NEW: per-year breakdown — database vs user-input rate source
         };
       })
     );

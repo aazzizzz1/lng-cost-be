@@ -134,6 +134,24 @@ model cci {
   delivery     Float   @default(0) // NEW: delivery factor/index
 }
 
+// NEW: national annual inflation rate table (distinct from `cci`, which is a
+// per-province cost index used for LOCATION adjustment). This is used for
+// TIME/YEAR-based cost escalation — e.g. "what would a 2020 cost be in 2025
+// rupiah". `year` is unique; `rate` is a percentage (e.g. 1.91 for 1.91%).
+// See services/inflationService.js for how this table is actually applied:
+// any year present here uses its own historical rate; any year NOT present
+// (typically future years beyond the latest entry) falls back to a flat rate
+// the caller supplies per-request. Because this is a normal CRUD table, the
+// database's effective coverage grows automatically as new years are added —
+// no code change needed when e.g. a 2026 rate is entered next year.
+model Inflasi {
+  id        Int      @id @default(autoincrement())
+  year      Int      @unique
+  rate      Float // percentage, e.g. 1.91 means 1.91%
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
 model CalculatorTotalCost {
   id            Int      @id @default(autoincrement())
   infrastructure String

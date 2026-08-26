@@ -1,5 +1,6 @@
 const prisma = require('../config/db');
 const jwt = require('jsonwebtoken'); // NEW
+const { getInflationRateMap, computeCompoundFactor } = require('../services/inflationService');
 
 // NEW: helper to get requester from cookie or Authorization header
 const getRequester = (req) => {
@@ -636,7 +637,12 @@ exports.recommendConstructionCostsAndCreateProject = async (req, res) => {
       return val;
     };
 
-    const r = Number(inflasi || 0) / 100;
+    // Each year transition uses the real historical rate from the Inflasi
+    // table when available; only years the database doesn't cover yet fall
+    // back to the flat `inflasi` % the user typed in. Fetched once here
+    // (not per-item) since the table is tiny and this runs inside a loop
+    // below. See services/inflationService.js for the full rationale.
+    const inflationRateMap = await getInflationRateMap();
 
     // NEW: Iterate over refEntry.items to preserve duplicate workcodes in the template
     const recommendedCosts = [];
@@ -689,14 +695,17 @@ exports.recommendConstructionCostsAndCreateProject = async (req, res) => {
         qty = originalQty;
       }
 
-      // Inflasi + normalisasi CCI (dua tahap)
+      // Inflasi (year-by-year, database-first) + normalisasi CCI (dua tahap)
       const n = Number(tahun) - Number(baseItem.tahun || tahun);
-      const hargaInflasi = (baseItem.hargaSatuan || 0) * Math.pow(1 + r, n);
+      const { factor: inflasiFactor, steps: inflasiSteps } = computeCompoundFactor(
+        baseItem.tahun || tahun, tahun, inflationRateMap, inflasi
+      );
+      const hargaInflasi = (baseItem.hargaSatuan || 0) * inflasiFactor;
       const cciOriginalValue = await getCCIValue(baseItem.lokasi);
       const toBenchmark = hargaInflasi * (cciRefValue / cciOriginalValue);
       const hargaCCI = toBenchmark * (cciLokasiValue / 100);
 
-      const rumusHargaInflasi = `hargaInflasi = ${baseItem.hargaSatuan} * (1 + ${r})^${n}`;
+      const rumusHargaInflasi = `hargaInflasi = ${baseItem.hargaSatuan} * ${inflasiSteps.map(s => `(1 + ${(s.ratePercent / 100).toFixed(4)}[${s.source} ${s.year}])`).join(' * ') || '1 (no year change)'} = ${baseItem.hargaSatuan} * ${inflasiFactor.toFixed(6)}`;
       const rumusBenchmark = `toBenchmark = ${hargaInflasi} * (${cciRefValue} / ${cciOriginalValue})`;
       const rumusHargaCCI = `hargaCCI = toBenchmark * (${cciLokasiValue} / 100)`;
 
@@ -716,6 +725,7 @@ exports.recommendConstructionCostsAndCreateProject = async (req, res) => {
         rumusBenchmark,
         rumusHargaCCI,
         toBenchmark,
+        _inflasiSteps: inflasiSteps, // NEW: per-year breakdown — database vs user-input rate source
         _mode: mode,
         _referenceVolume: refEntry.vol,
         // NEW: reference project info per item

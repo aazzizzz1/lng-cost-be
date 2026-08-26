@@ -1,5 +1,6 @@
 const prisma = require('../config/db');
 const XLSX = require('xlsx');
+const { getInflationRateMap, computeCompoundFactor } = require('../services/inflationService');
 
 // Get all calculator total cost entries
 exports.getAllTotalCosts = async (req, res) => {
@@ -409,13 +410,22 @@ exports.estimateCost = async (req, res) => {
     // ---------------------------------------------------------
     // 1. INFLASI (disesuaikan per baris ke target year)
     // ---------------------------------------------------------
+    // Each year transition uses the REAL historical rate from the Inflasi
+    // table when available (2016-2025 as of writing, grows over time via
+    // CRUD at /api/inflasi); only years the database doesn't cover yet
+    // (typically future years beyond the latest entry) fall back to the
+    // flat `inflation` % the user typed in. See services/inflationService.js.
     const targetYearNum = Number(year);
-    const rInflasi = Number(inflation) / 100 || 0;
+    const rInflasi = Number(inflation) / 100 || 0; // kept for response/back-compat display only
+    const inflationRateMap = await getInflationRateMap();
 
     const dataAfterInflasi = originalData.map(d => {
       const nYear = targetYearNum - d.year;
-      // Support inflate (nYear > 0) and deflate (nYear < 0)
-      const factor = Math.pow(1 + rInflasi, nYear);
+      const { factor, steps } = computeCompoundFactor(d.year, targetYearNum, inflationRateMap, inflation);
+      // Effective single-rate equivalent of the compounded steps — kept so
+      // existing consumers of `_inflasi.r` (a single rate) still get a sane
+      // number instead of undefined; not used for further calculation.
+      const effectiveR = nYear !== 0 ? Math.pow(factor, 1 / nYear) - 1 : 0;
       return {
         ...d,
         cost: d.cost * factor,
@@ -423,19 +433,20 @@ exports.estimateCost = async (req, res) => {
           fromYear: d.year,
           toYear: targetYearNum,
           n: nYear,
-          r: rInflasi,
-          factor
-        }
+          r: effectiveR,
+          factor,
+          steps, // NEW: per-year breakdown — which years came from the database vs. the user's input rate
+        },
       };
     });
 
     // Ringkasan inflasi
     const stepInflasi = {
-      formula: 'cost × (1 + r)^n (n bisa negatif)',
+      formula: 'per-year compound: for each year Y, use Inflasi[Y] from database if present, else the user-input rate; cost × Π(1 + r_y)',
       targetYear: targetYearNum,
-      r: rInflasi,
-      applied: rInflasi !== 0 && dataAfterInflasi.some(d => d._inflasi.n !== 0),
-      note: rInflasi === 0 ? 'Inflasi = 0 atau tidak diberikan' : undefined
+      userInputRate: rInflasi,
+      applied: dataAfterInflasi.some(d => d._inflasi.n !== 0),
+      note: dataAfterInflasi.every(d => d._inflasi.n === 0) ? 'Semua data referensi sudah di target year, tidak ada penyesuaian inflasi' : undefined
     };
 
     // ---------------------------------------------------------
@@ -730,7 +741,8 @@ exports.estimateCost = async (req, res) => {
       costAfterInflasi: d.cost,
       inflasiFactor: d._inflasi.factor,
       nYear: d._inflasi.n,
-      r: d._inflasi.r
+      r: d._inflasi.r,
+      steps: d._inflasi.steps, // NEW: per-year breakdown — database vs user-input rate source
     }));
 
     const inflasiMap = {};
@@ -766,6 +778,7 @@ exports.estimateCost = async (req, res) => {
         costBenchmark: row.costBenchmark,
         costAfterIKK: row.costAfterIKK,
         inflasiFactor: infl?.inflasiFactor,
+        inflasiSteps: infl?.steps, // NEW: per-year breakdown — database vs user-input rate source
         toBenchmarkFactor: row.toBenchmarkFactor,
         toProjectFactor: row.toProjectFactor,
         ikkFactor: row.ikkFactor,
