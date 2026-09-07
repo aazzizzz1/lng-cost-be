@@ -644,9 +644,24 @@ exports.recommendConstructionCostsAndCreateProject = async (req, res) => {
     // below. See services/inflationService.js for the full rationale.
     const inflationRateMap = await getInflationRateMap();
 
-    // NEW: Iterate over refEntry.items to preserve duplicate workcodes in the template
+    // When a specific reference project (`proyek`) is selected, refEntry.items
+    // is already filtered down to just that project's own line items above —
+    // iterate it directly (duplicate workcodes *within* a single project are
+    // intentionally preserved, e.g. the same workcode legitimately appearing
+    // twice in one quotation for different scope items).
+    //
+    // When NO reference project is selected ("Select Reference Project" left
+    // blank), refEntry.items spans EVERY matching project at this volume, so
+    // the same workcode shows up once per project/quotation that has it. That
+    // produced duplicate rows for the same workcode in the recommendation —
+    // dedupe to a single row per workcode using the code-only map built above
+    // (first occurrence wins), so leaving the reference unselected gives one
+    // blended estimate per workcode rather than every quotation's own copy.
+    const sourceItems = proyek ? refEntry.items : Array.from(refEntry.map.values());
+
+    // NEW: Iterate over the resolved source items to build recommended costs
     const recommendedCosts = [];
-    for (const baseItem of refEntry.items) {
+    for (const baseItem of sourceItems) {
       const code = norm(baseItem.workcode);
       if (!code) continue;
 
