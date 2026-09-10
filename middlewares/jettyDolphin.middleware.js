@@ -57,3 +57,15 @@ exports.validateIdParam = (req, res, next) => {
   }
   next();
 };
+
+// ── Capex Project Detail: validate item edit payload ────
+exports.validateCapexItemUpdate = (req, res, next) => {
+  const b = req.body;
+  const errors = [];
+  if (b.qty !== undefined && (typeof b.qty !== 'number' || b.qty < 0))
+    errors.push('qty must be a non-negative number');
+  if (b.rateIdr !== undefined && (typeof b.rateIdr !== 'number' || b.rateIdr < 0))
+    errors.push('rateIdr must be a non-negative number');
+  if (errors.length > 0) return res.status(400).json({ errors });
+  next();
+};

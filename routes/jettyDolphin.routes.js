@@ -10,6 +10,11 @@ router.get('/calculations/:id', authenticate, mw.validateIdParam, ctrl.getById);
 router.delete('/calculations/:id', authenticate, mw.validateIdParam, ctrl.deleteById);
 router.get('/calculations/project/:projectId', authenticate, ctrl.getByProject);
 
+// ── Capex Project Detail endpoints ─────────────────────
+router.get('/capex-detail/calculation/:id', authenticate, mw.validateIdParam, ctrl.getCapexDetailByCalculation);
+router.get('/capex-detail/project/:projectId', authenticate, ctrl.getCapexDetailByProject);
+router.patch('/capex-detail/item/:id', authenticate, mw.validateCapexItemUpdate, ctrl.updateCapexItem);
+
 // ── Lookup / reference data ────────────────────────────
 router.get('/settings', authenticate, ctrl.getSettings);
 router.patch('/settings/:key', authenticate, ctrl.updateSetting);

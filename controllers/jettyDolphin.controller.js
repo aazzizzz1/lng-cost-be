@@ -69,6 +69,11 @@ exports.calculate = async (req, res) => {
       },
     });
 
+    // Persist normalised "Capex Project Detail" (JdCapexItem rows + JdCapexSummary
+    // roll-up) so the BOQ can be queried/edited per line item, not just read back
+    // out of the capexData JSON blob above.
+    await engine.saveCapexProjectDetail(saved.id, input.projectId || null, result);
+
     return res.status(200).json({
       message: 'Calculation completed',
       calculationId: saved.id,
@@ -235,3 +240,108 @@ exports.updateUnitRate = async (req, res) => {
     return res.status(500).json({ error: err.message });
   }
 };
+
+// ═══════════════════════════════════════════════════════════
+// CAPEX PROJECT DETAIL ENDPOINTS
+// (normalised BOQ line items — the "Capex Project Detail" the user asked for,
+//  separate from the JSON blob still kept on JdCalculation for audit purposes)
+// ═══════════════════════════════════════════════════════════
+
+// ── Get full Capex Project Detail (items + summary) by calculation ──
+exports.getCapexDetailByCalculation = async (req, res) => {
+  try {
+    const calculationId = Number(req.params.id);
+    if (isNaN(calculationId)) return res.status(400).json({ error: 'Invalid calculation id' });
+
+    const [items, summary] = await Promise.all([
+      prisma.jdCapexItem.findMany({
+        where: { calculationId },
+        orderBy: [{ scope: 'asc' }, { no: 'asc' }],
+      }),
+      prisma.jdCapexSummary.findUnique({ where: { calculationId } }),
+    ]);
+
+    if (!summary) return res.status(404).json({ error: 'Capex detail not found for this calculation' });
+
+    return res.json({ calculationId, items, summary });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+};
+
+// ── Get Capex Project Detail rolled up by project (latest calculation per project) ──
+exports.getCapexDetailByProject = async (req, res) => {
+  try {
+    const projectId = Number(req.params.projectId);
+    if (isNaN(projectId)) return res.status(400).json({ error: 'Invalid project id' });
+
+    const latestSummary = await prisma.jdCapexSummary.findFirst({
+      where: { projectId },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!latestSummary) return res.status(404).json({ error: 'No Capex Project Detail found for this project' });
+
+    const items = await prisma.jdCapexItem.findMany({
+      where: { calculationId: latestSummary.calculationId },
+      orderBy: [{ scope: 'asc' }, { no: 'asc' }],
+    });
+
+    return res.json({ calculationId: latestSummary.calculationId, projectId, items, summary: latestSummary });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+};
+
+// ── Update a single Capex Project Detail line item (qty / rate override, saveable) ──
+exports.updateCapexItem = async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (isNaN(id)) return res.status(400).json({ error: 'Invalid item id' });
+    const { qty, rateIdr, item, specification, kategori, subKategori } = req.body;
+
+    const existing = await prisma.jdCapexItem.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'Capex item not found' });
+
+    const newQty = qty !== undefined ? Number(qty) : existing.qty;
+    const newRate = rateIdr !== undefined ? Number(rateIdr) : existing.rateIdr;
+
+    const updated = await prisma.jdCapexItem.update({
+      where: { id },
+      data: {
+        ...(qty !== undefined && { qty: newQty }),
+        ...(rateIdr !== undefined && { rateIdr: newRate }),
+        ...(item !== undefined && { item }),
+        ...(specification !== undefined && { specification }),
+        ...(kategori !== undefined && { kategori }),
+        ...(subKategori !== undefined && { subKategori }),
+        totalCostIdr: newQty * newRate,
+      },
+    });
+
+    // Re-roll the summary's subtotal/EPC/PMC/grand total from the (now edited) items,
+    // keeping the saved rates/fractions from the existing summary row.
+    const summary = await prisma.jdCapexSummary.findUnique({ where: { calculationId: updated.calculationId } });
+    if (summary) {
+      const items = await prisma.jdCapexItem.findMany({ where: { calculationId: updated.calculationId } });
+      const subtotal = items.reduce((s, i) => s + i.totalCostIdr, 0);
+      const epcFee = subtotal * summary.epcRate;
+      const pmcFee = subtotal * summary.pmcRate; // same convention as engine.js — not compounded on EPC
+      const grandTotalIdr = subtotal + epcFee + pmcFee;
+      await prisma.jdCapexSummary.update({
+        where: { calculationId: updated.calculationId },
+        data: {
+          subtotalDirectCostIdr: subtotal,
+          epcFeeIdr: epcFee,
+          pmcFeeIdr: pmcFee,
+          grandTotalIdr,
+          grandTotalUsd: grandTotalIdr / summary.usdRate,
+        },
+      });
+    }
+
+    return res.json(updated);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+};
+

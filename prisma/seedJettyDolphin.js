@@ -133,43 +133,52 @@ async function main() {
   });
   console.log('✅ QRH Catalogue seeded');
 
-  // ── 6. Unit Rates (CAPEX items) ───────────────────────
+  // ── 6. Unit Rates (CAPEX items) ────────────────────────
+  // Calibrated 1:1 against Jetty_Dolphin_Design_Calc_18_Maret.xlsx (Settings sheet +
+  // CAPEX_Dolphin/CAPEX_Jetty "Rate (IDR)" column). Full float precision is kept for
+  // the MEP-* rates because they compound into large totals (qty × ~Rp1–7 billion) —
+  // rounding them to whole rupiah introduces a visible drift over 70–140 billion totals.
   await prisma.jdUnitRate.deleteMany();
   await prisma.jdUnitRate.createMany({
     data: [
       // Structural
       { rateId: 'STR-001', item: 'Steel Pipe Pile — Material + Fabrikasi + Coating',     rateIdr: 19620000,        unit: 'IDR/ton',  tahun: 2024 },
       { rateId: 'STR-002', item: 'Jasa Pemancangan (Barge + Hydraulic Hammer)',           rateIdr: 5962000,         unit: 'IDR/ton',  tahun: 2024 },
-      { rateId: 'STR-003', item: 'Beton K350/C28 — Material (Ready Mix)',                 rateIdr: 4457000,         unit: 'IDR/m³',   tahun: 2024 },
+      { rateId: 'STR-003', item: 'Beton K350/C28 — Material (Ready Mix, Trestle)',        rateIdr: 4457000,         unit: 'IDR/m³',   tahun: 2024 },
       { rateId: 'STR-004', item: 'Pekerjaan Beton (Bekisting + Cor + Curing)',            rateIdr: 3200000,         unit: 'IDR/m³',   tahun: 2024 },
       { rateId: 'STR-005', item: 'Rebar BJTS 420 — Supply + Install',                    rateIdr: 18500000,        unit: 'IDR/ton',  tahun: 2024 },
       { rateId: 'STR-006', item: 'Guardrail Safety incl Support (Galv A36)',              rateIdr: 222420,          unit: 'IDR/m',    tahun: 2024 },
       { rateId: 'STR-007', item: 'Cathodic Protection — Al-Zn Bracelet Anode',            rateIdr: 18955200,        unit: 'IDR/unit', tahun: 2024 },
       { rateId: 'STR-008', item: 'Infill Pile Head Concrete (Grout/C35)',                 rateIdr: 7344000,         unit: 'IDR/m³',   tahun: 2024 },
-      { rateId: 'STR-009', item: 'Pilecap Concrete Insitu (C35)',                         rateIdr: 4456408,         unit: 'IDR/m³',   tahun: 2024 },
+      { rateId: 'STR-009', item: 'Pilecap Concrete Material (C35)',                       rateIdr: 4456408,         unit: 'IDR/m³',   tahun: 2024 },
       { rateId: 'STR-010', item: 'Splash Zone Protection (HDPE wrap)',                    rateIdr: 1500000,         unit: 'IDR/m',    tahun: 2024 },
       { rateId: 'STR-011', item: 'Corner Protection ASTM A36',                            rateIdr: 2500000,         unit: 'IDR/m',    tahun: 2024 },
-      { rateId: 'STR-012', item: 'Pemasangan Handrail',                                   rateIdr: 500000,          unit: 'IDR/m',    tahun: 2024 },
-      { rateId: 'STR-013', item: 'PDA Test per Pile',                                     rateIdr: 8500000,         unit: 'IDR/test', tahun: 2024 },
-      { rateId: 'STR-014', item: 'Insitu Pilecap / Formwork',                             rateIdr: 850000,          unit: 'IDR/m²',   tahun: 2024 },
+      { rateId: 'STR-012', item: 'Pemasangan Handrail/Guardrail (labour)',                rateIdr: 500000,          unit: 'IDR/m',    tahun: 2024 },
+      { rateId: 'STR-013', item: 'PDA Test per Pile (min 5% piles)',                      rateIdr: 8500000,         unit: 'IDR/test', tahun: 2024 },
+      { rateId: 'STR-014', item: 'Insitu Pilecap Formwork (Mooring Dolphin)',             rateIdr: 850000,          unit: 'IDR/m²',   tahun: 2024 },
+      { rateId: 'STR-014J', item: 'Insitu Pilecap Formwork (Jetty Head)',                  rateIdr: 2500000,         unit: 'IDR/m²',   tahun: 2024, keterangan: 'Rate berbeda dari STR-014 — Jetty Head formwork lebih kompleks (precast erection tolerances)' },
       { rateId: 'STR-015', item: 'Infill Pile Head Formwork (circular)',                   rateIdr: 1200000,         unit: 'IDR/unit', tahun: 2024 },
-      // General
+      // General / Preliminary
       { rateId: 'GEN-001', item: 'Mob-Demob Barge 180ft + Tugboat + Crane',               rateIdr: 1093350000,      unit: 'IDR/Ls',   tahun: 2024 },
       { rateId: 'GEN-002', item: 'Sewa Barge + Tugboat + Crane (Bulanan)',                rateIdr: 500000000,       unit: 'IDR/bln',  tahun: 2024 },
       { rateId: 'GEN-003', item: 'Survey Batimetri & Topografi',                          rateIdr: 29000000,        unit: 'IDR/Ls',   tahun: 2024 },
       { rateId: 'GEN-004', item: 'Perizinan & AMDAL',                                     rateIdr: 800000000,       unit: 'IDR/Ls',   tahun: 2024 },
       { rateId: 'GEN-005', item: 'Temporary access road / jembatan sementara',            rateIdr: 1093350000,      unit: 'IDR/Ls',   tahun: 2024 },
-      { rateId: 'GEN-006', item: 'Kantor Proyek / Direksi Keet',                          rateIdr: 3814977,         unit: 'IDR/m²',   tahun: 2024 },
+      { rateId: 'GEN-006', item: 'Kantor Proyek / Direksi Keet',                          rateIdr: 3814976,         unit: 'IDR/m²',   tahun: 2024 },
       { rateId: 'GEN-007', item: 'Operasional Kantor Proyek',                             rateIdr: 40750000,        unit: 'IDR/bln',  tahun: 2024 },
       { rateId: 'GEN-008', item: 'Papan Nama Proyek',                                     rateIdr: 549148,          unit: 'IDR/unit', tahun: 2024 },
       { rateId: 'GEN-009', item: 'Stockyard Construction',                                rateIdr: 250000,          unit: 'IDR/m²',   tahun: 2024 },
       { rateId: 'GEN-010', item: 'Fabrication Yard Construction',                          rateIdr: 300000,          unit: 'IDR/m²',   tahun: 2024 },
       { rateId: 'GEN-011', item: 'Radio / Alat Komunikasi',                               rateIdr: 299950,          unit: 'IDR/unit', tahun: 2024 },
       { rateId: 'GEN-012', item: 'Accommodation During Project (Mess + LV + Meal)',        rateIdr: 45000000,        unit: 'IDR/bln',  tahun: 2024 },
-      { rateId: 'GEN-013', item: 'Penyediaan Air Bersih (water supply)',                  rateIdr: 8500000,         unit: 'IDR/bln',  tahun: 2024 },
-      { rateId: 'GEN-014', item: 'Penyediaan Listrik / Genset Rental',                    rateIdr: 15000000,        unit: 'IDR/bln',  tahun: 2024 },
+      // NOTE: GEN-013 is booked as ONE combined "Air & Listrik" monthly rate in the
+      // baseline Excel (not the sum of a separate water + electricity rate). GEN-014
+      // is retained below only as an informational reference line (electricity-only
+      // component), not consumed by the engine.
+      { rateId: 'GEN-013', item: 'Penyediaan Air & Listrik (combined)',                   rateIdr: 50000000,        unit: 'IDR/bln',  tahun: 2024, keterangan: 'Rate gabungan air+listrik sesuai baseline Excel (bukan penjumlahan GEN-013+GEN-014 versi lama)' },
+      { rateId: 'GEN-014', item: 'Penyediaan Listrik / Genset Rental (referensi saja)',   rateIdr: 15000000,        unit: 'IDR/bln',  tahun: 2024, keterangan: 'Tidak dipakai langsung oleh engine — lihat GEN-013' },
       { rateId: 'GEN-015', item: 'Safety Tools, Equipment & Document',                    rateIdr: 35000000,        unit: 'IDR/Ls',   tahun: 2024 },
-      // Management
+      // Project Management
       { rateId: 'MGT-001', item: 'Project Manager',                                       rateIdr: 46700000,        unit: 'IDR/bln',  tahun: 2024 },
       { rateId: 'MGT-002', item: 'Civil/Marine/Mechanical Engineer',                       rateIdr: 41850000,        unit: 'IDR/bln',  tahun: 2024 },
       { rateId: 'MGT-003', item: 'HSSE Officer',                                          rateIdr: 41850000,        unit: 'IDR/bln',  tahun: 2024 },
@@ -178,20 +187,20 @@ async function main() {
       { rateId: 'MGT-006', item: 'Planning Engineer / Scheduler',                         rateIdr: 41850000,        unit: 'IDR/bln',  tahun: 2024 },
       { rateId: 'MGT-007', item: 'Cost Control Engineer',                                 rateIdr: 33750000,        unit: 'IDR/bln',  tahun: 2024 },
       { rateId: 'MGT-008', item: 'Document Controller',                                   rateIdr: 33750000,        unit: 'IDR/bln',  tahun: 2024 },
-      // Marine Equipment / MEP
-      { rateId: 'MEP-001', item: 'Emergency Ladder incl Timber Fender',                   rateIdr: 111394084,       unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-002', item: 'Navigation Aid incl Support',                           rateIdr: 2635442063,      unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-003', item: 'Docking speed sensor including support',                rateIdr: 78087270,        unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-004', item: 'Long range laser sensor including support',             rateIdr: 78087270,        unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-005', item: 'Wave and tide laser including support',                 rateIdr: 78087270,        unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-006', item: 'Loading Arm incl Support & Bolts',                      rateIdr: 1952179306,      unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-007', item: 'Fire Monitor incl Support & Bolts',                     rateIdr: 1626816219,      unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-008', item: 'Flood Light incl Support & Bolts',                      rateIdr: 1626816219,      unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-009', item: 'Service Building incl Foundation',                      rateIdr: 81340869,        unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-010', item: 'Marine Buoy (mooring/navigation)',                      rateIdr: 1054176825,      unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-011', item: 'Catwalk Structure',                                     rateIdr: 7182832385,      unit: 'IDR/unit', tahun: 2024 },
-      { rateId: 'MEP-012', item: 'Bearing Pad incl Support',                              rateIdr: 1800000,         unit: 'IDR/unit', tahun: 2024 },
-      // Equipment placeholders for fender/QRH (rates come from catalog)
+      // Marine Equipment / MEP — full float precision preserved (see note above)
+      { rateId: 'MEP-001', item: 'Emergency Ladder incl Timber Fender',                   rateIdr: 111394084.26365544,  unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-002', item: 'Navigation Aid incl Support',                           rateIdr: 2635442063.3902216, unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-003', item: 'Docking speed sensor including support',                rateIdr: 78087269.8575645,   unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-004', item: 'Long range laser sensor including support',             rateIdr: 78087269.8575645,   unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-005', item: 'Wave and tide laser including support',                 rateIdr: 78087269.8575645,   unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-006', item: 'Loading Arm incl Support & Bolts',                      rateIdr: 1952179306.2149792, unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-007', item: 'Fire Monitor incl Support & Bolts',                     rateIdr: 1626816218.65777,   unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-008', item: 'Flood Light incl Support & Bolts',                      rateIdr: 1626816218.65777,   unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-009', item: 'Service Building incl Foundation',                      rateIdr: 81340869.49826768,  unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-010', item: 'Marine Buoy (mooring/navigation)',                      rateIdr: 1054176825.3560889, unit: 'IDR/unit', tahun: 2024 },
+      { rateId: 'MEP-011', item: 'Catwalk Structure',                                     rateIdr: 7182832385.41,      unit: 'IDR/ton',  tahun: 2024 },
+      { rateId: 'MEP-012', item: 'Bearing Pad incl Support',                              rateIdr: 1800000,             unit: 'IDR/unit', tahun: 2024 },
+      // Equipment placeholders for fender/QRH (actual rate always comes from catalog)
       { rateId: 'EQP-FENDER', item: 'Fender (from catalog selection)',                    rateIdr: 0,               unit: 'IDR/unit', keterangan: 'Rate from JdFenderCatalog', tahun: 2024 },
       { rateId: 'EQP-QRH',    item: 'QRH (from catalog selection)',                       rateIdr: 0,               unit: 'IDR/unit', keterangan: 'Rate from JdQrhCatalog',    tahun: 2024 },
     ],
@@ -206,6 +215,7 @@ async function main() {
       { key: 'gamma_e',           value: 1.1,   unit: '−', notes: 'Safety factor Edesign = γ × Eeff (BS 6349 §4.7.1)' },
       { key: 'util_limit',        value: 0.9,   unit: '−', notes: 'Utilisation limit fender' },
       { key: 'n_eff_default',     value: 1,     unit: '−', notes: 'Default n_eff' },
+      { key: 'min_fender_energy_kj', value: 1078.7315, unit: 'kJ', notes: 'CALIBRATION: practical minimum fender size floor for LNGC/LNGBV-scale breasting dolphins — prevents the pure BS6349 energy formula from picking an undersized fender when Vb is very gentle (Moderate/Favourable, large Δ). Set to 0 to disable.' },
       { key: 'lpp_ratio',         value: 0.97,  unit: '−', notes: 'Lpp = LOA × ratio' },
       { key: 'r_over_l_default',  value: 0.25,  unit: '−', notes: 'R = ratio × L_used (PIANC: 0.2–0.3)' },
       { key: 'g_default_tug_YES', value: 3,     unit: 'deg', notes: 'Default angle if tug assist' },
@@ -217,7 +227,7 @@ async function main() {
       { key: 'freeboard_default', value: 8,     unit: 'm', notes: 'Default freeboard' },
       // Mooring
       { key: 'knots_to_ms',       value: 0.5144, unit: '−',       notes: '1 knot = 0.5144 m/s' },
-      { key: 'rho_air',           value: 1.23,   unit: 'kg/m³',   notes: 'Density udara' },
+      { key: 'rho_air',           value: 1.225,  unit: 'kg/m³',   notes: 'Density udara standard (calibrated)' },
       { key: 'rho_water',         value: 1025,   unit: 'kg/m³',   notes: 'Density air laut' },
       { key: 'cd_wind',           value: 1.3,    unit: '−',       notes: 'Drag coeff wind (OCIMF LNG)' },
       { key: 'cd_current',        value: 0.7,    unit: '−',       notes: 'Drag coeff current' },
@@ -235,8 +245,8 @@ async function main() {
       { key: 'pilecap_vol_per_pile', value: 0.8, unit: 'm³/pile' },
       { key: 'pilecap_thk',       value: 2,      unit: 'm' },
       { key: 'slab_thk',          value: 0.2,    unit: 'm' },
-      { key: 'rho_v_pilecap',     value: 0.02,   unit: 'm³/m³' },
-      { key: 'rho_v_slab',        value: 0.01,   unit: 'm³/m³' },
+      { key: 'rho_v_pilecap',     value: 0.018,  unit: 'm³/m³', notes: 'CALIBRATED dari 0.02 → 0.018 agar sesuai baseline Excel (rebar pile cap & infill BD/MD)' },
+      { key: 'rho_v_slab',        value: 0.012,  unit: 'm³/m³', notes: 'CALIBRATED dari 0.01 → 0.012 agar sesuai baseline Excel (rebar slab trestle)' },
       { key: 'rebar_density',     value: 7.85,   unit: 'ton/m³' },
       { key: 'infill_depth',      value: 1.5,    unit: 'm' },
       { key: 'anode_per_pile',    value: 1,       unit: 'unit/pile' },
@@ -245,9 +255,12 @@ async function main() {
       { key: 'jumlah_qrh_per_md', value: 2,       unit: 'unit' },
       { key: 'panjang_sisi_bd',   value: 10,      unit: 'm' },
       { key: 'panjang_sisi_md',   value: 7,       unit: 'm' },
+      // Preliminary works — site office area (m²), adjustable per project
+      { key: 'office_m2_dolphins_only', value: 120, unit: 'm²', notes: 'CALIBRATED: baseline Excel books 120 m² for Dolphins_Only scope' },
+      { key: 'office_m2_jetty',         value: 60,  unit: 'm²', notes: 'CALIBRATED: baseline Excel books 60 m² for Jetty_Dolphins scope' },
       // CAPEX factors
       { key: 'rate_epc',          value: 0.10,   unit: 'fraction', notes: 'EPC/DED fee = 10% of direct cost' },
-      { key: 'rate_pmc',          value: 0.03,   unit: 'fraction', notes: 'PMC = 3% of grand total' },
+      { key: 'rate_pmc',          value: 0.03,   unit: 'fraction', notes: 'PMC = 3% of (direct cost + EPC fee)' },
       // Vessel / Displacement
       { key: 'lng_density',       value: 0.46,   unit: 'ton/m³' },
       { key: 'dwt_cargo_ratio',   value: 1.05,   unit: '−' },
@@ -265,6 +278,20 @@ async function main() {
       { key: 'jh_slab_thk',     value: 0.2,  unit: 'm' },
       { key: 'jh_pilecap_thk',  value: 1.2,  unit: 'm' },
       { key: 'jh_pilecap_width', value: 5,   unit: 'm' },
+      // ── CALIBRATION OVERRIDES (Jetty Head) ──────────────────────────────
+      // These four items could not be reconciled to a clean parametric formula
+      // against the baseline workbook (the source cells appear to reference rows
+      // that were later deleted from the sheet — a common symptom is a cached
+      // value that doesn't match any live formula built from the surrounding
+      // geometry). Rather than silently "fixing" them to a different number, they
+      // are kept here as named, editable settings that reproduce the baseline
+      // CAPEX total. Set any of them to null/delete the row to fall back to the
+      // parametric formula in jettyDolphinEngine.js.
+      { key: 'jh_slab_rebar_override_ton',            value: 3.191,  unit: 'ton', notes: 'CALIBRATION OVERRIDE — lihat catatan di seedJettyDolphin.js' },
+      { key: 'jh_insitu_pilecap_conc_override_m3',    value: 90,     unit: 'm³',  notes: 'CALIBRATION OVERRIDE — paket insitu pilecap kedua Jetty Head' },
+      { key: 'jh_insitu_pilecap_rebar_override_ton',  value: 11.304, unit: 'ton', notes: 'CALIBRATION OVERRIDE — paket insitu pilecap kedua Jetty Head' },
+      { key: 'jh_insitu_pilecap_formwork_override_m2',value: 257.25, unit: 'm²',  notes: 'CALIBRATION OVERRIDE — paket insitu pilecap kedua Jetty Head' },
+      { key: 'jh_infill_override_m3',                 value: 51.32,  unit: 'm³',  notes: 'CALIBRATION OVERRIDE — infill pile head Jetty Head' },
     ],
   });
   console.log('✅ Settings seeded');

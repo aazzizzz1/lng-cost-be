@@ -455,13 +455,76 @@ model JdCalculation {
   mdPileCapHeight    Float  @default(1.5)
 
   // --- RESULTS (stored after calculation) ---
-  results    Json?    // full calculation results JSON
-  capexData  Json?    // full CAPEX BOQ JSON
+  results    Json?    // full calculation results JSON (kept for audit/debug trail)
+  capexData  Json?    // legacy full CAPEX BOQ JSON (superseded by JdCapexItem rows below)
   qtoData    Json?    // full QTO JSON
   summaryData Json?   // check_summary JSON
 
+  // NEW: normalised CAPEX Project Detail — one row per BOQ line item, queryable/reportable
+  // and independently editable/saveable, instead of only living inside the capexData JSON blob.
+  capexItems   JdCapexItem[]
+  capexSummary JdCapexSummary?
+
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+}
+
+// ── CAPEX PROJECT DETAIL ────────────────────────────────────
+// One row per CAPEX BOQ line item produced by a J&D calculation run.
+// This is the "Capex Project Detail" the estimator/PM screens read from and can
+// edit/save independently (e.g. override a qty or rate for a specific project
+// without touching the master JdUnitRate catalogue).
+model JdCapexItem {
+  id            Int      @id @default(autoincrement())
+  calculationId Int
+  calculation   JdCalculation @relation(fields: [calculationId], references: [id], onDelete: Cascade)
+  projectId     Int?     // denormalised for fast per-project reporting/filtering
+
+  scope         String   // Dolphin | JettyHead | Trestle | Catwalk
+  no            Int
+  item          String
+  specification String?
+  qty           Float
+  satuan        String
+  rateIdr       Float
+  totalCostIdr  Float
+  kategori      String?
+  subKategori   String?
+  aaceClass     Int      @default(5)
+  rateId        String?  // FK-ish reference back to JdUnitRate.rateId (or catalog id) — kept as string, not a hard FK,
+                          // since some rows price from JdFenderCatalog/JdQrhCatalog rather than JdUnitRate.
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([calculationId])
+  @@index([projectId])
+  @@index([scope])
+}
+
+// ── CAPEX PROJECT SUMMARY ───────────────────────────────────
+// 1:1 roll-up per calculation — avoids re-summing JdCapexItem on every read
+// and gives a stable place to store/adjust EPC & PMC fee percentages per project.
+model JdCapexSummary {
+  id                    Int      @id @default(autoincrement())
+  calculationId         Int      @unique
+  calculation           JdCalculation @relation(fields: [calculationId], references: [id], onDelete: Cascade)
+  projectId             Int?
+
+  conceptType           String   // Jetty_Dolphins | Dolphins_Only
+  subtotalDirectCostIdr Float
+  epcRate               Float
+  epcFeeIdr             Float
+  pmcRate               Float
+  pmcFeeIdr             Float
+  grandTotalIdr         Float
+  usdRate               Float
+  grandTotalUsd         Float
+
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([projectId])
 }
 
 // ============================

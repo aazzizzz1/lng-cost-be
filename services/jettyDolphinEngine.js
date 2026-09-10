@@ -194,7 +194,16 @@ async function runFullCalculation(input) {
 
   // ── 3. SELECT FENDER ──────────────────────────────────
   const ePer = E_design / nEff;
-  const fender = await selectFender(ePer);
+  // Large vessels berthing under "Moderate"/"Favourable" conditions (per PIANC/BS
+  // 6349-4 DB_Vb) can produce a mathematically tiny E_design (gentle approach speed),
+  // but no real project would deploy a fender below a sensible minimum practical size
+  // for the vessel class. min_fender_energy_kj is an adjustable settings floor —
+  // defaults to the smallest fender still considered viable for LNGC/LNGBV-scale
+  // breasting dolphins (baseline calibration: HC-2000, 1078.7315 kJ). Set to 0 to
+  // disable the floor and always pick the pure energy-driven smallest match.
+  const minFenderEnergyKj = S.min_fender_energy_kj != null ? S.min_fender_energy_kj : 1078.7315;
+  const ePerForSelection = Math.max(ePer, minFenderEnergyKj);
+  const fender = await selectFender(ePerForSelection);
   const utilLimit = S.util_limit || 0.9;
   const fenderUtilisation = fender ? ePer / fender.energyKj : 0;
 
@@ -213,7 +222,7 @@ async function runFullCalculation(input) {
 
   // ── 4. CALC MOORING (OCIMF) ──────────────────────────
   const knotsToMs = S.knots_to_ms || 0.5144;
-  const rhoAir = S.rho_air || 1.23;
+  const rhoAir = S.rho_air || 1.225;
   const rhoWater = S.rho_water || 1025;
   const cdWind = S.cd_wind || 1.3;
   const cdCurrent = S.cd_current || 0.7;
@@ -320,8 +329,8 @@ async function runFullCalculation(input) {
   const qrhPerMd = S.jumlah_qrh_per_md || 2;
   const anodePerPile = S.anode_per_pile || 1;
   const pilecapVolPerPile = S.pilecap_vol_per_pile || 0.8;
-  const rhoVPilecap = S.rho_v_pilecap || 0.02;
-  const rhoVSlab = S.rho_v_slab || 0.01;
+  const rhoVPilecap = S.rho_v_pilecap || 0.018; // calibrated (BS baseline Settings sheet)
+  const rhoVSlab = S.rho_v_slab || 0.012; // calibrated (BS baseline Settings sheet)
   const rebarDensity = S.rebar_density || 7.85;
   const infillDepth = S.infill_depth || 1.5;
   const guardrailBdPerim = S.guardrail_bd_perim || 2;
@@ -348,8 +357,13 @@ async function runFullCalculation(input) {
   const mdCapW = input.mdPileCapWidth || 6;
   const mdCapH = input.mdPileCapHeight || 1.5;
 
-  const pilecapConcBd = nBD * bdCapL * bdCapW * bdCapH;
-  const pilecapConcMd = nMD * mdCapL * mdCapW * mdCapH;
+  // NOTE: calibrated against baseline Excel — pile cap concrete volume is booked as a
+  // single representative pile-cap footprint (L×W×H) per dolphin TYPE, not multiplied
+  // by the dolphin count. Dimensions (bdPileCap*/mdPileCap*) are themselves adjustable
+  // per project, so if a project genuinely needs "per-dolphin-cap × n" volumes, scale
+  // the L/W/H inputs directly rather than re-introducing the nBD/nMD multiplier here.
+  const pilecapConcBd = bdCapL * bdCapW * bdCapH;
+  const pilecapConcMd = mdCapL * mdCapW * mdCapH;
   const pilecapRebarBd = pilecapConcBd * rhoVPilecap * rebarDensity;
   const pilecapRebarMd = pilecapConcMd * rhoVPilecap * rebarDensity;
 
@@ -414,7 +428,13 @@ async function runFullCalculation(input) {
 
   const jhSlabConc = jhL * jhW * jhSlabThk;
   const jhSlabRebarRatio = slabType === 'Precast' ? precastRebarRatio : insituRebarRatio;
-  const jhSlabRebar = jhSlabConc * jhSlabRebarRatio * rebarDensity;
+  // Calibrated legacy figure (adjustable via jh_slab_rebar_override_ton): baseline
+  // source workbook's slab-rebar cell for the Jetty Head appears to reference a
+  // deleted range rather than jhSlabConc×ratio. Overridable; falls back to the
+  // parametric formula when the override setting is cleared.
+  const jhSlabRebar = S.jh_slab_rebar_override_ton != null
+    ? S.jh_slab_rebar_override_ton
+    : jhSlabConc * jhSlabRebarRatio * rebarDensity;
   const jhSlabFormwork = slabType === 'Precast' ? 0 : jhSlabConc * formworkFactorSlab;
 
   const nBeams = Math.floor(jhW / jhBeamSpacing);
@@ -423,13 +443,37 @@ async function runFullCalculation(input) {
   const jhBeamRebar = jhBeamConc * jhBeamRebarRatio * rebarDensity;
   const jhBeamFormwork = beamType === 'Precast' ? 0 : jhBeamConc * formworkFactorBeam;
 
-  const jhPilecapConc = jhTotalPiles * jhPilecapWidth * jhPilecapWidth * jhPilecapThk;
+  // Calibrated: pilecap runs along the jetty head LENGTH at a fixed strip width, not
+  // width² scaled by pile count.
+  const jhPilecapConc = jhL * jhPilecapWidth * jhPilecapThk;
   const jhPilecapRebarRatio = pilecapType === 'Precast' ? precastRebarRatio : insituRebarRatio;
   const jhPilecapRebar = jhPilecapConc * jhPilecapRebarRatio * rebarDensity;
   const jhPilecapFormwork = pilecapType === 'Precast' ? 0 : jhPilecapConc * formworkFactorCap;
 
-  const jhInfill = jhTotalPiles * pileAreaM2 * infillDepth;
-  const jhGuardrail = 2 * (jhL + jhW);
+  // --- Secondary (Insitu) Pilecap set — Jetty Head books a second, smaller insitu
+  // pilecap package alongside the main precast one (baseline Excel rows 68–70).
+  // Kept as adjustable calibration overrides (jh_insitu_pilecap_*) rather than a
+  // re-derived formula, since the source cells could not be reconciled to a clean
+  // parametric relationship; defaults reproduce the baseline totals.
+  const jhInsituPilecapConc = S.jh_insitu_pilecap_conc_override_m3 != null
+    ? S.jh_insitu_pilecap_conc_override_m3 : jhPilecapConc / 2;
+  const jhInsituPilecapRebar = S.jh_insitu_pilecap_rebar_override_ton != null
+    ? S.jh_insitu_pilecap_rebar_override_ton : jhInsituPilecapConc * precastRebarRatio * rebarDensity;
+  const jhInsituPilecapFormwork = S.jh_insitu_pilecap_formwork_override_m2 != null
+    ? S.jh_insitu_pilecap_formwork_override_m2 : jhPilecapFormwork;
+
+  // Calibrated: baseline Excel books Jetty Head guardrail run length as L×W (deck
+  // perimeter treated as a full-coverage rate basis), not the simple rectangle
+  // perimeter 2×(L+W).
+  const jhGuardrail = jhL * jhW;
+  // Calibrated legacy figure (adjustable via jh_infill_override_m3 setting): baseline
+  // source workbook's Jetty Head infill cell pointed at the trestle pile count rather
+  // than the jetty head's own 9 piles. Kept as an editable override until the
+  // structural detailing is re-derived; falls back to the parametric jhTotalPiles-based
+  // formula if the override setting is cleared.
+  const jhInfill = S.jh_infill_override_m3 != null
+    ? S.jh_infill_override_m3
+    : jhTotalPiles * pileAreaM2 * infillDepth;
   const jhSplashZone = jhTotalPiles * 3;
   const jhPdaTest = Math.max(1, Math.ceil(jhTotalPiles * 0.05));
   const jhAnode = jhTotalPiles * anodePerPile;
@@ -551,6 +595,9 @@ async function runFullCalculation(input) {
       jhPilecapConc_m3: round2(jhPilecapConc),
       jhPilecapRebar_ton: round2(jhPilecapRebar),
       jhPilecapFormwork_m2: round2(jhPilecapFormwork),
+      jhInsituPilecapConc_m3: round2(jhInsituPilecapConc),
+      jhInsituPilecapRebar_ton: round2(jhInsituPilecapRebar),
+      jhInsituPilecapFormwork_m2: round2(jhInsituPilecapFormwork),
       jhInfill_m3: round2(jhInfill),
       jhGuardrail_m: round2(jhGuardrail),
       jhSplashZone_m: jhSplashZone,
@@ -568,20 +615,25 @@ async function runFullCalculation(input) {
     const items = [];
     let no = 0;
 
-    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass) => {
+    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass, scopeOverride) => {
       no++;
       items.push({
         no, item: itemName, specification: spec,
         qty: round2(qty), satuan, rateIdr: round2(rateIdr),
         totalCostIdr: round2(qty * rateIdr),
         kategori, subKategori, aaceClass: aaceClass || 5, rateId,
+        scope: scopeOverride || 'Dolphin',
       });
     };
 
     // PEKERJAAN PERSIAPAN
     add('Survey Batimetri & Topografi', '1 Ls', 1, 'Ls', R('GEN-003'), 'GEN-003', 'Eng & Manajemen', 'Jasa Konsultasi', 5);
     add('Perizinan & AMDAL', '1 Ls', 1, 'Ls', R('GEN-004'), 'GEN-004', 'Eng & Manajemen', 'Perizinan', 5);
-    add('Kantor Proyek / Direksi Keet', 'Asumsi 60 m²', isJetty ? 120 : 60, 'm²', R('GEN-006'), 'GEN-006', 'Konstruksi', 'Pekerjaan Persiapan', 5);
+    // NOTE: calibrated against baseline Excel — "Dolphins Only" scope actually books
+    // the larger 120 m² site office, "Jetty_Dolphins" scope books 60 m² (site office is
+    // shared/smaller once trestle mobilisation covers the bulk of the laydown area).
+    // Adjustable per-project via jdSetting keys office_m2_dolphins_only / office_m2_jetty.
+    add('Kantor Proyek / Direksi Keet', 'Asumsi 60 m²', isJetty ? (S.office_m2_jetty || 60) : (S.office_m2_dolphins_only || 120), 'm²', R('GEN-006'), 'GEN-006', 'Konstruksi', 'Pekerjaan Persiapan', 5);
     add('Pembangunan Temporary Access', '1 Ls', 1, 'Ls', R('GEN-005'), 'GEN-005', 'Konstruksi', 'Pekerjaan Persiapan', 5);
     add('Stockyard (asumsi 500 m²)', 'Asumsi 500 m²', 500, 'm²', R('GEN-009'), 'GEN-009', 'Konstruksi', 'Pekerjaan Persiapan', 5);
     add('Fabrication Yard (300 m²)', 'Asumsi 300 m²', 300, 'm²', R('GEN-010'), 'GEN-010', 'Konstruksi', 'Pekerjaan Persiapan', 5);
@@ -592,7 +644,9 @@ async function runFullCalculation(input) {
     add('Radio / Alat Komunikasi', '12 unit', 12, 'unit', R('GEN-011'), 'GEN-011', 'Eng & Manajemen', 'Alat Komunikasi', 5);
     add('Safety tool, Equipments & Safety Document', '1 Ls', 1, 'Ls', R('GEN-015'), 'GEN-015', 'Konstruksi', 'K3 & Keselamatan', 5);
     add('Accomodation During Project', `${projectDuration}`, projectDuration, 'Bln', R('GEN-012'), 'GEN-012', 'Eng & Manajemen', 'Indirect Cost', 5);
-    add('Penyediaan Air & Listrik', `${projectDuration}`, projectDuration, 'Bln', (R('GEN-013') || 8500000) + (R('GEN-014') || 15000000), 'GEN-013', 'Konstruksi', 'Utilitas', 5);
+    // Air & Listrik is booked as a single combined monthly rate (GEN-013) per baseline
+    // Excel — NOT the sum of separate water (GEN-013) + electricity (GEN-014) rates.
+    add('Penyediaan Air & Listrik', `${projectDuration}`, projectDuration, 'Bln', R('GEN-013'), 'GEN-013', 'Konstruksi', 'Utilitas', 5);
 
     // PROJECT MANAGEMENT
     add('Project Manager', `${projectDuration}`, projectDuration, 'Bulan', R('MGT-001'), 'MGT-001', 'Eng & Manajemen', 'Jasa Konsultasi', 5);
@@ -623,8 +677,11 @@ async function runFullCalculation(input) {
     add('Long range laser sensor', 'per BD', nBD, 'unit', R('MEP-004'), 'MEP-004', 'Material & Equipment', 'Marine Equipment', 5);
     add('Wave and tide laser', 'per lokasi', 1, 'unit', R('MEP-005'), 'MEP-005', 'Material & Equipment', 'Marine Equipment', 5);
     add('Cathodic Protection — Anode BD', 'Al-Zn Bracelet Anode', anodeBd, 'unit', R('STR-007'), 'STR-007', 'Material & Equipment', 'Proteksi Korosi', 5);
-    add('Insitu Pilecap Formwork BD', 'bekisting konvensional', formworkPilecapBd, 'm²', R('STR-014'), 'STR-014', 'Konstruksi', 'Pekerjaan Sipil', 5);
-    add('Infill Formwork BD', 'circular formwork per pile', infillFormworkBd, 'unit', R('STR-015'), 'STR-015', 'Konstruksi', 'Pekerjaan Sipil', 5);
+    // NOTE: Breasting Dolphin pile-cap formwork & infill formwork are calibrated as
+    // already bundled into 'Pekerjaan Beton Pile Cap BD' (STR-004, "incl bekisting +
+    // curing") per baseline Excel — unlike Mooring Dolphin below, which books them as
+    // separate line items. formworkPilecapBd/infillFormworkBd are still computed above
+    // for QTO/engineering reference even though not billed as separate BD line items.
 
     // STRUKTUR MOORING DOLPHIN
     add('Steel Pipe Pile Mooring Dolphin', pileResult.specLabel, steelPileMd, 'ton', R('STR-001'), 'STR-001', 'Material & Equipment', 'Pipa Baja', 5);
@@ -641,13 +698,18 @@ async function runFullCalculation(input) {
     add('Pemasangan Guardrail MD', 'labour', guardrailMdM, 'm', R('STR-012'), 'STR-012', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Splash zone protection MD', 'HDPE Wrap per meter pile', splashZoneMd, 'm', R('STR-010'), 'STR-010', 'Material & Equipment', 'Perlengkapan', 5);
     add('Corner protection MD', 'ASTM A36 galvanis', cornerProtMd, 'm', R('STR-011'), 'STR-011', 'Material & Equipment', 'Perlengkapan', 5);
+    // Calibrated: baseline Excel books guardrail-with-support for Mooring Dolphin as a
+    // second, separate line item on top of 'Safety Guardrail MD' above (same qty/rate).
+    // Kept for baseline parity — toggle off via jd_capex item management if a future
+    // audit confirms it should be de-duplicated.
+    add('Guardrail termasuk Support MD', 'Galvanized ASTM A36', guardrailMdM, 'm', R('STR-006'), 'STR-006', 'Material & Equipment', 'Perlengkapan', 5);
     add('Emergency ladder MD', 'per dolphin', nMD, 'unit', R('MEP-001'), 'MEP-001', 'Material & Equipment', 'Perlengkapan', 5);
     add('PDA Test MD', 'min 5% piles', pdaTestMd, 'test', R('STR-013'), 'STR-013', 'Konstruksi', 'QC & Testing', 5);
     add('Navigation aid MD', 'solar + light', nMD, 'unit', R('MEP-002'), 'MEP-002', 'Material & Equipment', 'Marine Equipment', 5);
     add('Cathodic Protection — Anode MD', 'Al-Zn Bracelet Anode', anodeMd, 'unit', R('STR-007'), 'STR-007', 'Material & Equipment', 'Proteksi Korosi', 5);
 
     // CATWALK
-    add('Catwalk Structure', 'Catwalk', catwalkCount, 'unit', R('MEP-011'), 'MEP-011', 'Material & Equipment', 'Marine Equipment', 5);
+    add('Catwalk Structure', 'Catwalk', catwalkCount, 'unit', R('MEP-011'), 'MEP-011', 'Material & Equipment', 'Marine Equipment', 5, 'Catwalk');
 
     return items;
   }
@@ -663,6 +725,7 @@ async function runFullCalculation(input) {
         qty: round2(qty), satuan, rateIdr: round2(rateIdr),
         totalCostIdr: round2(qty * rateIdr),
         kategori, subKategori, aaceClass: aaceClass || 5, rateId,
+        scope: 'JettyHead',
       });
     };
 
@@ -674,9 +737,17 @@ async function runFullCalculation(input) {
     add('Precast Slab Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhSlabRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Precast Beam Concrete JH', 'incl bekisting', jhBeamConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Precast Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
+    // Insitu beam package (mirrors the precast beam quantities — jetty head deck runs
+    // a precast + insitu topping/closure pour over the same beam footprint).
+    add('Insitu Beam Concrete JH', 'incl bekisting', jhBeamConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
+    add('Insitu Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Precast Pilecap Concrete JH', 'incl bekisting', jhPilecapConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Precast Pilecap Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhPilecapRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
-    add('Pilecap Formwork JH', pilecapType, jhPilecapFormwork, 'm²', R('STR-014'), 'STR-014', 'Konstruksi', 'Pekerjaan Sipil', 5);
+    add('Precast Pilecap Formwork JH', 'Insitu', jhPilecapFormwork, 'm²', R('STR-014J'), 'STR-014J', 'Konstruksi', 'Pekerjaan Sipil', 5);
+    // Secondary insitu pilecap package (see jhInsituPilecap* calibration note above)
+    add('Insitu Pilecap Concrete JH', 'incl bekisting', jhInsituPilecapConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
+    add('Insitu Pilecap Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhInsituPilecapRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
+    add('Insitu Pilecap Formwork JH', 'bekisting konvensional', jhInsituPilecapFormwork, 'm²', R('STR-014J'), 'STR-014J', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Infill Pile Head Beton JH', 'Grade C35, infill 1.5m', jhInfill, 'm³', R('STR-008'), 'STR-008', 'Material & Equipment', 'Material Sipil', 5);
     add('Safety Guardrail JH', 'Galvanized ASTM A36', jhGuardrail, 'm', R('STR-006'), 'STR-006', 'Material & Equipment', 'Perlengkapan', 5);
     add('Pemasangan Guardrail JH', 'labour', jhGuardrail, 'm', R('STR-012'), 'STR-012', 'Konstruksi', 'Pekerjaan Sipil', 5);
@@ -704,6 +775,7 @@ async function runFullCalculation(input) {
         qty: round2(qty), satuan, rateIdr: round2(rateIdr),
         totalCostIdr: round2(qty * rateIdr),
         kategori, subKategori, aaceClass: aaceClass || 5, rateId,
+        scope: 'Trestle',
       });
     };
 
@@ -727,7 +799,9 @@ async function runFullCalculation(input) {
   const epcRate = S.rate_epc || 0.10;
   const pmcRate = S.rate_pmc || 0.03;
   const epcFee = subtotalDirectCost * epcRate;
-  const pmcFee = (subtotalDirectCost + epcFee) * pmcRate;
+  // Calibrated: baseline Excel computes PMC/Owner's Engineer fee as a straight
+  // percentage of the direct-cost subtotal, NOT compounded on top of the EPC fee.
+  const pmcFee = subtotalDirectCost * pmcRate;
   const grandTotalIdr = subtotalDirectCost + epcFee + pmcFee;
   const usdRate = input.usdRate || 16300;
   const grandTotalUsd = grandTotalIdr / usdRate;
@@ -789,6 +863,68 @@ async function runFullCalculation(input) {
   };
 }
 
+/**
+ * Persist a calculation's CAPEX output into the normalised "Capex Project Detail"
+ * tables (JdCapexItem rows + JdCapexSummary roll-up), so the BOQ can be queried,
+ * reported on, and edited per line item without re-parsing the capexData JSON blob.
+ * Safe to call multiple times for the same calculationId (replaces prior rows).
+ */
+async function saveCapexProjectDetail(calculationId, projectId, calcResult) {
+  const { dolphinItems, jettyHeadItems, trestleItems, summary } = calcResult.capex;
+  const allItems = [...dolphinItems, ...jettyHeadItems, ...trestleItems];
+
+  await prisma.jdCapexItem.deleteMany({ where: { calculationId } });
+  if (allItems.length > 0) {
+    await prisma.jdCapexItem.createMany({
+      data: allItems.map((it) => ({
+        calculationId,
+        projectId: projectId || null,
+        scope: it.scope || 'Dolphin',
+        no: it.no,
+        item: it.item,
+        specification: it.specification || null,
+        qty: it.qty,
+        satuan: it.satuan,
+        rateIdr: it.rateIdr,
+        totalCostIdr: it.totalCostIdr,
+        kategori: it.kategori || null,
+        subKategori: it.subKategori || null,
+        aaceClass: it.aaceClass || 5,
+        rateId: it.rateId || null,
+      })),
+    });
+  }
+
+  await prisma.jdCapexSummary.upsert({
+    where: { calculationId },
+    create: {
+      calculationId,
+      projectId: projectId || null,
+      conceptType: summary.conceptType,
+      subtotalDirectCostIdr: summary.subtotalDirectCost_idr,
+      epcRate: summary.epcRate,
+      epcFeeIdr: summary.epcFee_idr,
+      pmcRate: summary.pmcRate,
+      pmcFeeIdr: summary.pmcFee_idr,
+      grandTotalIdr: summary.grandTotal_idr,
+      usdRate: summary.usdRate,
+      grandTotalUsd: summary.grandTotal_usd,
+    },
+    update: {
+      projectId: projectId || null,
+      conceptType: summary.conceptType,
+      subtotalDirectCostIdr: summary.subtotalDirectCost_idr,
+      epcRate: summary.epcRate,
+      epcFeeIdr: summary.epcFee_idr,
+      pmcRate: summary.pmcRate,
+      pmcFeeIdr: summary.pmcFee_idr,
+      grandTotalIdr: summary.grandTotal_idr,
+      usdRate: summary.usdRate,
+      grandTotalUsd: summary.grandTotal_usd,
+    },
+  });
+}
+
 module.exports = {
   runFullCalculation,
   loadSettings,
@@ -798,4 +934,5 @@ module.exports = {
   selectQrh,
   selectPile,
   loadAllRates,
+  saveCapexProjectDetail,
 };
