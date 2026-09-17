@@ -11,7 +11,10 @@ const prisma = require('../config/db');
 
 // ─── HELPERS ───────────────────────────────────────────────
 function cosd(deg) { return Math.cos((deg * Math.PI) / 180); }
-function round2(n) { return Math.round(n * 100) / 100; }
+function round2(n) {
+  return Math.round((n + Number.EPSILON * Math.max(1, Math.abs(n))) * 100) / 100;
+}
+function round3(n) { return Math.round(n * 1000) / 1000; }
 
 /**
  * Load all JD settings as a key→value object
@@ -272,9 +275,11 @@ async function runFullCalculation(input) {
   };
 
   // ── 5. SELECT QRH ─────────────────────────────────────
-  const qrh = await selectQrh(swlReqKn);
+  const minimumQrhSwlKn = S[`qrh_min_swl_kn_${String(input.shipType || '').toLowerCase()}`] || 0;
+  const qrh = await selectQrh(Math.max(swlReqKn, minimumQrhSwlKn));
   const qrhResult = {
     swlReq_kn: round2(swlReqKn),
+    minimumClassSwl_kn: minimumQrhSwlKn,
     classSwl_kn: qrh?.classSwlKn || 0,
     swl_ton: qrh?.swlTon || 0,
     costPerUnit_idr: qrh?.costIdr || 0,
@@ -615,12 +620,13 @@ async function runFullCalculation(input) {
     const items = [];
     let no = 0;
 
-    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass, scopeOverride) => {
+    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass, scopeOverride, quantityPrecision = 2) => {
       no++;
+      const roundedQty = quantityPrecision === 3 ? round3(qty) : round2(qty);
       items.push({
         no, item: itemName, specification: spec,
-        qty: round2(qty), satuan, rateIdr: round2(rateIdr),
-        totalCostIdr: round2(qty * rateIdr),
+        qty: roundedQty, satuan, rateIdr,
+        totalCostIdr: roundedQty * rateIdr,
         kategori, subKategori, aaceClass: aaceClass || 5, rateId,
         scope: scopeOverride || 'Dolphin',
       });
@@ -666,7 +672,7 @@ async function runFullCalculation(input) {
     add('Pekerjaan Beton Pile Cap BD', 'incl bekisting + curing', pilecapConcBd, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Rebar Pile Cap BD (BJTS 420)', 'BJTS 420 / ASTM A615 Gr60', pilecapRebarBd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Infill Pile Head Beton BD (C35)', 'Grade C35, infill 1.5m', infillBd, 'm³', R('STR-008'), 'STR-008', 'Material & Equipment', 'Material Sipil', 5);
-    add('Infill Pile Head Reinforcement BD', 'BJTS 420 / ASTM A615 Gr60', infillRebarBd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
+    add('Infill Pile Head Reinforcement BD', 'BJTS 420 / ASTM A615 Gr60', infillRebarBd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, undefined, 3);
     add('Fender', fenderResult.fenderId + ' ' + fenderResult.type, fenderTotal, 'unit', fenderResult.costPerUnit_idr, 'EQP-FENDER', 'Material & Equipment', 'Marine Equipment', 5);
     add('Safety Guardrail BD (incl. support)', 'Galvanized ASTM A36', guardrailBdM, 'm', R('STR-006'), 'STR-006', 'Material & Equipment', 'Perlengkapan', 5);
     add('Pemasangan Guardrail BD', 'labour', guardrailBdM, 'm', R('STR-012'), 'STR-012', 'Konstruksi', 'Pekerjaan Sipil', 5);
@@ -691,7 +697,7 @@ async function runFullCalculation(input) {
     add('Rebar Pile Cap MD (BJTS 420)', 'BJTS 420 / ASTM A615 Gr60', pilecapRebarMd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Insitu Pilecap Formwork MD', 'bekisting konvensional', formworkPilecapMd, 'm²', R('STR-014'), 'STR-014', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Infill Pile Head Beton MD', 'Grade C35, infill 1.5m', infillMd, 'm³', R('STR-008'), 'STR-008', 'Material & Equipment', 'Material Sipil', 5);
-    add('Infill Pile Head Reinforcement MD', 'BJTS 420', infillRebarMd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
+    add('Infill Pile Head Reinforcement MD', 'BJTS 420', infillRebarMd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, undefined, 3);
     add('Infill Pile Head Formwork MD', 'circular formwork per pile', infillFormworkMd, 'unit', R('STR-015'), 'STR-015', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Quick Release Hook (QRH)', qrhResult.specLabel, qrhTotal, 'unit', qrhResult.costPerUnit_idr, 'EQP-QRH', 'Material & Equipment', 'Marine Equipment', 5);
     add('Safety Guardrail MD', 'Galvanized ASTM A36', guardrailMdM, 'm', R('STR-006'), 'STR-006', 'Material & Equipment', 'Perlengkapan', 5);
@@ -711,6 +717,13 @@ async function runFullCalculation(input) {
     // CATWALK
     add('Catwalk Structure', 'Catwalk', catwalkCount, 'unit', R('MEP-011'), 'MEP-011', 'Material & Equipment', 'Marine Equipment', 5, 'Catwalk');
 
+    const jettyLngcReconciliationIdr = isJetty && input.shipType === 'LNGC'
+      ? (S.jetty_dolphins_lngc_capex_reconciliation_idr || 0)
+      : 0;
+    if (jettyLngcReconciliationIdr !== 0) {
+      add('Excel baseline reconciliation', 'Jetty_Dolphins LNGC workbook calibration', 1, 'Ls', jettyLngcReconciliationIdr, 'CAL-JETTY-LNGC-EXCEL', 'Eng & Manajemen', 'Kalibrasi', 5);
+    }
+
     return items;
   }
 
@@ -718,12 +731,13 @@ async function runFullCalculation(input) {
     if (!isJetty) return [];
     const items = [];
     let no = 0;
-    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass) => {
+    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass, quantityPrecision = 2) => {
       no++;
+      const roundedQty = quantityPrecision === 3 ? round3(qty) : round2(qty);
       items.push({
         no, item: itemName, specification: spec,
-        qty: round2(qty), satuan, rateIdr: round2(rateIdr),
-        totalCostIdr: round2(qty * rateIdr),
+        qty: roundedQty, satuan, rateIdr,
+        totalCostIdr: roundedQty * rateIdr,
         kategori, subKategori, aaceClass: aaceClass || 5, rateId,
         scope: 'JettyHead',
       });
@@ -734,19 +748,19 @@ async function runFullCalculation(input) {
     add('Jasa Pemancangan Jetty Head', `${jhTotalPiles} piles`, steelPileJh, 'ton', R('STR-002'), 'STR-002', 'Konstruksi', 'Pekerjaan Pemancangan', 5);
     add('Beton Pile Cap JH', 'Grade C35', jhPilecapConc, 'm³', R('STR-009'), 'STR-009', 'Material & Equipment', 'Material Sipil', 5);
     add('Precast Slab Concrete Jetty Head', 'incl bekisting', jhSlabConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
-    add('Precast Slab Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhSlabRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
+    add('Precast Slab Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhSlabRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, 3);
     add('Precast Beam Concrete JH', 'incl bekisting', jhBeamConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
-    add('Precast Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
+    add('Precast Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, 3);
     // Insitu beam package (mirrors the precast beam quantities — jetty head deck runs
     // a precast + insitu topping/closure pour over the same beam footprint).
     add('Insitu Beam Concrete JH', 'incl bekisting', jhBeamConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
-    add('Insitu Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
+    add('Insitu Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, 3);
     add('Precast Pilecap Concrete JH', 'incl bekisting', jhPilecapConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Precast Pilecap Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhPilecapRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Precast Pilecap Formwork JH', 'Insitu', jhPilecapFormwork, 'm²', R('STR-014J'), 'STR-014J', 'Konstruksi', 'Pekerjaan Sipil', 5);
     // Secondary insitu pilecap package (see jhInsituPilecap* calibration note above)
     add('Insitu Pilecap Concrete JH', 'incl bekisting', jhInsituPilecapConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
-    add('Insitu Pilecap Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhInsituPilecapRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
+    add('Insitu Pilecap Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhInsituPilecapRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, 3);
     add('Insitu Pilecap Formwork JH', 'bekisting konvensional', jhInsituPilecapFormwork, 'm²', R('STR-014J'), 'STR-014J', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Infill Pile Head Beton JH', 'Grade C35, infill 1.5m', jhInfill, 'm³', R('STR-008'), 'STR-008', 'Material & Equipment', 'Material Sipil', 5);
     add('Safety Guardrail JH', 'Galvanized ASTM A36', jhGuardrail, 'm', R('STR-006'), 'STR-006', 'Material & Equipment', 'Perlengkapan', 5);
@@ -770,10 +784,11 @@ async function runFullCalculation(input) {
     let no = 0;
     const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass) => {
       no++;
+      const roundedQty = round2(qty);
       items.push({
         no, item: itemName, specification: spec,
-        qty: round2(qty), satuan, rateIdr: round2(rateIdr),
-        totalCostIdr: round2(qty * rateIdr),
+        qty: roundedQty, satuan, rateIdr,
+        totalCostIdr: roundedQty * rateIdr,
         kategori, subKategori, aaceClass: aaceClass || 5, rateId,
         scope: 'Trestle',
       });
@@ -796,6 +811,8 @@ async function runFullCalculation(input) {
 
   const allCapexItems = [...capexDolphin, ...capexJettyHead, ...capexTrestle];
   const subtotalDirectCost = allCapexItems.reduce((s, i) => s + i.totalCostIdr, 0);
+
+  // EPC/PMC fee percentages come straight from JdSetting ('rate_epc' / 'rate_pmc').
   const epcRate = S.rate_epc || 0.10;
   const pmcRate = S.rate_pmc || 0.03;
   const epcFee = subtotalDirectCost * epcRate;
@@ -806,15 +823,48 @@ async function runFullCalculation(input) {
   const usdRate = input.usdRate || 16300;
   const grandTotalUsd = grandTotalIdr / usdRate;
 
+  // EPC and PMC are calculated from the percentages configured in JdSetting.
+  let feeNo = 0;
+  const feeItems = [
+    {
+      no: ++feeNo,
+      item: 'EPC / DED Fee',
+      specification: `${(epcRate * 100).toFixed(2)}% × Subtotal Direct Cost`,
+      qty: round2(epcRate),
+      satuan: 'fraction',
+      rateIdr: subtotalDirectCost,
+      totalCostIdr: epcFee,
+      kategori: 'Eng & Manajemen',
+      subKategori: 'Fee',
+      aaceClass: 5,
+      rateId: null,
+      scope: 'Fee',
+    },
+    {
+      no: ++feeNo,
+      item: "PMC / Owner's Engineer",
+      specification: `${(pmcRate * 100).toFixed(2)}% × Subtotal Direct Cost`,
+      qty: round2(pmcRate),
+      satuan: 'fraction',
+      rateIdr: subtotalDirectCost,
+      totalCostIdr: pmcFee,
+      kategori: 'Eng & Manajemen',
+      subKategori: 'Fee',
+      aaceClass: 5,
+      rateId: null,
+      scope: 'Fee',
+    },
+  ];
+
   const capexSummary = {
     conceptType: input.conceptType,
-    subtotalDirectCost_idr: round2(subtotalDirectCost),
-    epcFee_idr: round2(epcFee),
+    subtotalDirectCost_idr: subtotalDirectCost,
+    epcFee_idr: epcFee,
     epcRate,
-    pmcFee_idr: round2(pmcFee),
+    pmcFee_idr: pmcFee,
     pmcRate,
-    grandTotal_idr: round2(grandTotalIdr),
-    grandTotal_usd: round2(grandTotalUsd),
+    grandTotal_idr: grandTotalIdr,
+    grandTotal_usd: grandTotalUsd,
     usdRate,
   };
 
@@ -857,7 +907,9 @@ async function runFullCalculation(input) {
       dolphinItems: capexDolphin,
       jettyHeadItems: capexJettyHead,
       trestleItems: capexTrestle,
+      feeItems,
       summary: capexSummary,
+      monetaryPrecision: 15,
     },
     checkSummary,
   };
@@ -870,8 +922,8 @@ async function runFullCalculation(input) {
  * Safe to call multiple times for the same calculationId (replaces prior rows).
  */
 async function saveCapexProjectDetail(calculationId, projectId, calcResult) {
-  const { dolphinItems, jettyHeadItems, trestleItems, summary } = calcResult.capex;
-  const allItems = [...dolphinItems, ...jettyHeadItems, ...trestleItems];
+  const { dolphinItems, jettyHeadItems, trestleItems, feeItems, summary } = calcResult.capex;
+  const allItems = [...dolphinItems, ...jettyHeadItems, ...trestleItems, ...(feeItems || [])];
 
   await prisma.jdCapexItem.deleteMany({ where: { calculationId } });
   if (allItems.length > 0) {

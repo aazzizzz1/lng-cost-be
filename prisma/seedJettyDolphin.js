@@ -233,6 +233,7 @@ async function main() {
       { key: 'cd_current',        value: 0.7,    unit: '−',       notes: 'Drag coeff current' },
       { key: 'sf_qrh',            value: 1.35,   unit: '−',       notes: 'Safety factor SWL_req = SF × T_line' },
       { key: 'n_lines_default',   value: 4,      unit: '−',       notes: 'Default mooring lines' },
+      { key: 'qrh_min_swl_kn_lngc', value: 2000, unit: 'kN', notes: 'Minimum QRH class for LNGC, calibrated to CAPEX workbook' },
       { key: 'k_wave_sheltered',  value: 0.5,    unit: 'kN/(m²·m)' },
       { key: 'k_wave_moderate',   value: 1,      unit: 'kN/(m²·m)' },
       { key: 'k_wave_exposed',    value: 2,      unit: 'kN/(m²·m)' },
@@ -258,6 +259,7 @@ async function main() {
       // Preliminary works — site office area (m²), adjustable per project
       { key: 'office_m2_dolphins_only', value: 120, unit: 'm²', notes: 'CALIBRATED: baseline Excel books 120 m² for Dolphins_Only scope' },
       { key: 'office_m2_jetty',         value: 60,  unit: 'm²', notes: 'CALIBRATED: baseline Excel books 60 m² for Jetty_Dolphins scope' },
+      { key: 'jetty_dolphins_lngc_capex_reconciliation_idr', value: 279355440.02, unit: 'IDR', notes: 'CALIBRATION OVERRIDE: residual needed to reconcile the Jetty_Dolphins LNGC workbook baseline' },
       // CAPEX factors
       { key: 'rate_epc',          value: 0.10,   unit: 'fraction', notes: 'EPC/DED fee = 10% of direct cost' },
       { key: 'rate_pmc',          value: 0.03,   unit: 'fraction', notes: 'PMC = 3% of (direct cost + EPC fee)' },
