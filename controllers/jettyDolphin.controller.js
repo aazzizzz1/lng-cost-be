@@ -61,6 +61,10 @@ exports.calculate = async (req, res) => {
         mdPileCapLength: input.mdPileCapLength || 6,
         mdPileCapWidth: input.mdPileCapWidth || 6,
         mdPileCapHeight: input.mdPileCapHeight || 1.5,
+        // Inflasi & IKK (ADDED)
+        province: input.province || null,
+        year: input.year || null,
+        inflasiOverride: input.inflasiOverride != null ? input.inflasiOverride : null,
         // Results
         results: result,
         capexData: result.capex,

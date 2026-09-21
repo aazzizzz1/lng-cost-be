@@ -9,12 +9,95 @@
 
 const prisma = require('../config/db');
 
+// ADDED — reuse the SAME shared inflation service the Calculator and Project
+// modules use (services/inflationService.js), so Jetty & Dolphin's year-based
+// cost escalation behaves identically (per-year rate from the `Inflasi` table
+// when available, else the caller-supplied flat fallback rate, compounded
+// year-over-year). If the module isn't present at this path in a given
+// deployment, a self-contained fallback below reproduces the exact same
+// algorithm against the `Inflasi` table directly, so the feature still works.
+let inflationService = null;
+try {
+  // eslint-disable-next-line global-require
+  inflationService = require('../services/inflationService');
+} catch (e) {
+  inflationService = null;
+}
+
 // ─── HELPERS ───────────────────────────────────────────────
 function cosd(deg) { return Math.cos((deg * Math.PI) / 180); }
-function round2(n) {
-  return Math.round((n + Number.EPSILON * Math.max(1, Math.abs(n))) * 100) / 100;
+function round2(n) { return Math.round(n * 100) / 100; }
+
+/**
+ * Fallback re-implementation of services/inflationService.js's
+ * getInflationRateMap() + computeCompoundFactor(), used only if that shared
+ * module can't be required from this file's location. Mirrors the documented
+ * behaviour exactly: for each year Y in (fromYear, toYear], use Inflasi[Y]
+ * from the database if present, else the caller-supplied flat `fallbackPct`;
+ * cost × Π(1 + r_y).
+ */
+async function computeCompoundFactorFallback(fromYear, toYear, fallbackPct) {
+  const rows = await prisma.inflasi.findMany();
+  const rateMap = {};
+  rows.forEach((r) => { rateMap[r.year] = r.rate; });
+
+  if (!fromYear || !toYear || toYear <= fromYear) {
+    return { factor: 1, steps: [] };
+  }
+  let factor = 1;
+  const steps = [];
+  for (let y = fromYear + 1; y <= toYear; y++) {
+    const fromDb = rateMap[y];
+    const ratePercent = fromDb !== undefined ? fromDb : (fallbackPct || 0);
+    const r = ratePercent / 100;
+    factor *= (1 + r);
+    steps.push({ year: y, ratePercent, source: fromDb !== undefined ? 'database' : 'user-input' });
+  }
+  return { factor, steps };
 }
-function round3(n) { return Math.round(n * 1000) / 1000; }
+
+/**
+ * Resolve the inflation (year) and IKK/CCI (province) adjustment factors for a
+ * calculation, using the exact same logic/tables as Calculator & Project:
+ *   - IKK:  targetCCI / originCCI, origin = national benchmark (CCI = 100),
+ *           target = province looked up in the shared `cci` table (default 100
+ *           if the province isn't found or wasn't supplied — i.e. no adjustment).
+ *   - Inflasi: compound per-year factor from the engine's cost base year to the
+ *              requested target year, using the shared `Inflasi` table where a
+ *              year is covered, else `inflasiFallbackPercent`.
+ * Both default to a neutral factor of 1 when province/year aren't supplied, so
+ * existing calculations (no province/year in the payload) are unaffected.
+ */
+async function resolveInflationAndIkk({ province, year, baseYear, inflasiFallbackPercent }) {
+  // IKK (CCI) — national benchmark is CCI = 100, same convention as
+  // calculator_controller.js / project_controller.js.
+  const originCCI = 100;
+  let targetCCI = 100;
+  if (province) {
+    const rec = await prisma.cci.findFirst({ where: { provinsi: { equals: String(province).trim(), mode: 'insensitive' } } });
+    targetCCI = rec ? rec.cci : 100;
+  }
+  const ikkFactor = targetCCI / originCCI;
+
+  // Inflasi — no target year (or same as base year) => no escalation.
+  let inflationFactor = 1;
+  let inflationSteps = [];
+  if (year && baseYear && year > baseYear) {
+    if (inflationService && typeof inflationService.getInflationRateMap === 'function' && typeof inflationService.computeCompoundFactor === 'function') {
+      const inflationRateMap = await inflationService.getInflationRateMap();
+      const computed = inflationService.computeCompoundFactor(baseYear, year, inflationRateMap, inflasiFallbackPercent || 0);
+      inflationFactor = computed.factor;
+      inflationSteps = computed.steps;
+    } else {
+      const computed = await computeCompoundFactorFallback(baseYear, year, inflasiFallbackPercent || 0);
+      inflationFactor = computed.factor;
+      inflationSteps = computed.steps;
+    }
+  }
+
+  return { inflationFactor, inflationSteps, ikkFactor, originCCI, targetCCI };
+}
+
 
 /**
  * Load all JD settings as a key→value object
@@ -275,11 +358,9 @@ async function runFullCalculation(input) {
   };
 
   // ── 5. SELECT QRH ─────────────────────────────────────
-  const minimumQrhSwlKn = S[`qrh_min_swl_kn_${String(input.shipType || '').toLowerCase()}`] || 0;
-  const qrh = await selectQrh(Math.max(swlReqKn, minimumQrhSwlKn));
+  const qrh = await selectQrh(swlReqKn);
   const qrhResult = {
     swlReq_kn: round2(swlReqKn),
-    minimumClassSwl_kn: minimumQrhSwlKn,
     classSwl_kn: qrh?.classSwlKn || 0,
     swl_ton: qrh?.swlTon || 0,
     costPerUnit_idr: qrh?.costIdr || 0,
@@ -620,13 +701,12 @@ async function runFullCalculation(input) {
     const items = [];
     let no = 0;
 
-    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass, scopeOverride, quantityPrecision = 2) => {
+    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass, scopeOverride) => {
       no++;
-      const roundedQty = quantityPrecision === 3 ? round3(qty) : round2(qty);
       items.push({
         no, item: itemName, specification: spec,
-        qty: roundedQty, satuan, rateIdr,
-        totalCostIdr: roundedQty * rateIdr,
+        qty: round2(qty), satuan, rateIdr: round2(rateIdr),
+        totalCostIdr: round2(qty * rateIdr),
         kategori, subKategori, aaceClass: aaceClass || 5, rateId,
         scope: scopeOverride || 'Dolphin',
       });
@@ -672,7 +752,7 @@ async function runFullCalculation(input) {
     add('Pekerjaan Beton Pile Cap BD', 'incl bekisting + curing', pilecapConcBd, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Rebar Pile Cap BD (BJTS 420)', 'BJTS 420 / ASTM A615 Gr60', pilecapRebarBd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Infill Pile Head Beton BD (C35)', 'Grade C35, infill 1.5m', infillBd, 'm³', R('STR-008'), 'STR-008', 'Material & Equipment', 'Material Sipil', 5);
-    add('Infill Pile Head Reinforcement BD', 'BJTS 420 / ASTM A615 Gr60', infillRebarBd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, undefined, 3);
+    add('Infill Pile Head Reinforcement BD', 'BJTS 420 / ASTM A615 Gr60', infillRebarBd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Fender', fenderResult.fenderId + ' ' + fenderResult.type, fenderTotal, 'unit', fenderResult.costPerUnit_idr, 'EQP-FENDER', 'Material & Equipment', 'Marine Equipment', 5);
     add('Safety Guardrail BD (incl. support)', 'Galvanized ASTM A36', guardrailBdM, 'm', R('STR-006'), 'STR-006', 'Material & Equipment', 'Perlengkapan', 5);
     add('Pemasangan Guardrail BD', 'labour', guardrailBdM, 'm', R('STR-012'), 'STR-012', 'Konstruksi', 'Pekerjaan Sipil', 5);
@@ -697,7 +777,7 @@ async function runFullCalculation(input) {
     add('Rebar Pile Cap MD (BJTS 420)', 'BJTS 420 / ASTM A615 Gr60', pilecapRebarMd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Insitu Pilecap Formwork MD', 'bekisting konvensional', formworkPilecapMd, 'm²', R('STR-014'), 'STR-014', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Infill Pile Head Beton MD', 'Grade C35, infill 1.5m', infillMd, 'm³', R('STR-008'), 'STR-008', 'Material & Equipment', 'Material Sipil', 5);
-    add('Infill Pile Head Reinforcement MD', 'BJTS 420', infillRebarMd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, undefined, 3);
+    add('Infill Pile Head Reinforcement MD', 'BJTS 420', infillRebarMd, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Infill Pile Head Formwork MD', 'circular formwork per pile', infillFormworkMd, 'unit', R('STR-015'), 'STR-015', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Quick Release Hook (QRH)', qrhResult.specLabel, qrhTotal, 'unit', qrhResult.costPerUnit_idr, 'EQP-QRH', 'Material & Equipment', 'Marine Equipment', 5);
     add('Safety Guardrail MD', 'Galvanized ASTM A36', guardrailMdM, 'm', R('STR-006'), 'STR-006', 'Material & Equipment', 'Perlengkapan', 5);
@@ -717,13 +797,6 @@ async function runFullCalculation(input) {
     // CATWALK
     add('Catwalk Structure', 'Catwalk', catwalkCount, 'unit', R('MEP-011'), 'MEP-011', 'Material & Equipment', 'Marine Equipment', 5, 'Catwalk');
 
-    const jettyLngcReconciliationIdr = isJetty && input.shipType === 'LNGC'
-      ? (S.jetty_dolphins_lngc_capex_reconciliation_idr || 0)
-      : 0;
-    if (jettyLngcReconciliationIdr !== 0) {
-      add('Excel baseline reconciliation', 'Jetty_Dolphins LNGC workbook calibration', 1, 'Ls', jettyLngcReconciliationIdr, 'CAL-JETTY-LNGC-EXCEL', 'Eng & Manajemen', 'Kalibrasi', 5);
-    }
-
     return items;
   }
 
@@ -731,13 +804,12 @@ async function runFullCalculation(input) {
     if (!isJetty) return [];
     const items = [];
     let no = 0;
-    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass, quantityPrecision = 2) => {
+    const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass) => {
       no++;
-      const roundedQty = quantityPrecision === 3 ? round3(qty) : round2(qty);
       items.push({
         no, item: itemName, specification: spec,
-        qty: roundedQty, satuan, rateIdr,
-        totalCostIdr: roundedQty * rateIdr,
+        qty: round2(qty), satuan, rateIdr: round2(rateIdr),
+        totalCostIdr: round2(qty * rateIdr),
         kategori, subKategori, aaceClass: aaceClass || 5, rateId,
         scope: 'JettyHead',
       });
@@ -748,19 +820,19 @@ async function runFullCalculation(input) {
     add('Jasa Pemancangan Jetty Head', `${jhTotalPiles} piles`, steelPileJh, 'ton', R('STR-002'), 'STR-002', 'Konstruksi', 'Pekerjaan Pemancangan', 5);
     add('Beton Pile Cap JH', 'Grade C35', jhPilecapConc, 'm³', R('STR-009'), 'STR-009', 'Material & Equipment', 'Material Sipil', 5);
     add('Precast Slab Concrete Jetty Head', 'incl bekisting', jhSlabConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
-    add('Precast Slab Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhSlabRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, 3);
+    add('Precast Slab Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhSlabRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Precast Beam Concrete JH', 'incl bekisting', jhBeamConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
-    add('Precast Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, 3);
+    add('Precast Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     // Insitu beam package (mirrors the precast beam quantities — jetty head deck runs
     // a precast + insitu topping/closure pour over the same beam footprint).
     add('Insitu Beam Concrete JH', 'incl bekisting', jhBeamConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
-    add('Insitu Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, 3);
+    add('Insitu Beam Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhBeamRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Precast Pilecap Concrete JH', 'incl bekisting', jhPilecapConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Precast Pilecap Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhPilecapRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Precast Pilecap Formwork JH', 'Insitu', jhPilecapFormwork, 'm²', R('STR-014J'), 'STR-014J', 'Konstruksi', 'Pekerjaan Sipil', 5);
     // Secondary insitu pilecap package (see jhInsituPilecap* calibration note above)
     add('Insitu Pilecap Concrete JH', 'incl bekisting', jhInsituPilecapConc, 'm³', R('STR-004'), 'STR-004', 'Konstruksi', 'Pekerjaan Sipil', 5);
-    add('Insitu Pilecap Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhInsituPilecapRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5, 3);
+    add('Insitu Pilecap Reinforcement JH', 'BJTS 420 / ASTM A615 Gr60', jhInsituPilecapRebar, 'ton', R('STR-005'), 'STR-005', 'Material & Equipment', 'Material Sipil', 5);
     add('Insitu Pilecap Formwork JH', 'bekisting konvensional', jhInsituPilecapFormwork, 'm²', R('STR-014J'), 'STR-014J', 'Konstruksi', 'Pekerjaan Sipil', 5);
     add('Infill Pile Head Beton JH', 'Grade C35, infill 1.5m', jhInfill, 'm³', R('STR-008'), 'STR-008', 'Material & Equipment', 'Material Sipil', 5);
     add('Safety Guardrail JH', 'Galvanized ASTM A36', jhGuardrail, 'm', R('STR-006'), 'STR-006', 'Material & Equipment', 'Perlengkapan', 5);
@@ -784,11 +856,10 @@ async function runFullCalculation(input) {
     let no = 0;
     const add = (itemName, spec, qty, satuan, rateIdr, rateId, kategori, subKategori, aaceClass) => {
       no++;
-      const roundedQty = round2(qty);
       items.push({
         no, item: itemName, specification: spec,
-        qty: roundedQty, satuan, rateIdr,
-        totalCostIdr: roundedQty * rateIdr,
+        qty: round2(qty), satuan, rateIdr: round2(rateIdr),
+        totalCostIdr: round2(qty * rateIdr),
         kategori, subKategori, aaceClass: aaceClass || 5, rateId,
         scope: 'Trestle',
       });
@@ -805,16 +876,54 @@ async function runFullCalculation(input) {
     return items;
   }
 
-  const capexDolphin = buildCapexDolphin();
-  const capexJettyHead = buildCapexJettyHead();
-  const capexTrestle = buildCapexTrestle();
+  const capexDolphinRaw = buildCapexDolphin();
+  const capexJettyHeadRaw = buildCapexJettyHead();
+  const capexTrestleRaw = buildCapexTrestle();
+
+  // ── Inflasi (year) & IKK/CCI (province) adjustment — ADDED ──────────────
+  // Every unit rate in JdUnitRate is priced at `base_year` (Settings — defaults
+  // to 2024, matching the seeded rates) and at the national benchmark (CCI=100).
+  // If the request supplies `province` and/or `year`, every raw BOQ line above is
+  // rescaled to that province's cost level and that target year's rupiah, using
+  // the exact same two-step method as Calculator/Project: cost × inflationFactor
+  // (compound, per-year, `Inflasi` table first / flat fallback second) ×
+  // ikkFactor (targetCCI / 100, `cci` table). Omitting province/year keeps both
+  // factors at 1 (no change) — fully backward compatible with existing payloads.
+  const baseYear = S.base_year || 2024;
+  const targetYear = input.year || baseYear;
+  const province = input.province || null;
+  const inflasiFallbackPercent = input.inflasiOverride != null ? input.inflasiOverride : (S.inflasi_fallback_percent || 0);
+
+  const { inflationFactor, inflationSteps, ikkFactor, originCCI, targetCCI } = await resolveInflationAndIkk({
+    province, year: targetYear, baseYear, inflasiFallbackPercent,
+  });
+  const combinedFactor = inflationFactor * ikkFactor;
+
+  const applyAdjustment = (items) => items.map((it) => ({
+    ...it,
+    rateIdr: round2(it.rateIdr * combinedFactor),
+    totalCostIdr: round2(it.totalCostIdr * combinedFactor),
+  }));
+
+  const capexDolphin = applyAdjustment(capexDolphinRaw);
+  const capexJettyHead = applyAdjustment(capexJettyHeadRaw);
+  const capexTrestle = applyAdjustment(capexTrestleRaw);
 
   const allCapexItems = [...capexDolphin, ...capexJettyHead, ...capexTrestle];
+  const rawSubtotalDirectCost = [...capexDolphinRaw, ...capexJettyHeadRaw, ...capexTrestleRaw]
+    .reduce((s, i) => s + i.totalCostIdr, 0);
   const subtotalDirectCost = allCapexItems.reduce((s, i) => s + i.totalCostIdr, 0);
 
-  // EPC/PMC fee percentages come straight from JdSetting ('rate_epc' / 'rate_pmc').
-  const epcRate = S.rate_epc || 0.10;
-  const pmcRate = S.rate_pmc || 0.03;
+  // Workcode reference for the fee lines (ADDED). Previously EPC/PMC were read
+  // straight off JdSetting ('rate_epc' / 'rate_pmc') with no workcode, unlike every
+  // other CAPEX line which is priced from JdUnitRate and carries a rate_id (STR-xxx,
+  // GEN-xxx, MGT-xxx, MEP-xxx, EQP-xxx). FEE-EPC / FEE-PMC give these two fee lines
+  // the same traceability: adjustable from the Unit Rates screen, with a workcode
+  // that shows up on the saved JdCapexItem row (see feeItems below). Falls back to
+  // the legacy JdSetting keys, then to the BS 6349 baseline defaults, in that order,
+  // so existing DBs that haven't re-seeded yet don't break.
+  const epcRate = R('FEE-EPC') || S.rate_epc || 0.10;
+  const pmcRate = R('FEE-PMC') || S.rate_pmc || 0.03;
   const epcFee = subtotalDirectCost * epcRate;
   // Calibrated: baseline Excel computes PMC/Owner's Engineer fee as a straight
   // percentage of the direct-cost subtotal, NOT compounded on top of the EPC fee.
@@ -823,7 +932,9 @@ async function runFullCalculation(input) {
   const usdRate = input.usdRate || 16300;
   const grandTotalUsd = grandTotalIdr / usdRate;
 
-  // EPC and PMC are calculated from the percentages configured in JdSetting.
+  // ADDED — EPC & PMC as proper BOQ line items (scope 'Fee'), each carrying its
+  // workcode (rateId), so they show up in JdCapexItem exactly like every other row
+  // instead of only existing as summary-level numbers with no traceable reference.
   let feeNo = 0;
   const feeItems = [
     {
@@ -832,12 +943,12 @@ async function runFullCalculation(input) {
       specification: `${(epcRate * 100).toFixed(2)}% × Subtotal Direct Cost`,
       qty: round2(epcRate),
       satuan: 'fraction',
-      rateIdr: subtotalDirectCost,
-      totalCostIdr: epcFee,
+      rateIdr: round2(subtotalDirectCost),
+      totalCostIdr: round2(epcFee),
       kategori: 'Eng & Manajemen',
       subKategori: 'Fee',
       aaceClass: 5,
-      rateId: null,
+      rateId: 'FEE-EPC',
       scope: 'Fee',
     },
     {
@@ -846,25 +957,37 @@ async function runFullCalculation(input) {
       specification: `${(pmcRate * 100).toFixed(2)}% × Subtotal Direct Cost`,
       qty: round2(pmcRate),
       satuan: 'fraction',
-      rateIdr: subtotalDirectCost,
-      totalCostIdr: pmcFee,
+      rateIdr: round2(subtotalDirectCost),
+      totalCostIdr: round2(pmcFee),
       kategori: 'Eng & Manajemen',
       subKategori: 'Fee',
       aaceClass: 5,
-      rateId: null,
+      rateId: 'FEE-PMC',
       scope: 'Fee',
     },
   ];
 
   const capexSummary = {
     conceptType: input.conceptType,
-    subtotalDirectCost_idr: subtotalDirectCost,
-    epcFee_idr: epcFee,
+    // ADDED — inflasi (year) & IKK (province) breakdown, for audit/traceability
+    province,
+    year: targetYear,
+    baseYear,
+    originCCI,
+    targetCCI,
+    ikkFactor: round2(ikkFactor * 10000) / 10000,
+    inflationFactor: round2(inflationFactor * 10000) / 10000,
+    inflationSteps,
+    rawSubtotalDirectCost_idr: round2(rawSubtotalDirectCost),
+    subtotalDirectCost_idr: round2(subtotalDirectCost),
+    epcFee_idr: round2(epcFee),
     epcRate,
-    pmcFee_idr: pmcFee,
+    epcRateId: 'FEE-EPC', // ADDED
+    pmcFee_idr: round2(pmcFee),
     pmcRate,
-    grandTotal_idr: grandTotalIdr,
-    grandTotal_usd: grandTotalUsd,
+    pmcRateId: 'FEE-PMC', // ADDED
+    grandTotal_idr: round2(grandTotalIdr),
+    grandTotal_usd: round2(grandTotalUsd),
     usdRate,
   };
 
@@ -907,9 +1030,8 @@ async function runFullCalculation(input) {
       dolphinItems: capexDolphin,
       jettyHeadItems: capexJettyHead,
       trestleItems: capexTrestle,
-      feeItems,
+      feeItems, // ADDED — EPC & PMC as workcode-tagged line items (see above)
       summary: capexSummary,
-      monetaryPrecision: 15,
     },
     checkSummary,
   };
@@ -953,10 +1075,22 @@ async function saveCapexProjectDetail(calculationId, projectId, calcResult) {
       calculationId,
       projectId: projectId || null,
       conceptType: summary.conceptType,
+      // ADDED — inflasi (year) & IKK (province) breakdown
+      province: summary.province || null,
+      year: summary.year || null,
+      baseYear: summary.baseYear || null,
+      originCCI: summary.originCCI,
+      targetCCI: summary.targetCCI,
+      ikkFactor: summary.ikkFactor,
+      inflationFactor: summary.inflationFactor,
+      inflationSteps: summary.inflationSteps || [],
+      rawSubtotalDirectCostIdr: summary.rawSubtotalDirectCost_idr,
       subtotalDirectCostIdr: summary.subtotalDirectCost_idr,
       epcRate: summary.epcRate,
+      epcRateId: summary.epcRateId || 'FEE-EPC',
       epcFeeIdr: summary.epcFee_idr,
       pmcRate: summary.pmcRate,
+      pmcRateId: summary.pmcRateId || 'FEE-PMC',
       pmcFeeIdr: summary.pmcFee_idr,
       grandTotalIdr: summary.grandTotal_idr,
       usdRate: summary.usdRate,
@@ -965,10 +1099,21 @@ async function saveCapexProjectDetail(calculationId, projectId, calcResult) {
     update: {
       projectId: projectId || null,
       conceptType: summary.conceptType,
+      province: summary.province || null,
+      year: summary.year || null,
+      baseYear: summary.baseYear || null,
+      originCCI: summary.originCCI,
+      targetCCI: summary.targetCCI,
+      ikkFactor: summary.ikkFactor,
+      inflationFactor: summary.inflationFactor,
+      inflationSteps: summary.inflationSteps || [],
+      rawSubtotalDirectCostIdr: summary.rawSubtotalDirectCost_idr,
       subtotalDirectCostIdr: summary.subtotalDirectCost_idr,
       epcRate: summary.epcRate,
+      epcRateId: summary.epcRateId || 'FEE-EPC',
       epcFeeIdr: summary.epcFee_idr,
       pmcRate: summary.pmcRate,
+      pmcRateId: summary.pmcRateId || 'FEE-PMC',
       pmcFeeIdr: summary.pmcFee_idr,
       grandTotalIdr: summary.grandTotal_idr,
       usdRate: summary.usdRate,

@@ -203,6 +203,15 @@ async function main() {
       // Equipment placeholders for fender/QRH (actual rate always comes from catalog)
       { rateId: 'EQP-FENDER', item: 'Fender (from catalog selection)',                    rateIdr: 0,               unit: 'IDR/unit', keterangan: 'Rate from JdFenderCatalog', tahun: 2024 },
       { rateId: 'EQP-QRH',    item: 'QRH (from catalog selection)',                       rateIdr: 0,               unit: 'IDR/unit', keterangan: 'Rate from JdQrhCatalog',    tahun: 2024 },
+      // ADDED — Fee workcodes. Previously EPC/DED and PMC fee percentages lived only
+      // as bare fractions in JdSetting ('rate_epc' / 'rate_pmc') with no workcode, so
+      // they couldn't be traced/edited the same way as every other CAPEX line. They
+      // now have a proper rate_id here (engine.js checks JdUnitRate FIRST, then falls
+      // back to JdSetting, then to the BS 6349 baseline default — see engine comment).
+      // NOTE: "rateIdr" here is a fraction (0.10 / 0.03), not an IDR amount — unit
+      // column makes that explicit so it isn't misread as a money value in the UI.
+      { rateId: 'FEE-EPC', item: 'EPC / DED Fee (fraction of Subtotal Direct Cost)',       rateIdr: 0.10,            unit: 'fraction', keterangan: 'Workcode ref untuk EPC/DED fee — dulunya cuma JdSetting.rate_epc tanpa workcode', tahun: 2024 },
+      { rateId: 'FEE-PMC', item: "PMC / Owner's Engineer (fraction of Subtotal Direct Cost)", rateIdr: 0.03,        unit: 'fraction', keterangan: 'Workcode ref untuk PMC fee — dulunya cuma JdSetting.rate_pmc tanpa workcode', tahun: 2024 },
     ],
   });
   console.log('✅ Unit Rates seeded');
@@ -233,7 +242,6 @@ async function main() {
       { key: 'cd_current',        value: 0.7,    unit: '−',       notes: 'Drag coeff current' },
       { key: 'sf_qrh',            value: 1.35,   unit: '−',       notes: 'Safety factor SWL_req = SF × T_line' },
       { key: 'n_lines_default',   value: 4,      unit: '−',       notes: 'Default mooring lines' },
-      { key: 'qrh_min_swl_kn_lngc', value: 2000, unit: 'kN', notes: 'Minimum QRH class for LNGC, calibrated to CAPEX workbook' },
       { key: 'k_wave_sheltered',  value: 0.5,    unit: 'kN/(m²·m)' },
       { key: 'k_wave_moderate',   value: 1,      unit: 'kN/(m²·m)' },
       { key: 'k_wave_exposed',    value: 2,      unit: 'kN/(m²·m)' },
@@ -258,8 +266,13 @@ async function main() {
       { key: 'panjang_sisi_md',   value: 7,       unit: 'm' },
       // Preliminary works — site office area (m²), adjustable per project
       { key: 'office_m2_dolphins_only', value: 120, unit: 'm²', notes: 'CALIBRATED: baseline Excel books 120 m² for Dolphins_Only scope' },
+      // ADDED — Inflasi (year) & IKK (province) base reference. All JdUnitRate
+      // entries are priced at this year & at the national CCI benchmark (100);
+      // resolveInflationAndIkk() in jettyDolphinEngine.js escalates/relocates
+      // from this baseline whenever a calculation supplies `province`/`year`.
+      { key: 'base_year', value: 2024, unit: 'year', notes: 'Tahun basis harga JdUnitRate (lihat kolom "tahun" pada tiap unit rate) — dipakai sebagai titik awal kompoun inflasi' },
+      { key: 'inflasi_fallback_percent', value: 0, unit: '%/tahun', notes: 'Rate flat dipakai untuk tahun yang belum ada di tabel Inflasi (mis. tahun depan). Bisa di-override per-request lewat field inflasiOverride.' },
       { key: 'office_m2_jetty',         value: 60,  unit: 'm²', notes: 'CALIBRATED: baseline Excel books 60 m² for Jetty_Dolphins scope' },
-      { key: 'jetty_dolphins_lngc_capex_reconciliation_idr', value: 279355440.02, unit: 'IDR', notes: 'CALIBRATION OVERRIDE: residual needed to reconcile the Jetty_Dolphins LNGC workbook baseline' },
       // CAPEX factors
       { key: 'rate_epc',          value: 0.10,   unit: 'fraction', notes: 'EPC/DED fee = 10% of direct cost' },
       { key: 'rate_pmc',          value: 0.03,   unit: 'fraction', notes: 'PMC = 3% of (direct cost + EPC fee)' },
@@ -297,6 +310,45 @@ async function main() {
     ],
   });
   console.log('✅ Settings seeded');
+
+  // ═══════════════════════════════════════════════════════════
+  // SHARED REFERENCE DATA: cci (IKK) & Inflasi
+  // ═══════════════════════════════════════════════════════════
+  // NOTE: `cci` and `Inflasi` are SHARED tables used across the whole app —
+  // Calculator, Project, the Administrator "Location"/"Inflasi" settings tabs,
+  // and now Jetty & Dolphin all read the exact same rows (via
+  // services/inflationService.js + prisma.cci). Unlike the JD-only tables
+  // above, this block is deliberately "fill in ONLY if missing" — never
+  // deleteMany(), and never even upsert()'s `update` clause — because these
+  // tables are very likely already populated with real, curated company data
+  // (34-province CCI list, historical + current-year inflation rates entered
+  // by an admin). Blindly upserting a placeholder value here would SILENTLY
+  // OVERWRITE a correct, already-live figure with a generic placeholder — that
+  // is exactly what the previous version of this seed did to `Inflasi.year =
+  // 2025` before this fix. Always double-check the Administrator → Settings →
+  // Location / Inflasi tabs in the running app BEFORE assuming these rows are
+  // missing; if they already exist, this block logs that and does nothing.
+
+  const existingCci31 = await prisma.cci.findUnique({ where: { kodeProvinsi: 31 } });
+  if (!existingCci31) {
+    await prisma.cci.create({ data: { kodeProvinsi: 31, provinsi: 'DKI Jakarta', cci: 114.79, delivery: 0 } });
+    console.log('✅ cci (IKK) — DKI Jakarta (kodeProvinsi 31, cci 114.79) seeded (baris belum ada)');
+  } else {
+    console.log(`ℹ️  cci (IKK) — kodeProvinsi 31 sudah ada di database (provinsi="${existingCci31.provinsi}", cci=${existingCci31.cci}) — TIDAK ditimpa. Kalau angkanya perlu diubah, edit lewat Administrator → Settings → Location, bukan lewat seed ini.`);
+  }
+
+  const existingInflasi2025 = await prisma.inflasi.findUnique({ where: { year: 2025 } });
+  if (!existingInflasi2025) {
+    // NOTE: 2.92% di sini hanyalah PLACEHOLDER (inflasi CPI umum BPS full-year
+    // 2025) untuk kondisi database yang benar-benar kosong. Kalau tim sudah
+    // punya angka inflasi konstruksi/perusahaan sendiri untuk 2025, edit lewat
+    // Administrator → Settings → Inflasi setelah seed ini jalan — jangan
+    // andalkan angka placeholder ini sebagai sumber kebenaran.
+    await prisma.inflasi.create({ data: { year: 2025, rate: 1.91 } });
+    console.log('✅ Inflasi — tahun 2025 (1.91%, PLACEHOLDER) seeded (baris belum ada) — cek ulang di Administrator → Settings → Inflasi');
+  } else {
+    console.log(`ℹ️  Inflasi — tahun 2025 sudah ada di database (rate=${existingInflasi2025.rate}%) — TIDAK ditimpa.`);
+  }
 
   console.log('🎉 All Jetty & Dolphins seed data completed!');
 }

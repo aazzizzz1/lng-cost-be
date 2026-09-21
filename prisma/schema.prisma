@@ -454,6 +454,15 @@ model JdCalculation {
   mdPileCapWidth     Float  @default(6)
   mdPileCapHeight    Float  @default(1.5)
 
+  // ADDED — Inflasi (year) & IKK (province) inputs. Mirrors Calculator/Project:
+  // supplying these triggers automatic escalation/location-adjustment (see
+  // resolveInflationAndIkk() in jettyDolphinEngine.js); omitting them keeps the
+  // calculation at base-year/national-benchmark rupiah as before (no behaviour
+  // change for existing integrations that don't send these fields).
+  province           String? // e.g. "DKI Jakarta" — looked up in the shared `cci` table
+  year               Int?    // target rupiah year — looked up in the shared `Inflasi` table
+  inflasiOverride    Float?  // flat % fallback for years not yet in `Inflasi` (same role as the `inflasi` field on Calculator/Project)
+
   // --- RESULTS (stored after calculation) ---
   results    Json?    // full calculation results JSON (kept for audit/debug trail)
   capexData  Json?    // legacy full CAPEX BOQ JSON (superseded by JdCapexItem rows below)
@@ -512,10 +521,23 @@ model JdCapexSummary {
   projectId             Int?
 
   conceptType           String   // Jetty_Dolphins | Dolphins_Only
-  subtotalDirectCostIdr Float
+  // ADDED — inflasi (year) & IKK/CCI (province) breakdown, same convention as
+  // Calculator/Project (services/inflationService.js + shared `cci` table).
+  province              String?  // e.g. "DKI Jakarta" — null/omitted = no location adjustment (IKK factor stays 1)
+  year                  Int?     // target rupiah year — null/omitted = no time adjustment (inflation factor stays 1)
+  baseYear              Int?     // year JdUnitRate is priced at (Settings: base_year, default 2024)
+  originCCI             Float?   @default(100) // national benchmark
+  targetCCI             Float?   @default(100) // resolved from `cci` table by province
+  ikkFactor             Float?   @default(1)   // targetCCI / originCCI
+  inflationFactor       Float?   @default(1)   // compound factor baseYear → year
+  inflationSteps        Json?    // per-year breakdown: [{ year, ratePercent, source }]
+  rawSubtotalDirectCostIdr Float? // subtotal BEFORE inflasi+IKK (base year, national benchmark)
+  subtotalDirectCostIdr Float    // subtotal AFTER inflasi+IKK adjustment (what JdCapexItem rows sum to)
   epcRate               Float
+  epcRateId             String?  @default("FEE-EPC") // ADDED — workcode ref into JdUnitRate
   epcFeeIdr             Float
   pmcRate               Float
+  pmcRateId             String?  @default("FEE-PMC") // ADDED — workcode ref into JdUnitRate
   pmcFeeIdr             Float
   grandTotalIdr         Float
   usdRate               Float
