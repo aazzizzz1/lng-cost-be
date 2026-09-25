@@ -22,6 +22,7 @@ const libraryRoutes = require('./routes/library.routes'); // NEW: Infrastructure
 const spatialRoutingRoutes = require('./routes/spatialRouting.routes'); // NEW: Spatial Routing & Bathymetry
 const capexRequestRoutes = require('./routes/capexRequest.routes'); // NEW: Capex Request workflow
 const notificationRoutes = require('./routes/notification.routes'); // NEW: In-app notifications
+const gasCompositionLngRoutes = require('./routes/gasCompositionLng.routes');
 
 // Pre-warm IHO shapefile in the background so it's ready for the first request
 // (loading the 149 MB shapefile takes ~2 min; this avoids blocking route calls)
@@ -138,6 +139,7 @@ app.use('/api/library', libraryRoutes); // NEW: Infrastructure Library
 app.use('/api/spatial-routing', spatialRoutingRoutes); // NEW: Spatial Routing (BATNAS/GEBCO A* engine)
 app.use('/api/capex-requests', capexRequestRoutes); // NEW: Capex Request workflow (FS/Pre-FEED/FEED/FID)
 app.use('/api/notifications', notificationRoutes); // NEW: In-app notifications
+app.use('/api/lng', gasCompositionLngRoutes); // LNG density and conversion calculator
 
 // Serve uploaded library images as static files.
 // Helmet is configured globally with crossOriginResourcePolicy: 'cross-origin'

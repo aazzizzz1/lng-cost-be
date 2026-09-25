@@ -19,7 +19,7 @@ const {
   runSensitivityAnalysis,
   hitungBiayaPelabuhan,
 } = require('../services/supplychainEngine');
-const { getAllZones } = require('../services/weatherService');
+const { getAllZones, getForecastsAt } = require('../services/weatherService');
 const {
   getDynamicOruCapex,
   computeWeatherLegReport,
@@ -335,6 +335,7 @@ async function runUnified(req, res) {
     const method = req.body.method || 'milk-run';
     const numVessels = req.body.numVessels || 1;
     const baseYear = req.body.base_year ?? 2022;
+    const demandSchedule3h = req.body.demandSchedule3h || null;
     const rawGeo = req.body.geo || undefined;
     const primaryTerminal = req.body.terminal;
     const terminals = Array.isArray(req.body.terminals) && req.body.terminals.length
@@ -343,6 +344,25 @@ async function runUnified(req, res) {
 
     if (!terminals.length) {
       return res.status(400).json({ error: 'terminal (string atau array) wajib diisi' });
+    }
+
+    if (demandSchedule3h) {
+      const start = new Date(demandSchedule3h.start);
+      const isAligned = !Number.isNaN(start.getTime())
+        && start.getUTCMinutes() === 0
+        && start.getUTCSeconds() === 0
+        && start.getUTCHours() % 3 === 0;
+      if (demandSchedule3h.cadenceHours !== 3 || !isAligned || !demandSchedule3h.values || typeof demandSchedule3h.values !== 'object') {
+        return res.status(400).json({ error: 'demandSchedule3h harus memiliki start UTC pada batas 3 jam, cadenceHours=3, dan values.' });
+      }
+      for (const [location, values] of Object.entries(demandSchedule3h.values)) {
+        if (!Array.isArray(locations) || !locations.includes(location) || typeof values !== 'object') {
+          return res.status(400).json({ error: `Jadwal kapasitas tidak valid untuk lokasi ${location}.` });
+        }
+        if (Object.values(values).some((value) => !Number.isFinite(value) || value < 0)) {
+          return res.status(400).json({ error: `Nilai jadwal kapasitas harus angka positif untuk lokasi ${location}.` });
+        }
+      }
     }
 
     // ======================
@@ -487,6 +507,21 @@ async function runUnified(req, res) {
     // 2c. Weather cache
     // ======================
     let weatherCacheByZone = req.body.weatherCacheByZone || null;
+    const weatherTimestamp = req.body.weatherTimestamp || null;
+    if (!weatherCacheByZone && weatherTimestamp) {
+      try {
+        const forecasts = await getForecastsAt(weatherTimestamp);
+        if (!forecasts.length) {
+          return res.status(404).json({ error: 'No 3-hour forecast found for weatherTimestamp.' });
+        }
+        weatherCacheByZone = Object.fromEntries(forecasts.map((forecast) => [
+          forecast.region,
+          { wave: forecast.wave, wind: forecast.wind },
+        ]));
+      } catch (error) {
+        return res.status(400).json({ error: error.message });
+      }
+    }
     if (!weatherCacheByZone && req.body.bulan) {
       try {
         weatherCacheByZone = await getAllZones(req.body.bulan, params.analysis_year, req.body.weatherMode || 'max');
@@ -515,6 +550,7 @@ async function runUnified(req, res) {
       method,
       numVessels,
       riskSelections: risk?.selections || undefined,
+      demandSchedule3h,
     };
     const riskSummary = hasRisk ? buildRiskSelectionSummary(risk, riskRows) : [];
 
@@ -605,7 +641,7 @@ async function runUnified(req, res) {
       }
 
       // 4. Weather zones and per-segment speed effects
-      if (weatherCacheByZone && req.body.bulan) {
+      if (weatherCacheByZone && (weatherTimestamp || req.body.bulan)) {
         const zoneData = {};
         for (const [zone, wx] of Object.entries(weatherCacheByZone)) {
           zoneData[zone] = { waveMax: wx.wave, windMax: wx.wind };
@@ -625,9 +661,10 @@ async function runUnified(req, res) {
           }
         }
         report.weather = {
-          bulan:          req.body.bulan,
-          year:           params.analysis_year,
-          zones:          zoneData,
+          timestamp:      weatherTimestamp || null,
+          bulan:          req.body.bulan || null,
+          year:           weatherTimestamp ? null : params.analysis_year,
+          regions:        zoneData,
           segmentEffects,
         };
       }

@@ -642,6 +642,23 @@ model WeatherZoneCache {
   @@unique([zone, month, year])
 }
 
+// Copernicus forecast per named sea region at a three-hour cadence.
+// Kept separate from WeatherZoneCache so existing monthly integrations remain readable.
+model WeatherForecast3h {
+  id         Int      @id @default(autoincrement())
+  region     String
+  timestamp  DateTime
+  latitude   Float
+  longitude  Float
+  waveHeight Float
+  windSpeed  Float
+  importedAt DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([region, timestamp])
+  @@index([timestamp])
+}
+
 // ============================
 // CAPEX REQUEST MODULE
 // Commercial/Business Development -> Engineering workflow with

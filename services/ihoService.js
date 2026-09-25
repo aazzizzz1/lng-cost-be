@@ -1,13 +1,10 @@
 /**
  * IHO World Seas Shapefile Service
  * ---------------------------------
- * Reads World_Seas_IHO_v3.shp and maps sea-names to our weather zone keys.
+ * Reads World_Seas_IHO_v3.shp and maps sea-names to our WeatherForecast3h region keys.
  * Used to detect which weather zone a route mid-point or bounding box crosses.
  *
- * Zone mapping (matches Python WEATHER_ZONES):
- *   Laut_Banda   → IHO "Banda Sea"
- *   Laut_Flores  → IHO "Flores Sea"
- *   Laut_Maluku  → IHO "Molucca Sea"
+ * Zone mapping matches python/processing/zones.py.
  */
 
 const shapefile = require('shapefile');
@@ -18,9 +15,25 @@ const path = require('path');
 // (same as Python WEATHER_ZONES with a pad of 1.5 deg)
 // ──────────────────────────────────────────────────────────
 const FALLBACK_ZONES = {
-  Laut_Banda:  { minLat: -6.97, maxLat: -3.97, minLon: 125.14, maxLon: 128.14 },
-  Laut_Flores: { minLat: -9.34, maxLat: -6.34, minLon: 115.90, maxLon: 118.90 },
-  Laut_Maluku: { minLat: -2.00, maxLat: 1.00,  minLon: 123.66, maxLon: 126.66 },
+  Laut_Andaman: { minLat: 4.0, maxLat: 6.5, minLon: 95.0, maxLon: 100.0 },
+  Selat_Malaka: { minLat: 1.0, maxLat: 6.0, minLon: 98.0, maxLon: 104.5 },
+  Laut_Cina_Selatan: { minLat: 1.0, maxLat: 6.5, minLon: 104.5, maxLon: 116.0 },
+  Laut_Natuna: { minLat: -1.0, maxLat: 4.0, minLon: 105.0, maxLon: 112.0 },
+  Laut_Karimata: { minLat: -4.5, maxLat: 1.5, minLon: 107.0, maxLon: 112.5 },
+  Laut_Jawa: { minLat: -7.5, maxLat: -4.0, minLon: 105.0, maxLon: 115.5 },
+  Selat_Sunda: { minLat: -7.5, maxLat: -5.0, minLon: 104.5, maxLon: 106.5 },
+  Laut_Bali: { minLat: -9.2, maxLat: -7.2, minLon: 114.0, maxLon: 116.5 },
+  Laut_Flores: { minLat: -9.5, maxLat: -6.0, minLon: 116.0, maxLon: 122.5 },
+  Laut_Savu: { minLat: -11.5, maxLat: -8.0, minLon: 119.0, maxLon: 125.5 },
+  Laut_Timor: { minLat: -11.5, maxLat: -8.0, minLon: 124.5, maxLon: 131.5 },
+  Selat_Makassar: { minLat: -5.5, maxLat: 2.5, minLon: 116.0, maxLon: 121.5 },
+  Laut_Sulawesi: { minLat: 0.0, maxLat: 6.5, minLon: 119.0, maxLon: 125.5 },
+  Laut_Maluku: { minLat: -2.5, maxLat: 2.5, minLon: 123.0, maxLon: 128.5 },
+  Laut_Halmahera: { minLat: -2.0, maxLat: 4.0, minLon: 127.0, maxLon: 132.5 },
+  Laut_Banda: { minLat: -7.5, maxLat: -3.0, minLon: 124.0, maxLon: 130.5 },
+  Laut_Seram: { minLat: -4.0, maxLat: 0.5, minLon: 128.0, maxLon: 133.5 },
+  Laut_Arafura: { minLat: -11.5, maxLat: -5.5, minLon: 131.0, maxLon: 141.0 },
+  Laut_Bismarck: { minLat: -5.5, maxLat: 0.0, minLon: 134.0, maxLon: 141.0 },
 };
 
 // ──────────────────────────────────────────────────────────
@@ -54,9 +67,25 @@ function pointInGeometry(lon, lat, geometry) {
 // ──────────────────────────────────────────────────────────
 function ihoNameToZone(rawName) {
   const n = (rawName || '').toLowerCase();
+  if (n.includes('andaman')) return 'Laut_Andaman';
+  if (n.includes('malacca') || n.includes('melaka')) return 'Selat_Malaka';
+  if (n.includes('south china')) return 'Laut_Cina_Selatan';
+  if (n.includes('natuna')) return 'Laut_Natuna';
+  if (n.includes('karimata')) return 'Laut_Karimata';
+  if (n.includes('java')) return 'Laut_Jawa';
+  if (n.includes('sunda')) return 'Selat_Sunda';
+  if (n.includes('bali')) return 'Laut_Bali';
   if (n.includes('banda')) return 'Laut_Banda';
   if (n.includes('flores')) return 'Laut_Flores';
+  if (n.includes('savu') || n.includes('sawu')) return 'Laut_Savu';
+  if (n.includes('timor')) return 'Laut_Timor';
+  if (n.includes('makassar')) return 'Selat_Makassar';
+  if (n.includes('celebes') || n.includes('sulawesi')) return 'Laut_Sulawesi';
   if (n.includes('molucca') || n.includes('molukka') || n.includes('maluku')) return 'Laut_Maluku';
+  if (n.includes('halmahera')) return 'Laut_Halmahera';
+  if (n.includes('seram') || n.includes('ceram')) return 'Laut_Seram';
+  if (n.includes('arafura')) return 'Laut_Arafura';
+  if (n.includes('bismarck')) return 'Laut_Bismarck';
   return null;
 }
 
@@ -118,12 +147,10 @@ class IHOService {
         const zoneName = ihoNameToZone(
           feat.properties.NAME || feat.properties.name || ''
         );
-        // Only keep zones we care about – skip geometry parsing for all others
+        // Only keep regions used by WeatherForecast3h.
         if (zoneName) {
           zones.push({ zone: zoneName, geometry: feat.geometry });
         }
-        // Early exit once all 3 target zones are found
-        if (zones.length === 3) break;
       }
       this._zones = zones;
     } catch (err) {
@@ -187,7 +214,7 @@ class IHOService {
       geometry: simplifyGeometry(geometry),
     }));
 
-    // Supplement with bbox polygons for zones not in shapefile
+    // Supplement missing regions with the same bounds used for Python aggregation.
     const inShapefile = new Set(this._zones.map((z) => z.zone));
     for (const [zone, bb] of Object.entries(FALLBACK_ZONES)) {
       if (!inShapefile.has(zone)) {

@@ -182,9 +182,43 @@ exports.getRouteByKey = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// GET /weather?month=1&year=2030&mode=max
+// GET /weather?timestamp=<ISO-UTC>&region=<name>|latitude=<n>&longitude=<n>
+// GET /weather?month=1&year=2030&mode=max (legacy monthly endpoint)
 // ─────────────────────────────────────────────────────────────────────────────
 exports.getWeather = async (req, res) => {
+  if (req.query.latest === 'true' || req.query.timestamp) {
+    try {
+      let forecast;
+      if (req.query.latest === 'true') {
+        forecast = await weatherSvc.getLatestForecasts();
+      } else if (req.query.region) {
+        forecast = await weatherSvc.getForecastAt(req.query.region, req.query.timestamp);
+      } else if (req.query.latitude != null && req.query.longitude != null) {
+        forecast = await weatherSvc.getNearestForecast(
+          Number(req.query.latitude), Number(req.query.longitude), req.query.timestamp
+        );
+      } else {
+        forecast = await weatherSvc.getForecastsAt(req.query.timestamp);
+      }
+      if (forecast == null || (Array.isArray(forecast) && !forecast.length)) {
+        return res.status(404).json({ error: 'No 3-hour forecast found for the requested timestamp.' });
+      }
+      if (Array.isArray(forecast)) {
+        const regionFeatures = await ihoSvc.getZoneGeoJSON();
+        const geometryByRegion = new Map(
+          regionFeatures.features.map((feature) => [feature.properties.zone, feature.geometry])
+        );
+        forecast = forecast.map((item) => ({
+          ...item,
+          geometry: geometryByRegion.get(item.region) || null,
+        }));
+      }
+      const timestamp = req.query.timestamp || forecast[0]?.timestamp;
+      return res.json({ timestamp, forecast });
+    } catch (e) {
+      return res.status(400).json({ error: e.message });
+    }
+  }
   const month = parseInt(req.query.month) || new Date().getMonth() + 1;
   const year  = parseInt(req.query.year)  || new Date().getFullYear();
   const mode  = req.query.mode === 'mean' ? 'mean' : 'max';
@@ -225,16 +259,18 @@ exports.getBerthReports = async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 exports.clearCache = async (req, res) => {
   try {
-    const [routes, berths, weather] = await Promise.all([
+    const [routes, berths, weather, weather3h] = await Promise.all([
       prisma.spatialRouteCache.deleteMany({}),
       prisma.jettyBerthReport.deleteMany({}),
       prisma.weatherZoneCache.deleteMany({}),
+      prisma.weatherForecast3h.deleteMany({}),
     ]);
     res.json({
       message: 'Cache cleared',
       routes:  routes.count,
       berths:  berths.count,
       weather: weather.count,
+      weather3h: weather3h.count,
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
