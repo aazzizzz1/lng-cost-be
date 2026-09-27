@@ -110,6 +110,7 @@ function validateSupplyChainInput(req, res, next) {
     locations: [...normLocations].sort(),
     params: b.params,
     demand: Object.keys(b.demand).sort().reduce((acc, k) => { acc[k] = b.demand[k]; return acc; }, {}),
+    demandSchedule3h: b.demandSchedule3h || undefined,
     base_year: b.base_year ?? 2022,
     method: rawMethod,
     numVessels,
@@ -125,7 +126,7 @@ function validateSupplyChainInput(req, res, next) {
     vessels: normVessels,
     bulan: (typeof b.bulan === 'number' && b.bulan >= 1 && b.bulan <= 12) ? b.bulan : null,
     weatherMode: (b.weatherMode === 'mean' ? 'mean' : 'max'),
-    weatherTimestamp: (typeof b.weatherTimestamp === 'string' ? b.weatherTimestamp : null),
+    weatherTimestamp: typeof b.weatherTimestamp === 'string' ? b.weatherTimestamp : undefined,
     maxJettyM: (typeof b.maxJettyM === 'number' ? b.maxJettyM : 0),
     // bathyEngine: pilih sumber data batimetri (hanya salah satu, bukan kombinasi)
     bathyEngine: (b.bathyEngine === 'batnas' ? 'batnas' : 'gebco'),

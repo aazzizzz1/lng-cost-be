@@ -186,12 +186,31 @@ exports.getRouteByKey = async (req, res) => {
 // GET /weather?month=1&year=2030&mode=max (legacy monthly endpoint)
 // ─────────────────────────────────────────────────────────────────────────────
 exports.getWeather = async (req, res) => {
-  if (req.query.latest === 'true' || req.query.timestamp) {
+  if (req.query.latest === 'true') {
+    try {
+      const { timestamp, forecasts } = await weatherSvc.getLatestForecasts();
+      if (!timestamp || !forecasts.length) {
+        return res.status(404).json({ error: 'No 3-hour forecast is available.' });
+      }
+      const regionFeatures = await ihoSvc.getZoneGeoJSON();
+      const geometryByRegion = new Map(
+        regionFeatures.features.map((feature) => [feature.properties.zone, feature.geometry])
+      );
+      return res.json({
+        timestamp,
+        forecast: forecasts.map((item) => ({
+          ...item,
+          geometry: geometryByRegion.get(item.region) || null,
+        })),
+      });
+    } catch (e) {
+      return res.status(500).json({ error: e.message });
+    }
+  }
+  if (req.query.timestamp) {
     try {
       let forecast;
-      if (req.query.latest === 'true') {
-        forecast = await weatherSvc.getLatestForecasts();
-      } else if (req.query.region) {
+      if (req.query.region) {
         forecast = await weatherSvc.getForecastAt(req.query.region, req.query.timestamp);
       } else if (req.query.latitude != null && req.query.longitude != null) {
         forecast = await weatherSvc.getNearestForecast(
@@ -213,8 +232,7 @@ exports.getWeather = async (req, res) => {
           geometry: geometryByRegion.get(item.region) || null,
         }));
       }
-      const timestamp = req.query.timestamp || forecast[0]?.timestamp;
-      return res.json({ timestamp, forecast });
+      return res.json({ timestamp: req.query.timestamp, forecast });
     } catch (e) {
       return res.status(400).json({ error: e.message });
     }

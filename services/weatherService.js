@@ -52,7 +52,11 @@ async function getLatestForecasts() {
     orderBy: { timestamp: 'desc' },
     select: { timestamp: true },
   });
-  return latest ? getForecastsAt(latest.timestamp) : [];
+  if (!latest) return { timestamp: null, forecasts: [] };
+  return {
+    timestamp: latest.timestamp,
+    forecasts: await getForecastsAt(latest.timestamp.toISOString()),
+  };
 }
 
 async function getNearestForecast(latitude, longitude, timestamp) {
