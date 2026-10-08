@@ -13,6 +13,7 @@ router.get( '/route/:key',   authenticate, ctrl.getRouteByKey);
 
 // Weather + IHO zones (read-only, lightweight)
 router.get('/weather',       authenticate, ctrl.getWeather);
+router.get('/weather-geometry', authenticate, ctrl.getWeatherGeometry);
 router.get('/iho-zones',     authenticate, ctrl.getIhoZones);
 router.get('/berth-reports', authenticate, ctrl.getBerthReports);
 

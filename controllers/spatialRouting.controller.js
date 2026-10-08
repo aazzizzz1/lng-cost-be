@@ -21,6 +21,16 @@ const prisma        = require('../config/db');
 const spatialSvc    = require('../services/spatialRouteService');
 const weatherSvc    = require('../services/weatherService');
 const ihoSvc        = require('../services/ihoService');
+const weatherCoverageSvc = require('../services/weatherCoverage');
+
+async function addWeatherGeometry(forecast, geometryByRegion) {
+  return Promise.all(forecast.map(async (item) => ({
+    ...item,
+    geometry: await ihoSvc.getWeatherRegionGeometry(item.region)
+      || geometryByRegion.get(item.region)
+      || null,
+  })));
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /route
@@ -198,10 +208,8 @@ exports.getWeather = async (req, res) => {
       );
       return res.json({
         timestamp,
-        forecast: forecasts.map((item) => ({
-          ...item,
-          geometry: geometryByRegion.get(item.region) || null,
-        })),
+        forecast: await addWeatherGeometry(forecasts, geometryByRegion),
+        coverage: await ihoSvc.getWeatherCoverage(),
       });
     } catch (e) {
       return res.status(500).json({ error: e.message });
@@ -222,17 +230,10 @@ exports.getWeather = async (req, res) => {
       if (forecast == null || (Array.isArray(forecast) && !forecast.length)) {
         return res.status(404).json({ error: 'No 3-hour forecast found for the requested timestamp.' });
       }
-      if (Array.isArray(forecast)) {
-        const regionFeatures = await ihoSvc.getZoneGeoJSON();
-        const geometryByRegion = new Map(
-          regionFeatures.features.map((feature) => [feature.properties.zone, feature.geometry])
-        );
-        forecast = forecast.map((item) => ({
-          ...item,
-          geometry: geometryByRegion.get(item.region) || null,
-        }));
-      }
-      return res.json({ timestamp: req.query.timestamp, forecast });
+      return res.json({
+        timestamp: req.query.timestamp,
+        forecast,
+      });
     } catch (e) {
       return res.status(400).json({ error: e.message });
     }
@@ -243,6 +244,20 @@ exports.getWeather = async (req, res) => {
   try {
     const zones = await weatherSvc.getAllZones(month, year, mode);
     res.json({ month, year, mode, zones });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+};
+
+// GET /weather-geometry – static sea polygons per forecast region + dissolved coverage.
+// Sent once (cacheable) instead of with every 3-hour timestamp.
+exports.getWeatherGeometry = async (req, res) => {
+  try {
+    const names = weatherCoverageSvc.getRegionNames();
+    const regions = {};
+    for (const name of names) regions[name] = await ihoSvc.getWeatherRegionGeometry(name);
+    res.set('Cache-Control', 'private, max-age=3600');
+    res.json({ regions, coverage: await ihoSvc.getWeatherCoverage() });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

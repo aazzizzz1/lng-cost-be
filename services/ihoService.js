@@ -9,6 +9,10 @@
 
 const shapefile = require('shapefile');
 const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { bbox, feature, featureCollection, intersect, simplify, union } = require('@turf/turf');
+const weatherCoverage = require('./weatherCoverage');
 
 // ──────────────────────────────────────────────────────────
 // Fallback bounding boxes when shapefile can't be loaded
@@ -131,13 +135,51 @@ class IHOService {
   constructor() {
     this._zones = null;      // Array<{zone, geometry}>
     this._geoJSON = null;    // Cached simplified GeoJSON
+    this._weatherRegionGeometries = new Map();
+    this._weatherCoverage = null;
+    this._loadPromise = null;
     this._shpPath = path.join(__dirname, '../data/World_Seas_IHO_v3.shp');
     this._loadError = null;
   }
 
   async _load() {
     if (this._zones !== null || this._loadError) return;
+    if (!this._loadPromise) this._loadPromise = this._loadData();
+    return this._loadPromise;
+  }
+
+  async _loadData() {
     const zones = [];
+    const regionClips = new Map(
+      weatherCoverage.getRegionNames().map((region) => [region, []])
+    );
+    const regionBounds = weatherCoverage.getRegionNames().map((region) => {
+      const bounds = weatherCoverage.getRegionBounds(region);
+      return {
+        region,
+        bounds,
+        rectangle: feature({
+          type: 'Polygon',
+          coordinates: [[
+            [bounds.min_lon, bounds.min_lat],
+            [bounds.max_lon, bounds.min_lat],
+            [bounds.max_lon, bounds.max_lat],
+            [bounds.min_lon, bounds.max_lat],
+            [bounds.min_lon, bounds.min_lat],
+          ]],
+        }),
+      };
+    });
+    const cacheKey = crypto.createHash('sha1')
+      .update(JSON.stringify(regionBounds.map((r) => [r.region, r.bounds])))
+      .update(String(fs.statSync(this._shpPath).mtimeMs))
+      .digest('hex');
+    const cached = this._readGeometryCache(cacheKey);
+    if (cached) {
+      this._zones = cached.zones;
+      for (const [region, geometry] of Object.entries(cached.regions)) this._weatherRegionGeometries.set(region, geometry);
+      return;
+    }
     try {
       const source = await shapefile.open(this._shpPath);
       while (true) {
@@ -147,24 +189,84 @@ class IHOService {
         const zoneName = ihoNameToZone(
           feat.properties.NAME || feat.properties.name || ''
         );
+        let marineFeature = null;
+        if (feat.geometry && ['Polygon', 'MultiPolygon'].includes(feat.geometry.type)) {
+          marineFeature = simplify(feature(feat.geometry), { tolerance: 0.005, highQuality: false });
+          const marineBounds = bbox(marineFeature);
+          for (const region of regionBounds) {
+            const bounds = region.bounds;
+            if (
+              marineBounds[0] > bounds.max_lon || marineBounds[2] < bounds.min_lon
+              || marineBounds[1] > bounds.max_lat || marineBounds[3] < bounds.min_lat
+            ) continue;
+            const intersection = intersect(featureCollection([region.rectangle, marineFeature]));
+            if (!intersection) continue;
+            const pieces = intersection.geometry.type === 'Polygon'
+              ? [intersection.geometry.coordinates]
+              : intersection.geometry.type === 'MultiPolygon'
+                ? intersection.geometry.coordinates
+                : [];
+            regionClips.get(region.region).push(...pieces);
+          }
+        }
         // Only keep regions used by WeatherForecast3h.
         if (zoneName) {
-          zones.push({ zone: zoneName, geometry: feat.geometry });
+          zones.push({ zone: zoneName, geometry: marineFeature?.geometry || feat.geometry });
         }
       }
       this._zones = zones;
+      for (const [region, polygons] of regionClips) {
+        if (!polygons.length) {
+          throw new Error(`No IHO ocean polygon intersects forecast region ${region}.`);
+        }
+        this._weatherRegionGeometries.set(region, {
+          type: 'MultiPolygon',
+          coordinates: polygons,
+        });
+      }
+      this._writeGeometryCache(cacheKey);
     } catch (err) {
-      console.warn('[IHO] Cannot load shapefile, falling back to bounding boxes:', err.message);
+      console.warn('[IHO] Cannot build coastal forecast polygons; bounding-box fallback remains for route-zone lookup:', err.message);
       this._loadError = err.message;
       this._zones = []; // empty → fall back to bbox
+      this._weatherRegionGeometries.clear();
+    }
+  }
+
+  _cachePath() {
+    return path.join(__dirname, '../data/weather_region_geometries.cache.json');
+  }
+
+  _readGeometryCache(key) {
+    try {
+      const data = JSON.parse(fs.readFileSync(this._cachePath(), 'utf8'));
+      if (data.key !== key) return null;
+      return weatherCoverage.getRegionNames().every((n) => data.regions[n]) && Array.isArray(data.zones)
+        ? data
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _writeGeometryCache(key) {
+    try {
+      fs.writeFileSync(this._cachePath(), JSON.stringify({
+        key,
+        regions: Object.fromEntries(this._weatherRegionGeometries),
+        zones: this._zones,
+      }));
+    } catch (err) {
+      console.warn('[IHO] Cannot write geometry cache:', err.message);
     }
   }
 
   // ── Warm up in background (non-blocking). Call once at startup. ──
   warmUp() {
-    if (this._zones !== null || this._loadError || this._loading) return;
-    this._loading = true;
-    this._load().then(() => { this._loading = false; }).catch(() => { this._loading = false; });
+    if (this._zones !== null || this._loadError || this._loadPromise) return;
+    this._load().catch((err) => {
+      console.error('[IHO] Background load failed:', err.message);
+    });
   }
 
   // ── Get zone for a single point ──
@@ -235,6 +337,33 @@ class IHOService {
 
     this._geoJSON = { type: 'FeatureCollection', features };
     return this._geoJSON;
+  }
+
+  async getWeatherRegionGeometry(region) {
+    await this._load();
+    const geometry = this._weatherRegionGeometries.get(region);
+    if (!geometry && this._loadError) {
+      throw new Error(`Cannot render coastal weather coverage: IHO sea polygons are unavailable (${this._loadError}).`);
+    }
+    return geometry || null;
+  }
+
+  async getWeatherCoverage() {
+    if (this._weatherCoverage) return this._weatherCoverage;
+    await this._load();
+    if (this._loadError) {
+      throw new Error(`Cannot render coastal weather coverage: ${this._loadError}.`);
+    }
+    const regionGeometries = await Promise.all(
+      weatherCoverage.getRegionNames().map((region) => this.getWeatherRegionGeometry(region))
+    );
+    const dissolved = union(featureCollection(regionGeometries.map((geometry) => feature(geometry))));
+    this._weatherCoverage = {
+      type: 'Feature',
+      properties: { name: 'Cakupan forecast laut mengikuti garis pantai' },
+      geometry: dissolved.geometry,
+    };
+    return this._weatherCoverage;
   }
 }
 
