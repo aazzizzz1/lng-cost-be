@@ -476,10 +476,19 @@ exports.recommendConstructionCostsAndCreateProject = async (req, res) => {
     };
     const targetVolume = parseVol(volume);
 
-    const unitPrices = await prisma.unitPrice.findMany({
+    let unitPrices = await prisma.unitPrice.findMany({
       where: { infrastruktur: { equals: infrastruktur, mode: 'insensitive' } },
       orderBy: { volume: 'asc' },
     });
+    // Restrict to the selected reference project BEFORE picking the nearest
+    // volume; otherwise the nearest volume may belong to another project and
+    // the project filter would leave an empty (Rp0) recommendation.
+    if (proyek && String(proyek).trim()) {
+      const normProyekSel = String(proyek).trim().toLowerCase();
+      unitPrices = unitPrices.filter(
+        (up) => (up.proyek || '').trim().toLowerCase() === normProyekSel
+      );
+    }
     if (!unitPrices.length) {
       return res.status(400).json({ message: 'No UnitPrice data found.' });
     }
@@ -551,24 +560,6 @@ exports.recommendConstructionCostsAndCreateProject = async (req, res) => {
 
     // FILTER: Jika proyek diberikan, filter items agar hanya proyek tsb,
     // dan rebuild map + mapByCodeProject (DUPLICATE WORKCODE TETAP DIPERTAHANKAN)
-    if (proyek && refEntry) {
-      const normProyek = proyek.trim().toLowerCase();
-      refEntry.items = refEntry.items.filter(item => (item.proyek || '').trim().toLowerCase() === normProyek);
-      // Rebuild maps for this filtered list
-      refEntry.map = new Map();
-      refEntry.codes = new Set();
-      refEntry.mapByCodeProject = new Map();
-      for (const item of refEntry.items) {
-        const code = norm(item.workcode);
-        if (!code) continue;
-        if (!refEntry.map.has(code)) refEntry.map.set(code, item);
-        refEntry.codes.add(code);
-        const projKey = `${code}|${item.projectId ?? 'no_project'}`;
-        if (!refEntry.mapByCodeProject.has(projKey)) {
-          refEntry.mapByCodeProject.set(projKey, item);
-        }
-      }
-    }
 
     // Perbaikan penentuan lowerEntry dan upperEntry untuk extrapolasi
     let lowerEntry = null, upperEntry = null;

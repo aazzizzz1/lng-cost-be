@@ -55,10 +55,15 @@ exports.getAllConstructionCosts = async (req, res) => {
   try {
     const costs = await prisma.constructionCost.findMany({
       include: { project: true },
-    }); // Prevent over-fetching sensitive data
+    });
+    // Auto-generated rows are the reference data themselves: fall back to the owning project's name
+    const data = costs.map((c) => ({
+      ...c,
+      referenceProjectName: c.referenceProjectName || c.project?.name || null,
+    }));
     res.json({
       message: 'Objects retrieved successfully.',
-      data: costs,
+      data,
     });
   } catch (error) {
     res.status(500).json({ message: 'Failed to fetch construction costs', data: null });
