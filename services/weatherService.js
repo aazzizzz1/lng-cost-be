@@ -72,6 +72,106 @@ async function getNearestForecast(latitude, longitude, timestamp) {
   });
 }
 
+const SLOT_MS = 3 * 3600 * 1000;
+const MS_TO_KT = 1.94384;
+
+// Current 3-hour UTC slot (floor): the "now" condition; later slots are reached as the ship sails.
+function currentSlot(now = Date.now()) {
+  return new Date(Math.floor(now / SLOT_MS) * SLOT_MS);
+}
+
+const _windowCache = new Map();
+
+/**
+ * Compact forecast window (backend only): every forecast point x consecutive 3-hour slots, loaded with one
+ * query and kept as typed arrays. sample(lat, lon, hoursElapsed) returns the nearest forecast point at the
+ * slot that matches the ship's elapsed time, so no IHO zone is involved and nothing is sent to the frontend.
+ */
+async function loadWeatherWindow(timestamp, hours = 120) {
+  const t0 = timestamp instanceof Date ? timestamp : parseThreeHourTimestamp(timestamp);
+  const key = `${t0.getTime()}|${hours}`;
+  if (_windowCache.has(key)) return _windowCache.get(key);
+  const p = (async () => {
+    const nSlots = Math.max(1, Math.ceil(hours / 3) + 1);
+    const end = new Date(t0.getTime() + (nSlots - 1) * SLOT_MS);
+    const rows = await prisma.weatherForecast3h.findMany({
+      where: { timestamp: { gte: t0, lte: end } },
+      select: { region: true, timestamp: true, latitude: true, longitude: true, waveHeight: true, windSpeed: true },
+    });
+    if (!rows.length) return null;
+    const regions = [], rIdx = new Map();
+    for (const r of rows) {
+      if (!rIdx.has(r.region)) { rIdx.set(r.region, regions.length); regions.push({ region: r.region, lat: r.latitude, lon: r.longitude }); }
+    }
+    const P = regions.length;
+    const wave = new Float32Array(P * nSlots).fill(NaN), wind = new Float32Array(P * nSlots).fill(NaN);
+    let lastSlot = 0;
+    for (const r of rows) {
+      const s = Math.round((r.timestamp.getTime() - t0.getTime()) / SLOT_MS);
+      if (s < 0 || s >= nSlots) continue;
+      const i = s * P + rIdx.get(r.region);
+      wave[i] = r.waveHeight; wind[i] = r.windSpeed * MS_TO_KT;
+      if (s > lastSlot) lastSlot = s;
+    }
+    const grid = new Map();
+    regions.forEach((z, i) => {
+      const k = `${Math.floor(z.lat)},${Math.floor(z.lon)}`;
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push(i);
+    });
+    const nearestCache = new Map();
+    const nearest = (lat, lon) => {
+      const ck = `${Math.round(lat * 20)},${Math.round(lon * 20)}`;
+      const hit = nearestCache.get(ck);
+      if (hit !== undefined) return hit;
+      const cl = Math.floor(lat), co = Math.floor(lon), cosLat = Math.cos((lat * Math.PI) / 180);
+      let best = -1, bd = Infinity;
+      for (let ring = 0; ring <= 40; ring++) {
+        for (let a = cl - ring; a <= cl + ring; a++) {
+          for (let b = co - ring; b <= co + ring; b++) {
+            if (ring > 0 && Math.abs(a - cl) !== ring && Math.abs(b - co) !== ring) continue;
+            const list = grid.get(`${a},${b}`);
+            if (!list) continue;
+            for (const i of list) {
+              const d = (regions[i].lat - lat) ** 2 + ((regions[i].lon - lon) * cosLat) ** 2;
+              if (d < bd) { bd = d; best = i; }
+            }
+          }
+        }
+        // a hit at ring r can only be beaten by a point in ring r+1
+        if (best >= 0 && ring >= Math.ceil(Math.sqrt(bd)) ) break;
+      }
+      if (nearestCache.size > 200000) nearestCache.clear();
+      nearestCache.set(ck, best);
+      return best;
+    };
+    let sw = 0, sv = 0, sn = 0;
+    for (let i = 0; i < P; i++) {
+      if (Number.isFinite(wave[i]) && Number.isFinite(wind[i])) { sw += wave[i]; sv += wind[i]; sn++; }
+    }
+    const win = {
+      t0Ms: t0.getTime(), nSlots, lastSlot, points: P,
+      meanWave0: sn ? sw / sn : 0, meanWind0: sn ? sv / sn : 0,
+      nearest,
+      regionAt: (lat, lon) => { const i = nearest(lat, lon); return i < 0 ? null : regions[i].region; },
+      sample(lat, lon, hoursElapsed = 0) {
+        const i = nearest(lat, lon);
+        if (i < 0) return { wave: 0, windKt: 0 };
+        const s = Math.min(lastSlot, Math.max(0, Math.floor(hoursElapsed / 3)));
+        let w = wave[s * P + i], v = wind[s * P + i];
+        if (!Number.isFinite(w) || !Number.isFinite(v)) { w = wave[i]; v = wind[i]; }
+        return { wave: Number.isFinite(w) ? w : 0, windKt: Number.isFinite(v) ? v : 0 };
+      },
+      waveAt(lat, lon) { return this.sample(lat, lon, 0).wave; },
+    };
+    return win;
+  })();
+  _windowCache.set(key, p);
+  if (_windowCache.size > 6) _windowCache.delete(_windowCache.keys().next().value);
+  p.catch(() => _windowCache.delete(key));
+  return p;
+}
+
 /**
  * Get wave + wind forecast for one zone/month.
  */
@@ -170,6 +270,8 @@ module.exports = {
   getForecastsAt,
   getLatestForecasts,
   getNearestForecast,
+  loadWeatherWindow,
+  currentSlot,
   calcSpeedLoss,
   FALLBACK,
 };

@@ -23,15 +23,6 @@ const weatherSvc    = require('../services/weatherService');
 const ihoSvc        = require('../services/ihoService');
 const weatherCoverageSvc = require('../services/weatherCoverage');
 
-async function addWeatherGeometry(forecast, geometryByRegion) {
-  return Promise.all(forecast.map(async (item) => ({
-    ...item,
-    geometry: await ihoSvc.getWeatherRegionGeometry(item.region)
-      || geometryByRegion.get(item.region)
-      || null,
-  })));
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /route
 // Body: { origin: {name, lat, lon}, destination: {name, lat, lon},
@@ -196,23 +187,17 @@ exports.getRouteByKey = async (req, res) => {
 // GET /weather?month=1&year=2030&mode=max (legacy monthly endpoint)
 // ─────────────────────────────────────────────────────────────────────────────
 exports.getWeather = async (req, res) => {
-  if (req.query.latest === 'true') {
+  // Forecast data is only consumed by the backend optimizer. Bulk forecasts and polygons are never returned here.
+  if (req.query.latest === 'true' || (req.query.timestamp && !req.query.region && req.query.latitude == null)) {
     try {
-      const { timestamp, forecasts } = await weatherSvc.getLatestForecasts();
-      if (!timestamp || !forecasts.length) {
-        return res.status(404).json({ error: 'No 3-hour forecast is available.' });
-      }
-      const regionFeatures = await ihoSvc.getZoneGeoJSON();
-      const geometryByRegion = new Map(
-        regionFeatures.features.map((feature) => [feature.properties.zone, feature.geometry])
-      );
-      return res.json({
-        timestamp,
-        forecast: await addWeatherGeometry(forecasts, geometryByRegion),
-        coverage: await ihoSvc.getWeatherCoverage(),
-      });
+      const ts = req.query.latest === 'true'
+        ? weatherSvc.currentSlot()
+        : new Date(req.query.timestamp);
+      const count = await prisma.weatherForecast3h.count({ where: { timestamp: ts } });
+      if (!count) return res.status(404).json({ error: 'No 3-hour forecast found for the requested timestamp.' });
+      return res.json({ timestamp: ts.toISOString(), points: count, note: 'Forecast is used by the backend only; query one point with region or latitude/longitude.' });
     } catch (e) {
-      return res.status(500).json({ error: e.message });
+      return res.status(400).json({ error: e.message });
     }
   }
   if (req.query.timestamp) {
@@ -220,14 +205,12 @@ exports.getWeather = async (req, res) => {
       let forecast;
       if (req.query.region) {
         forecast = await weatherSvc.getForecastAt(req.query.region, req.query.timestamp);
-      } else if (req.query.latitude != null && req.query.longitude != null) {
+      } else {
         forecast = await weatherSvc.getNearestForecast(
           Number(req.query.latitude), Number(req.query.longitude), req.query.timestamp
         );
-      } else {
-        forecast = await weatherSvc.getForecastsAt(req.query.timestamp);
       }
-      if (forecast == null || (Array.isArray(forecast) && !forecast.length)) {
+      if (forecast == null) {
         return res.status(404).json({ error: 'No 3-hour forecast found for the requested timestamp.' });
       }
       return res.json({
@@ -252,15 +235,8 @@ exports.getWeather = async (req, res) => {
 // GET /weather-geometry – static sea polygons per forecast region + dissolved coverage.
 // Sent once (cacheable) instead of with every 3-hour timestamp.
 exports.getWeatherGeometry = async (req, res) => {
-  try {
-    const names = weatherCoverageSvc.getRegionNames();
-    const regions = {};
-    for (const name of names) regions[name] = await ihoSvc.getWeatherRegionGeometry(name);
-    res.set('Cache-Control', 'private, max-age=3600');
-    res.json({ regions, coverage: await ihoSvc.getWeatherCoverage() });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
+  // Polygons for the forecast points are no longer shipped to the frontend.
+  res.json({ regions: {}, coverage: null });
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

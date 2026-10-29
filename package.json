@@ -6,7 +6,12 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "nodemon server.js",
     "validate:spatial-routes": "node scripts/validateSpatialRoutes.js",
-    "import:weather-forecast": "node scripts/importWeatherForecast.js"
+    "import:weather-forecast": "node scripts/importWeatherForecast.js",
+    "import:weather-history": "node scripts/importWeatherHistory.js",
+    "seed:layered-config": "node scripts/seedLayeredConfig.js",
+    "import:supplychain-db": "node scripts/importSupplyChainDatabase.js",
+    "import:layered-engineering": "node scripts/importLayeredEngineeringData.js",
+    "seed:layered-engineering": "node scripts/importLayeredEngineeringData.js"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

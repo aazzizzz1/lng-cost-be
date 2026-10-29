@@ -19,7 +19,7 @@ const {
   runSensitivityAnalysis,
   hitungBiayaPelabuhan,
 } = require('../services/supplychainEngine');
-const { getAllZones, getForecastsAt } = require('../services/weatherService');
+const { getAllZones, loadWeatherWindow: getWeatherWindow } = require('../services/weatherService');
 const {
   getDynamicOruCapex,
   computeWeatherLegReport,
@@ -449,7 +449,8 @@ async function runUnified(req, res) {
         dbGeo[l.name] = { latitude: l.latitude, longitude: l.longitude };
       }
     }
-    const geoMap = rawGeo ? { ...dbGeo, ...rawGeo } : dbGeo;
+    // screening (Layer 1): skip raster A*, use tabulated/haversine distances; Layer 2 re-runs the shortlist with real routing
+    const geoMap = req.body.screening === true ? {} : (rawGeo ? { ...dbGeo, ...rawGeo } : dbGeo);
 
     // Auto-detect province for demand locations from Location table.
     // Merges explicitly-provided oruProvince (frontend) with province field
@@ -510,14 +511,14 @@ async function runUnified(req, res) {
     const weatherTimestamp = req.body.weatherTimestamp || null;
     if (!weatherCacheByZone && weatherTimestamp) {
       try {
-        const forecasts = await getForecastsAt(weatherTimestamp);
-        if (!forecasts.length) {
+        const win = await getWeatherWindow(weatherTimestamp);
+        if (!win) {
           return res.status(404).json({ error: 'No 3-hour forecast found for weatherTimestamp.' });
         }
-        weatherCacheByZone = Object.fromEntries(forecasts.map((forecast) => [
-          forecast.region,
-          { wave: forecast.wave, wind: forecast.wind },
-        ]));
+        // Compact per-point aggregate (max over all points at t0) kept for legacy callers; the window itself is
+        // attached non-enumerably so route depth and voyage hours use the nearest forecast point per position/time.
+        weatherCacheByZone = { __mean: { wave: win.meanWave0, wind: win.meanWind0 } };
+        Object.defineProperty(weatherCacheByZone, 'field', { value: win, enumerable: false });
       } catch (error) {
         return res.status(400).json({ error: error.message });
       }
@@ -642,10 +643,6 @@ async function runUnified(req, res) {
 
       // 4. Weather zones and per-segment speed effects
       if (weatherCacheByZone && (weatherTimestamp || req.body.bulan)) {
-        const zoneData = {};
-        for (const [zone, wx] of Object.entries(weatherCacheByZone)) {
-          zoneData[zone] = { waveMax: wx.wave, windMax: wx.wind };
-        }
         const legsWithWaypoints = spatialRoutes.filter(
           leg => Array.isArray(leg.waypoints) && leg.waypoints.length >= 2,
         );
@@ -664,7 +661,7 @@ async function runUnified(req, res) {
           timestamp:      weatherTimestamp || null,
           bulan:          req.body.bulan || null,
           year:           weatherTimestamp ? null : params.analysis_year,
-          regions:        zoneData,
+          regionCount:    weatherCacheByZone.field ? weatherCacheByZone.field.points : Object.keys(weatherCacheByZone).length,
           segmentEffects,
         };
       }

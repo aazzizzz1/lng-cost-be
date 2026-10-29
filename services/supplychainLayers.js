@@ -1,0 +1,355 @@
+'use strict';
+// 3-layer orchestration on top of the existing supply-chain engine (/api/supplychain/run).
+// The legacy engine stays the cost core (CAPEX/OPEX, risk matrix, A* routing, weather). This module adds:
+//   Layer 1: three critical points  CP1 = SC0/SC1/SC2(+custom) x topology, CP2 = MS0..MS6 access (trestle/offshore/dredging),
+//            CP3 = RC-1..RC-4 receiving configuration; every option is evaluated and returned as a comparison matrix.
+//   Layer 2: weather-aware re-run of the shortlist (legacy engine + Copernicus + bidirectional A*) plus TOM / dynamic inventory.
+//   Layer 3: emissions, Monte Carlo, ranking and the playable cheapest-voyage simulation.
+const prisma = require('../config/db');
+const runCtrl = require('../controllers/supplychainRun.controller');
+const { validateSupplyChainInput } = require('../middlewares/supplychain.middleware');
+const S = require('./layered/siteData');
+const F = require('./layered/forecast');
+const W = require('./weatherService');
+const L = require('./layered');
+const { getConfigSnapshot } = require('./layered/configStore');
+const { getSiteConditions } = require('./layered/siteGeo');
+const { criticalPoint, levelById } = require('./layered/siteModel');
+const { evaluateRC } = require('./layered/terminalModel');
+
+const SECTIONS = ['II.1', 'II.2', 'II.3', 'II.4', 'II.5', 'II.6', 'II.7', 'II.8'];
+const WEATHER_RISK_CODE = 'R22'; // "Cuaca buruk"
+const MAX_TOPOLOGY_COMPARE = 5;
+const runs = new Map();
+
+const callRun = (body) => new Promise((resolve) => {
+  const res = {
+    statusCode: 200,
+    status(c) { this.statusCode = c; return this; },
+    json(o) { resolve({ status: this.statusCode, body: o }); },
+  };
+  const req = { body: JSON.parse(JSON.stringify(body)), params: {}, headers: {} };
+  // same path as POST /run: middleware normalizes the body and derives runKey, then the unchanged engine controller runs
+  validateSupplyChainInput(req, res, () => runCtrl.runUnified(req, res));
+});
+
+const TOPOLOGIES = ['point-to-point', 'milk-run', 'hub-spoke'];
+const sumOf = (arr, f) => arr.reduce((s, x) => s + (Number(f(x)) || 0), 0);
+
+// Point-to-point = one dedicated engine run per receiving location; the rows are combined rank-by-rank into system rows.
+function mergeP2P(outs, dems) {
+  const tabs = outs.map((o) => mainTable(o.tables));
+  const nRows = Math.min(5, ...tabs.map((t) => t.length));
+  const totalDem = sumOf(dems, (d) => d) || 1;
+  const rows = [];
+  for (let i = 0; i < nRows; i++) {
+    const parts = tabs.map((t) => t[i]);
+    const row = {
+      'Nama Kapal': parts.map((p) => p['Nama Kapal']).join(' + '),
+      Rute: parts.map((p) => p.Rute).join(' | '),
+      'Total CAPEX (USD)': sumOf(parts, (p) => p['Total CAPEX (USD)']),
+      'Total OPEX (USD/year)': sumOf(parts, (p) => p['Total OPEX (USD/year)']),
+      'Total Jarak (NM)': sumOf(parts, (p) => p['Total Jarak (NM)']),
+      'Speed (knot)': sumOf(parts, (p) => p['Speed (knot)']) / parts.length,
+      'Total Cost (USD/MMBTU)': parts.reduce((s, p, k) => s + (Number(p['Total Cost (USD/MMBTU)']) || 0) * dems[k], 0) / totalDem,
+    };
+    for (const key of Object.keys(parts[0])) {
+      if (/(^|_)(Jetty|Trestle) (CAPEX \(USD\)|OPEX \(USD\/year\))$/.test(key)) row[key] = sumOf(parts, (p) => p[key]);
+    }
+    parts.slice(0, 5).forEach((p, k) => {
+      row[`V${k + 1}_Nama Kapal`] = p['Nama Kapal'];
+      row[`V${k + 1}_Total Jarak (NM)`] = p['Total Jarak (NM)'];
+      if (p.waypoints) row[`V${k + 1}_waypoints`] = p.waypoints;
+    });
+    rows.push(row);
+  }
+  return {
+    ...outs[0], tables: { milkRun: rows }, results: rows,
+    report: { ...outs[0].report, jetty: outs.flatMap((o) => o.report?.jetty || []), oruCapex: outs.flatMap((o) => o.report?.oruCapex || []) },
+  };
+}
+
+async function runEngine(run, topology) {
+  const locs = run.locations || [];
+  if (topology !== 'point-to-point' || locs.length < 2) return callRun({ ...run, method: topology === 'hub-spoke' ? 'hub-spoke' : 'milk-run' });
+  const outs = [];
+  for (const l of locs) {
+    const r = await callRun({ ...run, method: 'milk-run', locations: [l], demand: { [l]: run.demand?.[l] } });
+    if (r.status !== 200) return r;
+    outs.push(r.body);
+  }
+  return { status: 200, body: mergeP2P(outs, locs.map((l) => Number(run.demand?.[l]) || 0)) };
+}
+
+const pickRow = (r, keys) => { for (const k of keys) if (r && r[k] != null) return Number(r[k]) || 0; return 0; };
+
+function mainTable(tables = {}) {
+  return tables.milkRun || tables.system || tables.hubSpoke || tables.ranking || [];
+}
+
+function riskFor(code, allCodes, custom) {
+  if (code === 'SC0') return null;
+  if (code === 'SC-CUSTOM') return { selections: custom };
+  const codes = code === 'SC1' ? [WEATHER_RISK_CODE] : allCodes;
+  return { selections: Object.fromEntries(SECTIONS.map((s) => [s, codes])) };
+}
+
+const hasSelections = (risk) => risk?.selections && Object.values(risk.selections).some((v) => Array.isArray(v) && v.length);
+
+function summarizeRow(row, pyears) {
+  const sumKeys = (re) => Object.entries(row).reduce((s, [k, v]) => (re.test(k) && typeof v === 'number' ? s + v : s), 0);
+  const capex = pickRow(row, ['Total CAPEX (USD)', 'System CAPEX (USD)']);
+  const opex = pickRow(row, ['Total OPEX (USD/year)', 'System OPEX (USD/year)']);
+  const terminalCapex = sumKeys(/(^|_)(Jetty|Trestle) CAPEX \(USD\)$/);
+  const terminalOpex = sumKeys(/(^|_)(Jetty|Trestle) OPEX \(USD\/year\)$/);
+  const vessel = row['Nama Kapal'] || [row['M_Nama Kapal'], row['F1_Nama Kapal']].filter(Boolean).join(' -> ');
+  return {
+    vessel, route: row.Rute || row.route || row.M_Rute, draft: row['Draft (m)'] ?? row['M_Draft (m)'] ?? null,
+    capexUsd: capex, opexUsdYr: opex, annualUsd: capex / pyears + opex,
+    engineTerminalAnnualUsd: terminalCapex / pyears + terminalOpex,
+    costUsdMmbtu: pickRow(row, ['Total Cost (USD/MMBTU)', 'Total Cost USD/MMBTU', 'System Cost (USD/MMBTU)']),
+    capexUsdMmbtu: pickRow(row, ['Total CAPEX USD/MMBTU']), opexUsdMmbtu: pickRow(row, ['Total OPEX (USD/MMBTU)']),
+    distanceNm: pickRow(row, ['Total Jarak (NM)', 'M_Total Jarak (NM)']), speedKnot: pickRow(row, ['Speed (knot)', 'M_Speed (knot)']),
+  };
+}
+
+async function loadScope(body) {
+  const names = [...(body.locations || [])];
+  const rows = await prisma.location.findMany({ where: { name: { in: [body.terminal, ...names].filter(Boolean) } } });
+  const byName = new Map(rows.map((r) => [r.name, r]));
+  const terminalName = Array.isArray(body.terminal) ? body.terminal[0] : body.terminal;
+  return { byName, terminal: byName.get(terminalName), stops: names.map((n) => byName.get(n)).filter(Boolean) };
+}
+
+async function layer1(body) {
+  const pyears = Number(body.params?.Penyaluran) || 20;
+  const demandOf = (n) => Number(body.demand?.[n]) || 0;
+  const totalBbtud = (body.locations || []).reduce((s, n) => s + demandOf(n), 0);
+  if (!totalBbtud) throw Object.assign(new Error('demand per lokasi wajib diisi'), { statusCode: 400 });
+
+  const riskRows = await prisma.riskMatrix.findMany({ select: { riskCode: true } });
+  const allCodes = riskRows.map((r) => r.riskCode);
+  const custom = hasSelections(body.risk) ? body.risk.selections : null;
+  const scDefs = [
+    { id: 'SC0', name: 'Tanpa risiko (nominal)' },
+    { id: 'SC1', name: 'Risiko cuaca saja (R22)' },
+    { id: 'SC2', name: 'Seluruh risiko terintegrasi' },
+    ...(custom ? [{ id: 'SC-CUSTOM', name: 'Risiko pilihan modal' }] : []),
+  ];
+  const n = (body.locations || []).length;
+  // topologyMode: point-to-point | milk-run | hub-spoke | hybrid (compare all, keep the cheapest per SC)
+  const mode = TOPOLOGIES.includes(body.topologyMode) ? body.topologyMode : 'hybrid';
+  const topologies = n === 1 ? ['milk-run'] : mode === 'hybrid' ? TOPOLOGIES : [mode];
+  const pick = (all, ids) => { const f = Array.isArray(ids) && ids.length ? all.filter((x) => ids.includes(x.id)) : all; return f.length ? f : all; };
+  const LV = pick(S.SITE_LEVELS, body.siteLevels);
+  const RCD = pick(S.RC_DEFS, body.receivingConfigs);
+
+  const cp1 = [];
+  for (const sc of scDefs) {
+    for (const method of topologies) {
+      if (method === 'hub-spoke' && n < 2) continue;
+      const risk = riskFor(sc.id, allCodes, custom);
+      // Layer 1 is nominal-weather screening; weather is only applied from Layer 2
+      const { weatherTimestamp: _w, weatherEnabled: _we, ...nominal } = body;
+      const { status, body: out } = await runEngine({ ...nominal, numVessels: 1, risk: risk || undefined, screening: true }, method);
+      if (status !== 200) { cp1.push({ sc: sc.id, scName: sc.name, topology: method, error: out?.error || out?.detail || `HTTP ${status}` }); continue; }
+      const rows = mainTable(out.tables);
+      cp1.push({
+        sc: sc.id, scName: sc.name, topology: n === 1 ? 'point-to-point' : method, runKey: out.runKey,
+        top: rows.slice(0, 5).map((r) => summarizeRow(r, pyears)),
+      });
+    }
+  }
+  const okRows = cp1.filter((r) => r.top?.length);
+  if (!okRows.length) throw Object.assign(new Error(cp1[0]?.error || 'tidak ada skenario layak dari engine'), { statusCode: 422 });
+
+  // hybrid = cheapest topology per SC (the point at which the preferred topology flips is the critical point)
+  const hybrid = scDefs.map((sc) => {
+    const c = okRows.filter((r) => r.sc === sc.id).sort((a, b) => a.top[0].costUsdMmbtu - b.top[0].costUsdMmbtu);
+    return c.length ? { sc: sc.id, bestTopology: c[0].topology, vessel: c[0].top[0].vessel, costUsdMmbtu: c[0].top[0].costUsdMmbtu,
+      alternatives: c.map((x) => ({ topology: x.topology, costUsdMmbtu: x.top[0].costUsdMmbtu })) } : null;
+  }).filter(Boolean);
+
+  // CP2 + CP3 : site level MS0..MS6 x RC-1..RC-4 for each demand point, reference vessel = best of SC0
+  const snap = await getConfigSnapshot();
+  return S.withConfig(snap.config, snap.version, async () => {
+    const scope = await loadScope(body);
+    let fc = null;
+    try { fc = await F.loadScenarios({ days: Number(body.forecastDays) || 30 }); } catch (_) { fc = null; }
+    const refName = String(hybrid.find((h) => h.sc === 'SC0')?.vessel || okRows[0].top[0].vessel).split(/ -> | \+ /)[0];
+    const refV = await prisma.vessel.findFirst({ where: { name: refName } });
+    const vessel = {
+      name: refV.name, capacityM3: refV.capacityM3, draft: refV.draft || 8, speedKnot: refV.speedKnot,
+    };
+    const hv = Number(body.params?.heating_value) || 1050;
+    const ctxYear = { analysisYear: body.params?.analysis_year, inflationRate: body.params?.inflation_rate };
+    const sites = [];
+    for (const loc of scope.stops) {
+      const site = await getSiteConditions({ id: loc.id, name: loc.name, latitude: loc.latitude, longitude: loc.longitude }, { fc });
+      const bbtud = demandOf(loc.name);
+      const dailyM3 = (bbtud * 1000) / S.ASSUMPTIONS.lngEnergyMmbtuPerM3;
+      const mmscfd = (bbtud * 1000) / hv;
+      const dReq = vessel.draft + 2;
+      const critical = ['LNGC', 'FSRU'].map((rcv) => criticalPoint({
+        name: loc.name, site, dReq: rcv === 'FSRU' ? Math.max(dReq, 11) : dReq, receiver: rcv, vesselCapacityM3: vessel.capacityM3,
+      }));
+      const levels = LV.map((lv) => {
+        const forced = { level: lv.id, profile: null };
+        const rcs = RCD.map((rc) => {
+          const r = evaluateRC({ site: forced, vessel, dailyM3, demandMmscfd: mmscfd, rc, ...ctxYear });
+          return r.feasible
+            ? { rc: rc.id, name: rc.name, receiver: rc.receiver, capexUsd: r.capexUsd, opexUsdYr: r.opexUsdYr, annualUsd: r.annualUsd,
+              items: r.items, requiredLengthM: r.requiredLengthM, storageM3: r.storageM3, fsruCostMode: r.fsruCostMode || null, fsruAssetName: r.fsruAssetName || null,
+              fsruCostAlternatives: r.fsruCostAlternatives || null }
+            : { rc: rc.id, name: rc.name, receiver: rc.receiver, feasible: false, reason: r.reason };
+        });
+        return { level: lv.id, name: lv.name, W: lv.W, Hs: lv.Hs, C: lv.C, T: lv.T, L: lv.L, D: lv.D, E: lv.E, G: lv.G, rcs };
+      });
+      sites.push({
+        locationId: loc.id, name: loc.name, demandBbtud: bbtud,
+        detected: { level: site.level, levelName: levelById(site.level).name, hsM: site.hs, windKt: site.windKt, source: site.source, confidence: site.classification?.confidence },
+        critical, levels,
+      });
+    }
+
+    // matrix SC x MS x RC (system annual cost, engine terminal jetty/trestle swapped for RC cost to avoid double counting)
+    const denom = totalBbtud * 1000 * 365;
+    const matrix = [];
+    for (const h of hybrid) {
+      const sel = okRows.find((r) => r.sc === h.sc && r.topology === h.bestTopology);
+      const top = sel.top[0];
+      for (const lv of LV) {
+        for (const rcDef of RCD) {
+          let rcAnnual = 0, feasible = true, capex = 0, opex = 0;
+          for (const s of sites) {
+            const r = s.levels.find((x) => x.level === lv.id).rcs.find((x) => x.rc === rcDef.id);
+            if (r.feasible === false) { feasible = false; break; }
+            rcAnnual += r.annualUsd; capex += r.capexUsd; opex += r.opexUsdYr;
+          }
+          if (!feasible) { matrix.push({ sc: h.sc, level: lv.id, rc: rcDef.id, feasible: false }); continue; }
+          const annual = top.annualUsd - top.engineTerminalAnnualUsd + rcAnnual;
+          matrix.push({
+            sc: h.sc, topology: h.bestTopology, vessel: top.vessel, level: lv.id, rc: rcDef.id, feasible: true,
+            terminalCapexUsd: capex, terminalOpexUsdYr: opex, terminalAnnualUsd: rcAnnual,
+            engineNetAnnualUsd: top.annualUsd - top.engineTerminalAnnualUsd, totalAnnualUsd: annual, costUsdMmbtu: annual / denom,
+          });
+        }
+      }
+    }
+    const feasibleM = matrix.filter((m) => m.feasible);
+    const bestBySc = scDefs.map((sc) => feasibleM.filter((m) => m.sc === sc.id).sort((a, b) => a.costUsdMmbtu - b.costUsdMmbtu)[0]).filter(Boolean);
+    const bestByLevel = LV.map((lv) => feasibleM.filter((m) => m.level === lv.id && m.sc === (bestBySc[0]?.sc)).sort((a, b) => a.costUsdMmbtu - b.costUsdMmbtu)[0]).filter(Boolean);
+    const flips = bestByLevel.filter((m, i) => i > 0 && m.rc !== bestByLevel[i - 1].rc).map((m) => ({ atLevel: m.level, newBestRc: m.rc }));
+
+    const shortlist = [];
+    const seen = new Set();
+    for (const r of okRows) for (const t of r.top) for (const vn of String(t.vessel).split(/ -> | \+ /)) if (vn && !seen.has(vn)) { seen.add(vn); shortlist.push({ vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology }); }
+    shortlist.sort((a, b) => a.bestCostUsdMmbtu - b.bestCostUsdMmbtu);
+
+    // per-location infra choice (map selector): user choice via body.infraByLocation, otherwise detected level + cheapest feasible RC
+    const infraPlan = sites.map((s) => {
+      const want = body.infraByLocation?.[s.name] || {};
+      const lvId = want.level || s.detected.level;
+      const lvRow = s.levels.find((x) => x.level === lvId) || s.levels.find((x) => x.level === s.detected.level) || s.levels[0];
+      const feas = (lvRow?.rcs || []).filter((r) => r.feasible !== false);
+      const chosen = (want.rc && feas.find((r) => r.rc === want.rc)) || [...feas].sort((a, b) => a.annualUsd - b.annualUsd)[0] || null;
+      return {
+        locationId: s.locationId, name: s.name, level: lvRow?.level, rc: chosen?.rc || null, rcName: chosen?.name || null, userSelected: !!(want.level || want.rc),
+        capexUsd: chosen?.capexUsd ?? null, opexUsdYr: chosen?.opexUsdYr ?? null, annualUsd: chosen?.annualUsd ?? null,
+        options: (lvRow?.rcs || []).map((r) => ({ rc: r.rc, name: r.name, feasible: r.feasible !== false, annualUsd: r.annualUsd ?? null, capexUsd: r.capexUsd ?? null, reason: r.reason || null })),
+      };
+    });
+
+    return {
+      infraPlan,
+      criticalPoints: {
+        cp1_scenario: { description: 'SC0/SC1/SC2 x topologi; hybrid = topologi termurah per SC', scenarios: cp1, hybrid, best: bestBySc.sort((a, b) => a.costUsdMmbtu - b.costUsdMmbtu)[0] || null },
+        cp2_site: { description: 'MS0..MS6 : trestle vs offshore pipeline vs dredging; breakeven panjang trestle', sites },
+        cp3_receiving: { description: 'RC-1..RC-4 per level site', bestByLevel, rcFlips: flips },
+      },
+      matrix, shortlist: shortlist.slice(0, Math.max(3, Math.min(10, Number(body.topK) || 5))),
+      referenceVessel: vessel, dataVersion: S.DATA_VERSION, configVersion: snap.version,
+      locations: [scope.terminal, ...scope.stops].filter(Boolean).map((l) => ({ id: l.id, name: l.name, type: l.type, latitude: l.latitude, longitude: l.longitude })),
+    };
+  });
+}
+
+// Map legacy location names to layered ids so TOM / inventory / emissions reuse the same locations.
+async function layeredBody(body, shortlist) {
+  const scope = await loadScope(body);
+  const demands = {};
+  scope.stops.forEach((s) => { demands[s.id] = Number(body.demand?.[s.name]) || undefined; });
+  const overrides = {};
+  for (const s of scope.stops) { const o = body.infraByLocation?.[s.name]; if (o && (o.level || o.rc)) overrides[s.id] = { ...(o.level ? { level: o.level } : {}), ...(o.rc ? { rc: o.rc } : {}) }; }
+  return {
+    sourceId: scope.terminal?.id, stopIds: scope.stops.map((s) => s.id), demands, vesselNames: shortlist.map((s) => s.vessel), overrides,
+    topK: body.topK, forecastDays: body.forecastDays, mcSamples: body.mcSamples,
+    analysisYear: body.params?.analysis_year, inflationRate: body.params?.inflation_rate, heatingValue: body.params?.heating_value,
+    ownership: 'charter',
+  };
+}
+
+// Full legacy engine run (same response shape as POST /run: tables with waypoints, berth/port report, riskSummary) so every layer can draw on the one map.
+async function engineView(body, l1, { weather, vessels, topN }) {
+  const cp1 = l1.criticalPoints.cp1_scenario;
+  // risk-aware by default: SC-CUSTOM when the user ticked the risk modal, otherwise SC2 (all risks); `scenario` overrides
+  const sc = body.scenario || (cp1.scenarios.some((s) => s.sc === 'SC-CUSTOM') ? 'SC-CUSTOM' : 'SC2');
+  const best = cp1.hybrid.find((h) => h.sc === sc) || cp1.best;
+  const riskRows = await prisma.riskMatrix.findMany({ select: { riskCode: true } });
+  const custom = hasSelections(body.risk) ? body.risk.selections : null;
+  const risk = riskFor(sc, riskRows.map((r) => r.riskCode), custom);
+  const topo = best?.bestTopology || best?.topology;
+  const method = TOPOLOGIES.includes(topo) ? topo : 'milk-run';
+  const names = vessels || l1.shortlist.map((s) => s.vessel);
+  const run = { ...body, numVessels: 1, risk: risk || undefined, vessels: names.slice(0, topN || names.length) };
+  if (weather) run.weatherTimestamp = body.weatherTimestamp || W.currentSlot().toISOString();
+  else { delete run.weatherTimestamp; delete run.weatherEnabled; }
+  const { status, body: out } = await runEngine(run, method);
+  if (status !== 200) throw Object.assign(new Error(out?.error || `engine HTTP ${status}`), { statusCode: 422 });
+  return { sc, method, out };
+}
+
+async function weatherRerun(body, l1) {
+  const { sc, method, out } = await engineView(body, l1, { weather: true });
+  const pyears = Number(body.params?.Penyaluran) || 20;
+  return {
+    scenario: sc, method, runKey: out.runKey,
+    ranking: mainTable(out.tables).slice(0, 10).map((r) => ({ ...summarizeRow(r, pyears), waypoints: r.waypoints ? r.waypoints.length : 0 })),
+    weatherReport: out.report?.weather || null, seaPassage: out.report?.seaPassage || null,
+    spatial: out.spatial || null,
+    view: out,
+  };
+}
+
+async function runLayers(upTo, body = {}) {
+  const key = body.runId && runs.get(body.runId) ? body.runId : null;
+  const rec = key ? runs.get(key) : { id: `sc${Date.now().toString(36)}`, l1: null, l2: null, l3: null, body };
+  if (!key) runs.set(rec.id, rec);
+  const base = key ? rec.body : body;
+  const done = [];
+  if (!rec.l1 || upTo === 1) {
+    rec.l1 = await layer1(base); rec.l2 = null; rec.l3 = null; done.push(1);
+    // Layer 1 also returns route + port info for the top 3 screened vessels (nominal weather) for the shared map
+    const top3 = rec.l1.shortlist.slice(0, 3).map((s) => s.vessel);
+    try { rec.l1.view = (await engineView(base, rec.l1, { weather: false, vessels: top3 })).out; }
+    catch (e) { rec.l1.viewError = e.message; }
+  }
+  if (upTo >= 2 && (!rec.l2 || upTo === 2)) {
+    const engine = await weatherRerun(base, rec.l1);
+    const lb = await layeredBody(base, rec.l1.shortlist);
+    const lay = await L.runLayer(2, lb);
+    rec.layeredRunId = lay.runId;
+    rec.l2 = { engine, tomInventory: lay.layer2, metrics: lay.metrics };
+    rec.l3 = null; done.push(2);
+  }
+  if (upTo >= 3) {
+    const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist)), runId: rec.layeredRunId });
+    rec.layeredRunId = lay.runId;
+    rec.l3 = { ...lay.layer3, metrics: lay.metrics };
+    done.push(3);
+  }
+  while (runs.size > 20) runs.delete(runs.keys().next().value);
+  return { runId: rec.id, layersExecuted: done, layer1: rec.l1, layer2: upTo >= 2 ? rec.l2 : null, layer3: upTo >= 3 ? rec.l3 : null };
+}
+
+module.exports = { runLayers, layer1, callRun };

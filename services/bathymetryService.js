@@ -43,11 +43,12 @@ async function _getBatnasTiff() {
   return { tiff: _batnasTiff, meta: _batnasMeta };
 }
 
+const _batnasWindows = new Map(); // pixel-window key -> Promise<window>; 2 entries max (~100 MB each)
+
 async function getBatnas(minLat, maxLat, minLon, maxLon) {
   const res = await _getBatnasTiff();
   if (!res) return null;
   const { tiff, meta } = res;
-  const img = await tiff.getImage();
 
   const left   = Math.max(0, Math.floor((minLon - meta.west)  / meta.lonStep));
   const right  = Math.min(meta.width,  Math.ceil((maxLon - meta.west)  / meta.lonStep));
@@ -56,20 +57,27 @@ async function getBatnas(minLat, maxLat, minLon, maxLon) {
 
   if (left >= right || top >= bottom) return null;
 
-  const rasters = await img.readRasters({ window: [left, top, right, bottom] });
-  const data    = rasters[0]; 
-  const w       = right - left;
-  const h       = bottom - top;
-
-  return {
-    data,
-    width:    w,
-    height:   h,
-    latStart: meta.north - top    * meta.latStep, 
-    latStep:  -meta.latStep,                         
-    lonStart: meta.west  + left   * meta.lonStep,
-    lonStep:  meta.lonStep,
-  };
+  // Same OD (any vessel/draft) maps to the same pixel window; decoding it costs ~15 s of LZW, so decode once and share (read-only use).
+  const key = `${left},${top},${right},${bottom}`;
+  let p = _batnasWindows.get(key);
+  if (p) { _batnasWindows.delete(key); _batnasWindows.set(key, p); return p; }
+  p = (async () => {
+    const img = await tiff.getImage();
+    const rasters = await img.readRasters({ window: [left, top, right, bottom] });
+    return {
+      data: rasters[0],
+      width: right - left,
+      height: bottom - top,
+      latStart: meta.north - top * meta.latStep,
+      latStep: -meta.latStep,
+      lonStart: meta.west + left * meta.lonStep,
+      lonStep: meta.lonStep,
+    };
+  })();
+  _batnasWindows.set(key, p);
+  p.catch(() => _batnasWindows.delete(key));
+  while (_batnasWindows.size > 2) _batnasWindows.delete(_batnasWindows.keys().next().value);
+  return p;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -913,8 +913,7 @@ async function runSupplyChainModelRisk(input) {
           combinedWaypoints.push(...legWaypoints);
         }
 
-        const legH = getLegHours(legHoursCache, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
-        sailingTime += legH;
+        const legH = getLegHours(legHoursCache_risk, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
         legs.push({ dist, hours: legH });
       }
       if (totalDistance == null) continue;
@@ -966,6 +965,8 @@ async function runSupplyChainModelRisk(input) {
       const impact_capex_end = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.1') || 0;
 
       let total_capex = 0.0;
+      let total_jetty_capex = 0;
+      let total_trestle_capex = 0;
       let selected_storage_total = 0;
 
       for (const loc of route) {
@@ -2578,6 +2579,7 @@ async function runHubSpokeNVesselModelRisk(input) {
     numFeeders = 2,
     enforceSameVessel = true,
     vesselNames,
+    maxJettyM = 0,
   } = input;
 
   if (!Array.isArray(locs) || locs.length === 0) {

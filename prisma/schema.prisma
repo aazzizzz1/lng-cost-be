@@ -14,18 +14,18 @@ datasource db {
 }
 
 model User {
-  id       Int     @id @default(autoincrement())
-  username String  @unique
-  email    String  @unique
-  password String
-  role     String  @default("user")
+  id           Int       @id @default(autoincrement())
+  username     String    @unique
+  email        String    @unique
+  password     String
+  role         String    @default("user")
   // NEW: division/department, e.g. "Commercial", "Business Development", "Engineering"
   // Used to scope visibility of Capex Requests to interested parties only.
-  division String?
+  division     String?
   refreshToken String?
-  createdAt DateTime @default(now())
+  createdAt    DateTime  @default(now())
   // NEW: each user can own many projects
-  projects Project[]
+  projects     Project[]
 
   // NEW: Capex Request relations
   capexRequestsCreated  CapexRequest[]        @relation("CapexRequester")
@@ -38,100 +38,102 @@ model User {
 }
 
 model Project {
-  id         Int      @id @default(autoincrement())
-  name       String
+  id            Int      @id @default(autoincrement())
+  name          String
   infrastruktur String?
-  kategori   String
-  lokasi     String
-  tahun      Int
-  levelAACE  Int      @default(0) // Auto-calculated based on construction costs
-  harga      Float    @default(0) // Auto-calculated based on construction costs
-  satuan     String?
-  volume     Float?    // New field for project volume
-  inflasi    Float?   @default(0) // Optional project inflation
-  createdAt  DateTime @default(now()) // Add createdAt field
+  kategori      String
+  lokasi        String
+  tahun         Int
+  levelAACE     Int      @default(0) // Auto-calculated based on construction costs
+  harga         Float    @default(0) // Auto-calculated based on construction costs
+  satuan        String?
+  volume        Float? // New field for project volume
+  inflasi       Float?   @default(0) // Optional project inflation
+  createdAt     DateTime @default(now()) // Add createdAt field
   // NEW: approval flag
-  approval   Boolean  @default(false) // NEW: default approval is false
+  approval      Boolean  @default(false) // NEW: default approval is false
   // TEMP: make ownership nullable to allow migrating existing rows.
   // After backfilling userId for all rows, change back to required (User, Int).
-  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  userId     Int?
+  user          User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId        Int?
 
-  constructionCosts ConstructionCost[]
-  unitPrices        UnitPrice[]        // NEW: back-relation for UnitPrice.project
+  constructionCosts             ConstructionCost[]
+  unitPrices                    UnitPrice[] // NEW: back-relation for UnitPrice.project
   // NEW: back relation for ConstructionCost.referenceProject
   referencedByConstructionCosts ConstructionCost[] @relation("ConstructionCostReferenceProject")
   // NEW: back relation for CapexRequest.linkedProject (final archived result of a request)
-  capexRequests     CapexRequest[]
+  capexRequests                 CapexRequest[]
 }
 
 model ConstructionCost {
-  id                    Int      @id @default(autoincrement())
-  workcode              String  // NEW
-  uraian                String
-  specification         String?
-  qty                   Float
-  satuan                String
-  hargaSatuan           Float
-  totalHarga            Float
-  aaceClass             Int
-  accuracyLow           Float    // Changed from Int to Float
-  accuracyHigh          Float    // Changed from Int to Float
-  tahun                 Int
-  infrastruktur         String
-  volume                Float
-  satuanVolume          String
-  kelompok              String
-  kelompokDetail        String
-  lokasi                String
-  tipe                  String
-  createdAt             DateTime @default(now())
+  id             Int      @id @default(autoincrement())
+  workcode       String // NEW
+  uraian         String
+  specification  String?
+  qty            Float
+  satuan         String
+  hargaSatuan    Float
+  totalHarga     Float
+  aaceClass      Int
+  accuracyLow    Float // Changed from Int to Float
+  accuracyHigh   Float // Changed from Int to Float
+  tahun          Int
+  infrastruktur  String
+  volume         Float
+  satuanVolume   String
+  kelompok       String
+  kelompokDetail String
+  lokasi         String
+  tipe           String
+  createdAt      DateTime @default(now())
 
-  project   Project   @relation(fields: [projectId], references: [id], onDelete: Cascade) // Add onDelete: Cascade
-  projectId Int
+  project              Project  @relation(fields: [projectId], references: [id], onDelete: Cascade) // Add onDelete: Cascade
+  projectId            Int
   // NEW: optional reference to source project used for estimation
-  referenceProject   Project? @relation("ConstructionCostReferenceProject", fields: [referenceProjectId], references: [id], onDelete: SetNull)
-  referenceProjectId Int?
+  referenceProject     Project? @relation("ConstructionCostReferenceProject", fields: [referenceProjectId], references: [id], onDelete: SetNull)
+  referenceProjectId   Int?
   referenceProjectName String?
+
   // NEW: indexes for common query patterns
   @@index([projectId, workcode, volume])
   @@index([referenceProjectId])
 }
 
 model UnitPrice {
-  id                    Int      @id @default(autoincrement())
-  workcode              String  // NEW
-  uraian                String
-  specification         String?
-  qty                   Float
-  satuan                String
-  hargaSatuan           Float
-  totalHarga            Float
-  aaceClass             Int
-  accuracyLow           Float    // Changed from Int to Float
-  accuracyHigh          Float    // Changed from Int to Float
-  tahun                 Int
-  infrastruktur         String
-  volume                Float
-  satuanVolume          String
-  kelompok              String
-  kelompokDetail        String
-  proyek                String
-  lokasi                String
-  tipe                  String
-  createdAt             DateTime @default(now())
-  project    Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  projectId  Int?
+  id             Int      @id @default(autoincrement())
+  workcode       String // NEW
+  uraian         String
+  specification  String?
+  qty            Float
+  satuan         String
+  hargaSatuan    Float
+  totalHarga     Float
+  aaceClass      Int
+  accuracyLow    Float // Changed from Int to Float
+  accuracyHigh   Float // Changed from Int to Float
+  tahun          Int
+  infrastruktur  String
+  volume         Float
+  satuanVolume   String
+  kelompok       String
+  kelompokDetail String
+  proyek         String
+  lokasi         String
+  tipe           String
+  createdAt      DateTime @default(now())
+  project        Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId      Int?
+
   // NEW: index to optimize sync/deletion queries
   @@index([projectId, workcode, volume])
 }
 
 model cci {
-  id           Int     @id @default(autoincrement())
-  kodeProvinsi Int     @unique
+  id           Int    @id @default(autoincrement())
+  kodeProvinsi Int    @unique
   provinsi     String
   cci          Float
-  delivery     Float   @default(0) // NEW: delivery factor/index
+  delivery     Float  @default(0) // NEW: delivery factor/index
 }
 
 // NEW: national annual inflation rate table (distinct from `cci`, which is a
@@ -153,7 +155,7 @@ model Inflasi {
 }
 
 model CalculatorTotalCost {
-  id            Int      @id @default(autoincrement())
+  id             Int      @id @default(autoincrement())
   infrastructure String
   volume         Float
   unit           String
@@ -185,56 +187,57 @@ model Opex {
 
 // Mooring rule engine settings
 model MooringRuleSetting {
-  id                 Int      @id @default(autoincrement())
+  id Int @id @default(autoincrement())
 
   // --- Jetty ---
-  jettyMaxDepth      Float    @default(25)
-  jettyMaxDistanceKm Float    @default(2)
+  jettyMaxDepth      Float @default(25)
+  jettyMaxDistanceKm Float @default(2)
 
   // --- CBM ---
-  cbmMinDepth        Float    @default(15)
-  cbmMaxDepth        Float    @default(70)
-  cbmExposurePolicy  String   @default("SHELTERED_SEMI")
+  cbmMinDepth       Float  @default(15)
+  cbmMaxDepth       Float  @default(70)
+  cbmExposurePolicy String @default("SHELTERED_SEMI")
 
   // --- Offshore ---
-  spreadMaxDepth     Float    @default(1000)
+  spreadMaxDepth Float @default(1000)
 
   // --- Weathervaning ---
-  towerYokeMaxDepth  Float    @default(35)
+  towerYokeMaxDepth Float @default(35)
 
   // --- Operational Behavior ---
-  turretForPermanent Boolean  @default(true)
-  calmForVisiting    Boolean  @default(true)
+  turretForPermanent Boolean @default(true)
+  calmForVisiting    Boolean @default(true)
 
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 // SupplyChain Feature
 model Vessel {
-  id                  Int      @id @default(autoincrement())
-  name                String   @unique
-  capacityM3          Float
-  speedKnot           Float
-  rentPerDayUSD       Float
-  voyageTonPerDay     Float
-  ballastTonPerDay    Float
-  berthTonPerDay      Float
-  portCostLTP         Float    @default(0)
-  portCostDelay       Float    @default(0)
-  portCostPerLocation Float    @default(0)
+  id                      Int                 @id @default(autoincrement())
+  name                    String              @unique
+  capacityM3              Float
+  speedKnot               Float
+  rentPerDayUSD           Float
+  voyageTonPerDay         Float
+  ballastTonPerDay        Float
+  berthTonPerDay          Float
+  portCostLTP             Float               @default(0)
+  portCostDelay           Float               @default(0)
+  portCostPerLocation     Float               @default(0)
   // Holtrop & Mennen physical dimensions
-  lpp                 Float?   // Length Between Perpendiculars (m)
-  breadth             Float?   // Beam (m)
-  draft               Float?   // Design draft T (m)
-  depth               Float?   // Ship depth D (m)
-  withBulb            Boolean  @default(true)
+  lpp                     Float? // Length Between Perpendiculars (m)
+  breadth                 Float? // Beam (m)
+  draft                   Float? // Design draft T (m)
+  depth                   Float? // Ship depth D (m)
+  withBulb                Boolean             @default(true)
   // Capacity & cost metadata
-  gt                  Float?   // Gross Tonnage (for port tariff calculation)
-  dwt                 Float?   // Deadweight Tonnage
-  capexUSD            Float?   // Vessel acquisition CAPEX (USD)
-  spatialRouteCaches  SpatialRouteCache[]
-  createdAt           DateTime @default(now())
+  gt                      Float? // Gross Tonnage (for port tariff calculation)
+  dwt                     Float? // Deadweight Tonnage
+  capexUSD                Float? // Vessel acquisition CAPEX (USD)
+  eligibleForOptimization Boolean             @default(true)
+  spatialRouteCaches      SpatialRouteCache[]
+  createdAt               DateTime            @default(now())
 }
 
 model DistanceRoute {
@@ -243,55 +246,178 @@ model DistanceRoute {
   destination   String
   nauticalMiles Float
   createdAt     DateTime @default(now())
+
   @@unique([origin, destination])
 }
 
 model OruCapex {
-  id               Int      @id @default(autoincrement())
-  plantName        String   @unique
-  fixCapexUSD      Float
-  province         String?  // Provinsi lokasi plant (untuk IKK lookup)
-  capacityValue    Float?   // Kapasitas desain plant (nilai numerik)
-  unit             String?  @default("MMSCFD") // Satuan kapasitas: "MMSCFD" atau "BBTUD"
-  year             Int      @default(2022) // Tahun referensi data
-  createdAt        DateTime @default(now())
+  id            Int      @id @default(autoincrement())
+  plantName     String   @unique
+  fixCapexUSD   Float
+  province      String? // Provinsi lokasi plant (untuk IKK lookup)
+  capacityValue Float? // Kapasitas desain plant (nilai numerik)
+  unit          String?  @default("MMSCFD") // Satuan kapasitas: "MMSCFD" atau "BBTUD"
+  year          Int      @default(2022) // Tahun referensi data
+  capexIdr      Float? // Nilai asli IDR (sumber Excel); fixCapexUSD = capexIdr / kurs saat impor
+  basisNote     String? // mis. "ORU Reset 2025, IKK 100%"
+  createdAt     DateTime @default(now())
+}
+
+// Spesifikasi modul regas (ORU) dan metering (ORF) per modul C1A/C1B/C2 dari sheet "Regas dan Pump" & "Metering ORF".
+model RegasModuleSpec {
+  id                 Int      @id @default(autoincrement())
+  module             String   @unique // C1A | C1B | C2
+  pumpMinM3h         Float
+  pumpMaxM3h         Float
+  pumpPowerKw        Float
+  vaporizerCapacity  String
+  gensetKva          Float?
+  gensetKw           Float?
+  regasCapexIdr      Float
+  meteringCapacity   String?
+  meteringGensetKw   Float?
+  meteringCapexIdr   Float
+  basisYear          Int      @default(2025)
+  createdAt          DateTime @default(now())
+}
+
+// Parameter operasi & emisi per kapal LNGC (sheet LNGC kolom revisi) untuk Layer 2/3.
+model LngcOperatingParam {
+  id                 Int      @id @default(autoincrement())
+  vesselName         String   @unique
+  tier               String?
+  engineTypeImo      String?
+  propulsion         String?
+  mainPowerKw        Float?
+  aeSeaKw            Float?
+  aeManoeuvreKw      Float?
+  aeBerthKw          Float?
+  aeBasis            String?
+  gasConsumptionTDay Float?
+  slipGCh4PerKwh     Float?
+  ttwGhgGco2ePerMj   Float?
+  fuelType           String?
+  generatorKva       Float?
+  generatorKw        Float?
+  manoeuvreFuelTCall Float?
+  pilotMdoVoyageTDay Float?
+  pilotMdoBallastTDay Float?
+  maxTransferM3h     Float?
+  manifoldHeightM    Float?
+  mblKn              Float?
+  borPctDay          Float?
+  note               String?
+  createdAt          DateTime @default(now())
 }
 
 model SupplyChainScenario {
-  id         Int      @id @default(autoincrement())
-  runKey     String   @unique
-  terminal   String
-  locations  Json
-  params     Json
-  demand     Json
-  createdAt  DateTime @default(now())
-  runs       SupplyChainRun[]
+  id        Int              @id @default(autoincrement())
+  runKey    String           @unique
+  terminal  String
+  locations Json
+  params    Json
+  demand    Json
+  createdAt DateTime         @default(now())
+  runs      SupplyChainRun[]
 }
 
 model SupplyChainRun {
-  id         Int      @id @default(autoincrement())
-  runKey     String   @unique
+  id         Int                  @id @default(autoincrement())
+  runKey     String               @unique
   scenario   SupplyChainScenario? @relation(fields: [scenarioId], references: [id], onDelete: SetNull)
   scenarioId Int?
   terminal   String
   locations  Json
   params     Json
-  demand     Json?    // CHANGED: nullable dulu untuk migrasi
+  demand     Json? // CHANGED: nullable dulu untuk migrasi
   results    Json
   topResult  Json?
-  reuseCount Int      @default(0)
-  createdAt  DateTime @default(now())
+  reuseCount Int                  @default(0)
+  createdAt  DateTime             @default(now())
 
   @@index([scenarioId])
+}
+
+model LayeredSupplyChainConfig {
+  id        String   @id @default("layered-supplychain")
+  version   Int      @default(1)
+  config    Json
+  updatedAt DateTime @updatedAt
+  updatedBy Int?
+}
+
+model LNGEngineeringReference {
+  id          String   @id
+  dataset     String
+  recordKey   String
+  name        String?
+  capacityM3  Float?
+  sourceFile  String
+  sourceSheet String
+  sourceRow   Int
+  data        Json
+  importedAt  DateTime @default(now())
+
+  @@unique([dataset, recordKey])
+  @@index([dataset, name])
+  @@index([sourceFile, sourceSheet])
+}
+
+// Kurva CAPEX referensi (ORU, ORF, pipa offshore/onshore). x = kapasitas/panjang, y = biaya/harga satuan.
+model CapexCurvePoint {
+  id        Int      @id @default(autoincrement())
+  dataset   String // ORU_RESET | ORU_PLANT | ORF | OFFSHORE_PIPE | ONSHORE_PIPE
+  series    String   @default("primary") // primary | alt | outlier
+  label     String   @default("")
+  x         Float
+  xUnit     String // MMSCFD | km | m
+  y         Float
+  yUnit     String // IDR | USD_PER_M_INCH | USD_PER_INCH
+  basisYear Int
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@unique([dataset, series, x, label])
+  @@index([dataset, series])
+}
+
+// Kombinasi modul ORU (SENA): susunan modul, vaporizer, pompa, daya, CAPEX final.
+model OruModuleCombo {
+  id             Int      @id @default(autoincrement())
+  capacityMmscfd Float    @unique
+  moduleSet      String
+  vaporizer      String
+  pumpPower      String
+  totalPumps     Int
+  totalPowerKw   Float
+  capexIdr       Float
+  basisYear      Int      @default(2025)
+  createdAt      DateTime @default(now())
+}
+
+// Biaya konversi LNGC -> FSRU (tanpa konversi LNGC) beserta kolom regresi.
+model FsruConversionOption {
+  id             Int      @id @default(autoincrement())
+  capacityM3     Float    @unique
+  regasMmscfd    Float
+  configuration  String
+  totalVessels   Int
+  capexIdrRaw    Float
+  linearIdr      Float
+  poly2Idr       Float
+  poly3Idr       Float
+  separateIdr    Float
+  basisYear      Int      @default(2025)
+  createdAt      DateTime @default(now())
 }
 
 model Location {
   id        Int      @id @default(autoincrement())
   name      String   @unique
-  type      String   // 'terminal' | 'plant'
+  type      String // 'terminal' | 'plant'
   latitude  Float?
   longitude Float?
-  province  String?  // Provinsi lokasi
+  province  String? // Provinsi lokasi
   year      Int      @default(2022) // Tahun referensi data
   createdAt DateTime @default(now())
 
@@ -302,7 +428,7 @@ model RiskMatrix {
   id        Int      @id @default(autoincrement())
   riskCode  String   @unique
   variable  String
-  values    Json     // key: "II.1 P1_BOP", "II.2 P2_Durasi", ...
+  values    Json // key: "II.1 P1_BOP", "II.2 P2_Durasi", ...
   createdAt DateTime @default(now())
 }
 
@@ -320,9 +446,9 @@ model JdCbDefault {
 
 // Lookup: Berthing velocity (PIANC 2002 / BS 6349)
 model JdBerthingVelocity {
-  id       Int    @id @default(autoincrement())
-  deltaMin Float  // displacement min (ton)
-  deltaMax Float  // displacement max (ton)
+  id       Int   @id @default(autoincrement())
+  deltaMin Float // displacement min (ton)
+  deltaMax Float // displacement max (ton)
   favMin   Float
   favMax   Float
   modMin   Float
@@ -333,15 +459,15 @@ model JdBerthingVelocity {
 
 // Lookup: Fender catalogue + cost
 model JdFenderCatalog {
-  id         Int    @id @default(autoincrement())
-  fenderId   String @unique
+  id         Int     @id @default(autoincrement())
+  fenderId   String  @unique
   type       String
-  energyKj   Float  // Energy rated (kJ)
-  reactionKn Float  // Reaction (kN)
-  deflPct    Float  // Deflection %
+  energyKj   Float // Energy rated (kJ)
+  reactionKn Float // Reaction (kN)
+  deflPct    Float // Deflection %
   heightMm   Int
   widthMm    Int
-  costIdr    Float  // Cost IDR/unit
+  costIdr    Float // Cost IDR/unit
   notes      String?
   referensi  String?
 }
@@ -360,36 +486,37 @@ model JdPileCatalog {
   iCm4    Float // second moment cm4
   eiKnm2  Float // EI kNm²
   zKnSm   Float // Z (kN s/m)
+
   @@index([dMm, tMm])
 }
 
 // Lookup: Quick Release Hook classes & cost
 model JdQrhCatalog {
-  id          Int    @id @default(autoincrement())
-  classSwlKn  Float  @unique // Class SWL (kN)
-  swlTon      Float
-  proofFactor Float  @default(1.5)
-  costIdr     Float
+  id           Int    @id @default(autoincrement())
+  classSwlKn   Float  @unique // Class SWL (kN)
+  swlTon       Float
+  proofFactor  Float  @default(1.5)
+  costIdr      Float
   typeSupplier String
-  supplier    String
-  tahun       Int    @default(2024)
+  supplier     String
+  tahun        Int    @default(2024)
 }
 
 // Lookup: Unit rates for CAPEX items
 model JdUnitRate {
-  id          Int    @id @default(autoincrement())
-  rateId      String @unique // e.g. STR-001, GEN-003, MEP-001
-  item        String
-  rateIdr     Float
-  unit        String
-  keterangan  String?
-  tahun       Int    @default(2024)
+  id         Int     @id @default(autoincrement())
+  rateId     String  @unique // e.g. STR-001, GEN-003, MEP-001
+  item       String
+  rateIdr    Float
+  unit       String
+  keterangan String?
+  tahun      Int     @default(2024)
 }
 
 // Settings: all constants & defaults for J&D calculations
 model JdSetting {
-  id    Int    @id @default(autoincrement())
-  key   String @unique
+  id    Int     @id @default(autoincrement())
+  key   String  @unique
   value Float
   unit  String?
   notes String?
@@ -397,41 +524,41 @@ model JdSetting {
 
 // Main J&D calculation run (linked to project)
 model JdCalculation {
-  id        Int      @id @default(autoincrement())
+  id        Int  @id @default(autoincrement())
   projectId Int?
 
   // --- A. VESSEL INPUT ---
-  shipType       String  @default("LNGBV")
-  tugAssist      Boolean @default(true)
-  loa            Float   // m
-  lpp            Float?  // m — null = auto
-  beam           Float   // m
-  draft          Float   // m
-  cargoCapacity  Float   // m³
-  displacement   Float?  // ton — null = auto-calc
-  freeboard      Float?  // m — null = default
-  cbOverride     Float?  // null = auto
+  shipType      String  @default("LNGBV")
+  tugAssist     Boolean @default(true)
+  loa           Float // m
+  lpp           Float? // m — null = auto
+  beam          Float // m
+  draft         Float // m
+  cargoCapacity Float // m³
+  displacement  Float? // ton — null = auto-calc
+  freeboard     Float? // m — null = default
+  cbOverride    Float? // null = auto
 
   // --- B. BERTHING SCENARIO ---
   berthingCondition String? // Moderate / Unfavourable — null = auto
-  vbOverride        Float?  // m/s — null = lookup
-  gAngle            Float?  // deg — null = auto
-  rRadius           Float?  // m — null = auto
-  csOverride        Float?  // null = default
+  vbOverride        Float? // m/s — null = lookup
+  gAngle            Float? // deg — null = auto
+  rRadius           Float? // m — null = auto
+  csOverride        Float? // null = default
   ccOverride        Float?  @default(1)
-  nEff              Float?  // null = default
+  nEff              Float? // null = default
 
   // --- C. SITE & MOORING ---
-  waterDepth     Float   // m
-  hs             Float   @default(0.5) // m
-  windSpeedKnots Float   @default(20)
-  currentSpeedKnots Float @default(1)
-  awOverride     Float?  // m² — null = auto
-  acOverride     Float?  // m² — null = auto
-  waveDriftMode  String  @default("Off") // Off / User_Input / k_Wave
-  exposureClass  String  @default("Moderate") // Sheltered / Moderate / Exposed
-  fWaveUser      Float?  // kN — only if waveDriftMode=User_Input
-  nLines         Int     @default(4)
+  waterDepth        Float // m
+  hs                Float  @default(0.5) // m
+  windSpeedKnots    Float  @default(20)
+  currentSpeedKnots Float  @default(1)
+  awOverride        Float? // m² — null = auto
+  acOverride        Float? // m² — null = auto
+  waveDriftMode     String @default("Off") // Off / User_Input / k_Wave
+  exposureClass     String @default("Moderate") // Sheltered / Moderate / Exposed
+  fWaveUser         Float? // kN — only if waveDriftMode=User_Input
+  nLines            Int    @default(4)
 
   // --- D. STRUCTURAL CONCEPT ---
   conceptType        String @default("Jetty_Dolphins") // Jetty_Dolphins / Dolphins_Only
@@ -459,23 +586,23 @@ model JdCalculation {
   // resolveInflationAndIkk() in jettyDolphinEngine.js); omitting them keeps the
   // calculation at base-year/national-benchmark rupiah as before (no behaviour
   // change for existing integrations that don't send these fields).
-  province           String? // e.g. "DKI Jakarta" — looked up in the shared `cci` table
-  year               Int?    // target rupiah year — looked up in the shared `Inflasi` table
-  inflasiOverride    Float?  // flat % fallback for years not yet in `Inflasi` (same role as the `inflasi` field on Calculator/Project)
+  province        String? // e.g. "DKI Jakarta" — looked up in the shared `cci` table
+  year            Int? // target rupiah year — looked up in the shared `Inflasi` table
+  inflasiOverride Float? // flat % fallback for years not yet in `Inflasi` (same role as the `inflasi` field on Calculator/Project)
 
   // --- RESULTS (stored after calculation) ---
-  results    Json?    // full calculation results JSON (kept for audit/debug trail)
-  capexData  Json?    // legacy full CAPEX BOQ JSON (superseded by JdCapexItem rows below)
-  qtoData    Json?    // full QTO JSON
-  summaryData Json?   // check_summary JSON
+  results     Json? // full calculation results JSON (kept for audit/debug trail)
+  capexData   Json? // legacy full CAPEX BOQ JSON (superseded by JdCapexItem rows below)
+  qtoData     Json? // full QTO JSON
+  summaryData Json? // check_summary JSON
 
   // NEW: normalised CAPEX Project Detail — one row per BOQ line item, queryable/reportable
   // and independently editable/saveable, instead of only living inside the capexData JSON blob.
   capexItems   JdCapexItem[]
   capexSummary JdCapexSummary?
 
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 // ── CAPEX PROJECT DETAIL ────────────────────────────────────
@@ -484,12 +611,12 @@ model JdCalculation {
 // edit/save independently (e.g. override a qty or rate for a specific project
 // without touching the master JdUnitRate catalogue).
 model JdCapexItem {
-  id            Int      @id @default(autoincrement())
+  id            Int           @id @default(autoincrement())
   calculationId Int
   calculation   JdCalculation @relation(fields: [calculationId], references: [id], onDelete: Cascade)
-  projectId     Int?     // denormalised for fast per-project reporting/filtering
+  projectId     Int? // denormalised for fast per-project reporting/filtering
 
-  scope         String   // Dolphin | JettyHead | Trestle | Catwalk
+  scope         String // Dolphin | JettyHead | Trestle | Catwalk
   no            Int
   item          String
   specification String?
@@ -499,12 +626,12 @@ model JdCapexItem {
   totalCostIdr  Float
   kategori      String?
   subKategori   String?
-  aaceClass     Int      @default(5)
-  rateId        String?  // FK-ish reference back to JdUnitRate.rateId (or catalog id) — kept as string, not a hard FK,
-                          // since some rows price from JdFenderCatalog/JdQrhCatalog rather than JdUnitRate.
+  aaceClass     Int     @default(5)
+  rateId        String? // FK-ish reference back to JdUnitRate.rateId (or catalog id) — kept as string, not a hard FK,
+  // since some rows price from JdFenderCatalog/JdQrhCatalog rather than JdUnitRate.
 
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([calculationId])
   @@index([projectId])
@@ -515,36 +642,36 @@ model JdCapexItem {
 // 1:1 roll-up per calculation — avoids re-summing JdCapexItem on every read
 // and gives a stable place to store/adjust EPC & PMC fee percentages per project.
 model JdCapexSummary {
-  id                    Int      @id @default(autoincrement())
-  calculationId         Int      @unique
-  calculation           JdCalculation @relation(fields: [calculationId], references: [id], onDelete: Cascade)
-  projectId             Int?
+  id            Int           @id @default(autoincrement())
+  calculationId Int           @unique
+  calculation   JdCalculation @relation(fields: [calculationId], references: [id], onDelete: Cascade)
+  projectId     Int?
 
-  conceptType           String   // Jetty_Dolphins | Dolphins_Only
+  conceptType              String // Jetty_Dolphins | Dolphins_Only
   // ADDED — inflasi (year) & IKK/CCI (province) breakdown, same convention as
   // Calculator/Project (services/inflationService.js + shared `cci` table).
-  province              String?  // e.g. "DKI Jakarta" — null/omitted = no location adjustment (IKK factor stays 1)
-  year                  Int?     // target rupiah year — null/omitted = no time adjustment (inflation factor stays 1)
-  baseYear              Int?     // year JdUnitRate is priced at (Settings: base_year, default 2024)
-  originCCI             Float?   @default(100) // national benchmark
-  targetCCI             Float?   @default(100) // resolved from `cci` table by province
-  ikkFactor             Float?   @default(1)   // targetCCI / originCCI
-  inflationFactor       Float?   @default(1)   // compound factor baseYear → year
-  inflationSteps        Json?    // per-year breakdown: [{ year, ratePercent, source }]
+  province                 String? // e.g. "DKI Jakarta" — null/omitted = no location adjustment (IKK factor stays 1)
+  year                     Int? // target rupiah year — null/omitted = no time adjustment (inflation factor stays 1)
+  baseYear                 Int? // year JdUnitRate is priced at (Settings: base_year, default 2024)
+  originCCI                Float?  @default(100) // national benchmark
+  targetCCI                Float?  @default(100) // resolved from `cci` table by province
+  ikkFactor                Float?  @default(1) // targetCCI / originCCI
+  inflationFactor          Float?  @default(1) // compound factor baseYear → year
+  inflationSteps           Json? // per-year breakdown: [{ year, ratePercent, source }]
   rawSubtotalDirectCostIdr Float? // subtotal BEFORE inflasi+IKK (base year, national benchmark)
-  subtotalDirectCostIdr Float    // subtotal AFTER inflasi+IKK adjustment (what JdCapexItem rows sum to)
-  epcRate               Float
-  epcRateId             String?  @default("FEE-EPC") // ADDED — workcode ref into JdUnitRate
-  epcFeeIdr             Float
-  pmcRate               Float
-  pmcRateId             String?  @default("FEE-PMC") // ADDED — workcode ref into JdUnitRate
-  pmcFeeIdr             Float
-  grandTotalIdr         Float
-  usdRate               Float
-  grandTotalUsd         Float
+  subtotalDirectCostIdr    Float // subtotal AFTER inflasi+IKK adjustment (what JdCapexItem rows sum to)
+  epcRate                  Float
+  epcRateId                String? @default("FEE-EPC") // ADDED — workcode ref into JdUnitRate
+  epcFeeIdr                Float
+  pmcRate                  Float
+  pmcRateId                String? @default("FEE-PMC") // ADDED — workcode ref into JdUnitRate
+  pmcFeeIdr                Float
+  grandTotalIdr            Float
+  usdRate                  Float
+  grandTotalUsd            Float
 
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([projectId])
 }
@@ -555,7 +682,7 @@ model JdCapexSummary {
 
 model InfraLibrary {
   id           Int      @id @default(autoincrement())
-  code         String   // LNGBV, LNGC, FSRU, SPB, TRUCK, ORU, ORF, LNG_PLANT, JETTY_LNGBV, JETTY_SPB
+  code         String // LNGBV, LNGC, FSRU, SPB, TRUCK, ORU, ORF, LNG_PLANT, JETTY_LNGBV, JETTY_SPB
   categoryName String
   description  String?
   variantKey   String
@@ -577,29 +704,29 @@ model InfraLibrary {
 
 // Cached A* computed sea-route between two berthing points
 model SpatialRouteCache {
-  id              Int      @id @default(autoincrement())
-  routeKey        String   @unique  // Plaintext: Origin|Destination|VesselName|Draft
-  origin          String
-  destination     String
-  
+  id          Int    @id @default(autoincrement())
+  routeKey    String @unique // Plaintext: Origin|Destination|VesselName|Draft
+  origin      String
+  destination String
+
   // Vessel relations
-  vesselId        Int?
-  vessel          Vessel?  @relation(fields: [vesselId], references: [id], onDelete: Cascade)
-  vesselName      String?
-  draft           Float?
+  vesselId   Int?
+  vessel     Vessel? @relation(fields: [vesselId], references: [id], onDelete: Cascade)
+  vesselName String?
+  draft      Float?
 
   // waypoints: [[lat, lon], ...] of the smoothed sea-path
-  waypoints       Json
-  distanceNm      Float
-  minDepth        Float    @default(0)
-  maxDepth        Float    @default(0)
+  waypoints    Json
+  distanceNm   Float
+  minDepth     Float    @default(0)
+  maxDepth     Float    @default(0)
   // berthing points shifted off-shore from original coords
-  berthOrigin     Json?    // {lat, lon}
-  berthDest       Json?    // {lat, lon}
-  engineUsed      String   @default("haversine") // 'batnas' | 'gebco' | 'haversine'
-  safeDepth       Float    @default(-10)
-  weatherZones    Json?    // string[] of IHO zones crossed
-  createdAt       DateTime @default(now())
+  berthOrigin  Json? // {lat, lon}
+  berthDest    Json? // {lat, lon}
+  engineUsed   String   @default("haversine") // 'batnas' | 'gebco' | 'haversine'
+  safeDepth    Float    @default(-10)
+  weatherZones Json? // string[] of IHO zones crossed
+  createdAt    DateTime @default(now())
 
   @@index([origin, destination])
 }
@@ -671,17 +798,17 @@ model CapexRequest {
   requestNo String @unique // e.g. CR-2026-0001
 
   // --- Input Request (per spec) ---
-  jenisPekerjaan        String  // FS, Pre-FEED, FEED, FID, Lainnya
-  jenisPekerjaanLainnya String? // free text when jenisPekerjaan = "Lainnya"
-  infrastruktur         String  // one of INFRASTRUCTURE_OPTIONS (capexInfrastructureFields.js) — drives which fields appear in infrastructureRequirement
-  projectName           String
-  scope                 String  // "Project Objective / Background"
-  projectScope          String? // NEW: "Project Scope / Description" (boundary & key assumptions)
-  purposeOfEstimate     String? // NEW: "Purpose of CAPEX Estimate" — Economic/Feasibility/Budgetary/Other
-  targetYear            Int?    // NEW: target year for the project
-  priority              String  @default("Normal") // NEW: Normal / High / Urgent
-  priorityReason        String? // NEW: required when priority = "Urgent"
-  projectInformation    String? // "Additional Requirement / Information (Optional)"
+  jenisPekerjaan            String // FS, Pre-FEED, FEED, FID, Lainnya
+  jenisPekerjaanLainnya     String? // free text when jenisPekerjaan = "Lainnya"
+  infrastruktur             String // one of INFRASTRUCTURE_OPTIONS (capexInfrastructureFields.js) — drives which fields appear in infrastructureRequirement
+  projectName               String
+  scope                     String // "Project Objective / Background"
+  projectScope              String? // NEW: "Project Scope / Description" (boundary & key assumptions)
+  purposeOfEstimate         String? // NEW: "Purpose of CAPEX Estimate" — Economic/Feasibility/Budgetary/Other
+  targetYear                Int? // NEW: target year for the project
+  priority                  String    @default("Normal") // NEW: Normal / High / Urgent
+  priorityReason            String? // NEW: required when priority = "Urgent"
+  projectInformation        String? // "Additional Requirement / Information (Optional)"
   // NEW: dynamic per-infrastructure requirement fields, shape defined by
   // INFRASTRUCTURE_FIELD_MAP[infrastruktur] in capexInfrastructureFields.js
   // e.g. { "capacity": "1.5", "plantStatus": "New", ... }
@@ -689,12 +816,12 @@ model CapexRequest {
   // DEPRECATED: superseded by infrastructureRequirement above. Columns kept
   // (nullable) so historical requests created before this change still read back
   // correctly; no longer written to by new submissions.
-  volume                Float?
-  satuanVolume          String?
-  location              String
-  targetCompletion      DateTime?
+  volume                    Float?
+  satuanVolume              String?
+  location                  String
+  targetCompletion          DateTime?
   // documents: [{ fileName, originalName, url, mimeType, size, uploadedAt }]
-  documents             Json    @default("[]")
+  documents                 Json      @default("[]")
 
   // --- Workflow status ---
   // SUBMITTED -> RETURNED | ASSIGNED -> IN_PROGRESS -> INTERNAL_REVIEW -> SUBMITTED_TO_KADEP
@@ -738,13 +865,13 @@ model CapexRequest {
 
 // Communication log — comments stored per request, visible to interested parties
 model CapexRequestComment {
-  id         Int          @id @default(autoincrement())
-  request    CapexRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
-  requestId  Int
-  author     User         @relation(fields: [authorId], references: [id])
-  authorId   Int
-  message    String
-  createdAt  DateTime     @default(now())
+  id        Int          @id @default(autoincrement())
+  request   CapexRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  requestId Int
+  author    User         @relation(fields: [authorId], references: [id])
+  authorId  Int
+  message   String
+  createdAt DateTime     @default(now())
 
   @@index([requestId])
 }
@@ -754,7 +881,7 @@ model CapexRequestHistory {
   id         Int          @id @default(autoincrement())
   request    CapexRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
   requestId  Int
-  action     String       // SUBMITTED, RETURNED, ASSIGNED, STATUS_CHANGE, KADEP_APPROVE, KADEP_REJECT, KADIV_APPROVE, KADIV_REJECT, ARCHIVED, COMMENT...
+  action     String // SUBMITTED, RETURNED, ASSIGNED, STATUS_CHANGE, KADEP_APPROVE, KADEP_REJECT, KADIV_APPROVE, KADIV_REJECT, ARCHIVED, COMMENT...
   fromStatus String?
   toStatus   String?
   actor      User?        @relation(fields: [actorId], references: [id])
@@ -772,7 +899,7 @@ model Notification {
   userId    Int
   request   CapexRequest? @relation(fields: [requestId], references: [id], onDelete: Cascade)
   requestId Int?
-  type      String        // STATUS_CHANGE, ASSIGNED, COMMENT, RETURNED, KADEP_DECISION, KADIV_DECISION, FINAL_APPROVED...
+  type      String // STATUS_CHANGE, ASSIGNED, COMMENT, RETURNED, KADEP_DECISION, KADIV_DECISION, FINAL_APPROVED...
   message   String
   isRead    Boolean       @default(false)
   emailSent Boolean       @default(false)

@@ -1,0 +1,100 @@
+'use strict';
+// Layer-2 routing service: coarse BATNAS raster (disk + memory cache), per-draft navigable masks, canonical + single-flight
+// route cache, bounded worker pool, bidirectional A*.
+const fs = require('fs');
+const path = require('path');
+const bathy = require('../bathymetryService');
+const G = require('./gridRouter');
+const { getPool } = require('./workerPool');
+const { caches, canonicalKey, LruCache } = require('./infra');
+const { haversineNm } = require('./geo');
+
+const CACHE_DIR = path.join(__dirname, '../../data/layered/raster');
+const RASTER_VERSION = 'batnas-max-pool-v1';
+const rasterCache = new LruCache('raster', 3);
+const maskCache = new LruCache('mask', 12);
+
+const snap = (v, step, dir) => (dir < 0 ? Math.floor(v / step) * step : Math.ceil(v / step) * step);
+
+// Coarse "shallowest elevation" raster: max-pooling keeps every shoal/land block blocked (conservative for navigation).
+async function loadCoarseRaster(bbox, stride = 6, profiler) {
+  const b = { minLat: snap(bbox.minLat, 1, -1), maxLat: snap(bbox.maxLat, 1, 1), minLon: snap(bbox.minLon, 1, -1), maxLon: snap(bbox.maxLon, 1, 1) };
+  const id = `${RASTER_VERSION}_${b.minLat}_${b.maxLat}_${b.minLon}_${b.maxLon}_s${stride}`;
+  return rasterCache.getOrCompute(id, async () => {
+    const file = path.join(CACHE_DIR, `${id}.bin`), metaFile = path.join(CACHE_DIR, `${id}.json`);
+    if (fs.existsSync(file) && fs.existsSync(metaFile)) {
+      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      const buf = fs.readFileSync(file);
+      if (profiler) profiler.count('raster.diskHit');
+      return { ...meta, id, data: new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4) };
+    }
+    if (profiler) profiler.count('raster.build');
+    let out = null, origin = null;
+    for (let lat = b.maxLat; lat > b.minLat; lat -= 2) {
+      const lo = Math.max(b.minLat, lat - 2);
+      const win = await bathy.getBatnas(lo, lat, b.minLon, b.maxLon);
+      if (!win) throw new Error('BATNAS window unavailable');
+      if (!out) {
+        origin = { latStart: win.latStart, lonStart: win.lonStart, latStep: win.latStep, lonStep: win.lonStep };
+        const w = Math.ceil(win.width / stride), h = Math.ceil(((b.maxLat - b.minLat) / Math.abs(win.latStep)) / stride) + 1;
+        out = { width: w, height: h, data: new Float32Array(w * h).fill(-1e9) };
+      }
+      const rowOff = Math.round((win.latStart - origin.latStart) / origin.latStep);
+      for (let r = 0; r < win.height; r++) {
+        const cr = Math.floor((r + rowOff) / stride);
+        if (cr >= out.height) break;
+        const rowBase = r * win.width, outBase = cr * out.width;
+        for (let c = 0; c < win.width; c++) {
+          const z = win.data[rowBase + c];
+          const v = z < -9000 || z !== z ? 1 : z;
+          const cc = (c / stride) | 0;
+          if (cc < out.width && v > out.data[outBase + cc]) out.data[outBase + cc] = v;
+        }
+      }
+    }
+    const meta = { width: out.width, height: out.height, latStart: origin.latStart, latStep: origin.latStep * stride, lonStart: origin.lonStart, lonStep: origin.lonStep * stride, stride, bbox: b };
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    fs.writeFileSync(file, Buffer.from(out.data.buffer));
+    fs.writeFileSync(metaFile, JSON.stringify(meta));
+    return { ...meta, id, data: out.data };
+  });
+}
+
+const bboxOf = (points, margin = 0.5) => ({
+  minLat: Math.min(...points.map((p) => p.latitude)) - margin, maxLat: Math.max(...points.map((p) => p.latitude)) + margin,
+  minLon: Math.min(...points.map((p) => p.longitude)) - margin, maxLon: Math.max(...points.map((p) => p.longitude)) + margin,
+});
+
+class Router {
+  constructor({ raster, pool = getPool(), ukc = 2 }) { this.raster = raster; this.pool = pool; this.ukc = ukc; }
+
+  grid(draft) {
+    const key = `${this.raster.id}|${draft}|${this.ukc}`;
+    return maskCache.getOrCompute(key, () => { const g = G.buildGrid(this.raster, { draft, ukc: this.ukc, stride: 1 }); g.lab = G.labelComponents(g); return g; });
+  }
+
+  // Canonical key is direction independent, so A->B and B->A share one A* run (OD de-duplication).
+  async route(a, b, draft, { reference = false } = {}) {
+    const dKey = Math.ceil(draft * 2) / 2;
+    const fwd = `${a.latitude.toFixed(4)},${a.longitude.toFixed(4)}` <= `${b.latitude.toFixed(4)},${b.longitude.toFixed(4)}`;
+    const [p, q] = fwd ? [a, b] : [b, a];
+    const key = canonicalKey({ r: this.raster.id, draft: dKey, ukc: this.ukc, p: [p.latitude, p.longitude], q: [q.latitude, q.longitude], reference });
+    const res = await caches.route.getOrCompute(key, async () => {
+      const t0 = Date.now();
+      const grid = await this.grid(dKey);
+      const s = G.snapToWater(grid, G.latLonToCell(grid, p.latitude, p.longitude), 120, grid.lab), t = G.snapToWater(grid, G.latLonToCell(grid, q.latitude, q.longitude), 120, grid.lab);
+      if (!s || !t) return { ok: false, reason: 'endpoint cannot be snapped to navigable water' };
+      const lite = { width: grid.width, height: grid.height, mask: grid.mask, dxNm: grid.dxNm, dyNm: grid.dyNm };
+      const r = await this.pool.run(lite, s.idx, t.idx, { reference });
+      if (!Number.isFinite(r.cost)) return { ok: false, reason: 'no navigable path' };
+      const waypoints = [[p.latitude, p.longitude], ...G.simplifyPath(grid, Array.from(r.path), 4), [q.latitude, q.longitude]];
+      let nm = 0;
+      for (let i = 1; i < waypoints.length; i++) nm += haversineNm(waypoints[i - 1][0], waypoints[i - 1][1], waypoints[i][0], waypoints[i][1]);
+      return { ok: true, nm, gridNm: r.cost, waypoints, expanded: r.expanded, ms: Date.now() - t0, grid: { w: grid.width, h: grid.height } };
+    });
+    if (!res.ok) return res;
+    return fwd ? res : { ...res, waypoints: [...res.waypoints].reverse() };
+  }
+}
+
+module.exports = { loadCoarseRaster, bboxOf, Router };

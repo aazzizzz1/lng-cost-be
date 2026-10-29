@@ -13,6 +13,10 @@ const crypto = require('crypto');
 const prisma = require('../config/db');
 const ihoSvc = require('./ihoService');
 const { getBatnas, getGebco } = require('./bathymetryService');
+const { AsyncLocalStorage } = require('async_hooks');
+
+// Per-request forecast window so the depth check can use the nearest forecast point instead of IHO zones.
+const fieldCtx = new AsyncLocalStorage();
 
 
 const MAX_LPP = 175.0;
@@ -45,6 +49,11 @@ function isInIhoZone(lat, lon) {
  * waveAdj   : positif  (mis.   1.50 m)  → menggunakan full 1.0x nilai wave tanpa pengali
  */
 function getDynamicSafeD(lat, lon, baseSafeD, waveAdj) {
+  const field = fieldCtx.getStore()?.field;
+  if (field) {
+    const w = field.waveAt(lat, lon);
+    return w > 0 ? baseSafeD - w : baseSafeD;
+  }
   if (!waveAdj || waveAdj <= 0) return baseSafeD;
   return isInIhoZone(lat, lon) ? (baseSafeD - waveAdj) : baseSafeD;
 }
@@ -82,7 +91,53 @@ class MinHeap {
   }
 }
 
+// Grid-bucketed k-nearest search. Numeric cell keys and a bounded insertion list replace the former per-query string keys,
+// candidate objects and full sort (580k+ queries per route). Result order is identical (ties keep bucket traversal order).
 class KDTree {
+  constructor(coords) {
+    this.coords = coords;
+    this.grid = new Map();
+    this.cellSize = 0.05;
+    for (let i = 0; i < coords.length; i++) {
+      const key = this._key(Math.floor(coords[i][0] / this.cellSize), Math.floor(coords[i][1] / this.cellSize));
+      const b = this.grid.get(key);
+      if (b) b.push(i); else this.grid.set(key, [i]);
+    }
+  }
+  _key(r, c) { return (r + 20000) * 100000 + (c + 20000); }
+  query(point, k = 1, distance_upper_bound = Infinity) {
+    const coords = this.coords, p0 = point[0], p1 = point[1];
+    const rSq = distance_upper_bound === Infinity ? Infinity : distance_upper_bound * distance_upper_bound;
+    const kk = Math.max(1, k);
+    const bd = [], bi = []; // ascending by squared distance, at most kk entries
+    const offer = (idx) => {
+      const c = coords[idx], dl = p0 - c[0], dn = p1 - c[1], d2 = dl * dl + dn * dn;
+      if (d2 > rSq) return;
+      const n = bd.length;
+      if (n >= kk && d2 >= bd[n - 1]) return;
+      let j = n < kk ? n : n - 1;
+      while (j > 0 && bd[j - 1] > d2) { if (j < kk) { bd[j] = bd[j - 1]; bi[j] = bi[j - 1]; } j--; }
+      bd[j] = d2; bi[j] = idx;
+    };
+    if (distance_upper_bound === Infinity) {
+      for (let i = 0; i < coords.length; i++) offer(i);
+    } else {
+      const rC = Math.floor(p0 / this.cellSize), cC = Math.floor(p1 / this.cellSize);
+      const rad = Math.ceil(distance_upper_bound / this.cellSize);
+      for (let r = rC - rad; r <= rC + rad; r++) {
+        for (let c = cC - rad; c <= cC + rad; c++) {
+          const bucket = this.grid.get(this._key(r, c));
+          if (bucket) for (let i = 0; i < bucket.length; i++) offer(bucket[i]);
+        }
+      }
+    }
+    if (k === 1) return bd.length ? [[Math.sqrt(bd[0])], [bi[0]]] : [[Infinity], [-1]];
+    return [bd.map(Math.sqrt), bi];
+  }
+}
+
+// Original implementation, kept only as the validation reference for KDTree.
+class KDTreeReference {
   constructor(coords) {
     this.coords = coords;
     this.grid = new Map();
@@ -230,6 +285,49 @@ function fast_safe_corridor_numpy(p1, p2, win, limit_depth, buffer_px = 0, isBat
     }
   }
   return true;
+}
+
+// Bidirectional A* (Ikeda/Pohl average potential). Graph edges are symmetric and weights >= haversine NM,
+// so the heuristic is consistent and the returned path is optimal.
+function bidirectional_astar_path(G_nodes, G_edges, source, target, heuristic) {
+  if (source === target) return [source];
+  const hs = (n) => heuristic(G_nodes[n], G_nodes[source]);
+  const ht = (n) => heuristic(G_nodes[n], G_nodes[target]);
+  const pf = (n) => 0.5 * (ht(n) - hs(n));
+  const dist = [new Map([[source, 0]]), new Map([[target, 0]])];
+  const parent = [new Map(), new Map()];
+  const closed = [new Set(), new Set()];
+  const heaps = [new MinHeap(), new MinHeap()];
+  heaps[0].push(pf(source), 0, source, null);
+  heaps[1].push(-pf(target), 0, target, null);
+  let mu = Infinity, meet = null;
+
+  while (heaps[0].size && heaps[1].size) {
+    // Sum of both frontier keys lower-bounds any s-t path not yet found; stop when it cannot beat mu.
+    if (heaps[0].h[0].priority + heaps[1].h[0].priority >= mu - 1e-9) break;
+    const dir = heaps[0].h[0].priority <= heaps[1].h[0].priority ? 0 : 1;
+    const other = 1 - dir;
+    const { cost, item: u } = heaps[dir].pop();
+    if (closed[dir].has(u)) continue;
+    closed[dir].add(u);
+    for (const e of G_edges.get(u) || []) {
+      const v = e.ni;
+      const nc = cost + e.w;
+      if (closed[dir].has(v) && dist[dir].get(v) <= nc) continue;
+      if (!dist[dir].has(v) || nc < dist[dir].get(v)) {
+        dist[dir].set(v, nc);
+        parent[dir].set(v, u);
+        heaps[dir].push(dir === 0 ? nc + pf(v) : nc - pf(v), nc, v, null);
+      }
+      if (dist[other].has(v) && nc + dist[other].get(v) < mu) { mu = nc + dist[other].get(v); meet = v; }
+    }
+  }
+  if (meet === null) return null;
+  const fwd = [];
+  for (let n = meet; n !== undefined; n = parent[0].get(n)) fwd.push(n);
+  fwd.reverse();
+  for (let n = parent[1].get(meet); n !== undefined; n = parent[1].get(n)) fwd.push(n);
+  return fwd;
 }
 
 function live_astar_path(G_nodes, G_edges, source, target, heuristic) {
@@ -496,8 +594,7 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
   }
   console.log(`      ✅ Akses Detail: Darat murni (${land_m.toFixed(0)} M) | Pipa Laut/Jetty (${jetty_m.toFixed(0)} M) | Kedalaman Sandar: ${berthDepth.toFixed(1)} m`);
   if (waveAdj > 0) {
-    const inZone = isInIhoZone(pt_pos[0], pt_pos[1]);
-    console.log(`      🌊 Dynamic Depth: waveAdj=${waveAdj.toFixed(2)}m | lokasi ${inZone ? 'DALAM' : 'LUAR'} zona IHO → effectiveSafeD=${PORT_SAFE_DEPTH.toFixed(2)}m`);
+    console.log(`      🌊 Dynamic Depth (titik forecast terdekat) → effectiveSafeD=${PORT_SAFE_DEPTH.toFixed(2)}m`);
   }
   
   return { berthLat, berthLon, berthDepth, landKm: land_km, jettyM: jetty_m, safeD: PORT_SAFE_DEPTH, maxJettyExceeded };
@@ -790,6 +887,8 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
         if (!G_edges.has(vi)) G_edges.set(vi, []);
         const [dists, indices] = tree_grid.query(G_nodes[vi], 500, Infinity);
         let conn = 0;
+        let d_vi = 1.0;
+        for (let k = 0; k < valid_nodes.length; k++) if (valid_nodes[k].i === vi) { d_vi = valid_nodes[k].danger; break; }
         
         for (let j = 0; j < indices.length; j++) {
           const nB = valid_nodes[indices[j]];
@@ -800,8 +899,6 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
           // STRICT AUDIT: Menghubungkan Terminal (Pusat ke Edge) dgn dynamic safeD
           if (fast_safe_corridor_numpy(pt_A, pt_B, win, baseSafeD, 1, isBatnas, waveAdj)) {
             const w = fast_nm_dist(pt_A, pt_B);
-            let d_vi = 1.0;
-            for(let k=0; k<valid_nodes.length; k++) if(valid_nodes[k].i === vi) { d_vi = valid_nodes[k].danger; break; }
             const penalty = Math.max(d_vi, nB.danger);
 
             G_edges.get(vi).push({ ni: nB.i, w: w * penalty });
@@ -821,8 +918,6 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
 
                if (fast_safe_corridor_numpy(pt_A, pt_B, win, baseSafeD, 0, isBatnas, waveAdj)) {
                    const w = fast_nm_dist(pt_A, pt_B);
-                   let d_vi = 1.0;
-                   for(let k=0; k<valid_nodes.length; k++) if(valid_nodes[k].i === vi) { d_vi = valid_nodes[k].danger; break; }
                    const penalty = Math.max(d_vi, nB.danger);
 
                    G_edges.get(vi).push({ ni: nB.i, w: w * penalty });
@@ -836,7 +931,7 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
       }
 
       const heuristic_dist = (n1_pt, n2_pt) => fast_nm_dist(n1_pt, n2_pt);
-      const raw_path = live_astar_path(G_nodes, G_edges, realSi, realEi, heuristic_dist);
+      const raw_path = bidirectional_astar_path(G_nodes, G_edges, realSi, realEi, heuristic_dist);
 
       if (raw_path) {
         segPath = raw_path.map(idx => G_nodes[idx]);
@@ -895,6 +990,12 @@ async function computeRoute(origin, destination, options = {}) {
   if (!options.draft || isNaN(parseFloat(options.draft))) {
      throw new Error(`[A* Engine Stop] Proses rute spasial ditolak. Parameter 'draft' kapal WAJIB diinput!`);
   }
+  // Rute dihitung per kelas draft 0.5 m (pembulatan ke atas = konservatif), dipakai bersama semua kapal sekelas.
+  if (!options.forceRecompute && !options._classed && process.env.ROUTE_DRAFT_CLASS !== '0') {
+    const classDraft = Math.ceil(parseFloat(options.draft) * 2) / 2;
+    const shared = await computeRoute(origin, destination, { ...options, draft: classDraft, vesselName: 'CLASS', vesselId: null, _classed: true });
+    return { ...shared, vesselName: options.vesselName || null, vesselId: options.vesselId || null, draft: parseFloat(options.draft), draftClass: classDraft };
+  }
   const vesselDraft = parseFloat(options.draft);
   const key = makeRouteKey(origin.name || `${origin.lat},${origin.lon}`, destination.name || `${destination.lat},${destination.lon}`, vesselDraft, options.vesselName);
   // Cek apakah rute sedang diproses server lain
@@ -929,8 +1030,12 @@ async function computeRoute(origin, destination, options = {}) {
       }
     }
 
+    const routeField = options.weatherCacheByZone?.field || null;
     let route_max_wave = 0;
-    if (options.weatherCacheByZone) {
+    if (routeField) {
+       // field present: depth penalty is looked up per point; this value only switches the penalty on
+       route_max_wave = 1e-6;
+    } else if (options.weatherCacheByZone) {
        for (const z of Object.values(options.weatherCacheByZone)) {
            route_max_wave = Math.max(route_max_wave, z.wave || 0);
        }
@@ -942,22 +1047,17 @@ async function computeRoute(origin, destination, options = {}) {
     const baseSafeD = -(vesselDraft + ukcDynamic);
     // waveAdj: full 1.0× tinggi ombak (tanpa pengali 0.5) — hanya diterapkan di dalam zona IHO
     const waveAdj = route_max_wave;
-    // finalSafeD: referensi log & database (worst-case: baseSafeD - waveAdj)
-    const finalSafeD = baseSafeD - waveAdj;
 
-    console.log(`\n🕸️ MERAKIT JARINGAN NAVIGASI (DYNAMIC DEPTH – ZONA IHO-AWARE)...`);
-    console.log(`   ⚓ DRAFT KAPAL AKTIF (DINAMIS): ${vesselDraft.toFixed(1)}m | UKC (10%): ${ukcDynamic.toFixed(2)}m`);
-    console.log(`   🌊 WAVE ADJ (1.0×): ${waveAdj.toFixed(2)}m | baseSafeD: ${baseSafeD.toFixed(2)}m | waveSafeD (IHO only): ${finalSafeD.toFixed(2)}m`);
+    console.log(`\n🕸️ MERAKIT JARINGAN NAVIGASI (${routeField ? 'DEPTH DINAMIS PER TITIK FORECAST' : 'DEPTH DINAMIS'})...`);
+    console.log(`   ⚓ DRAFT KAPAL AKTIF (DINAMIS): ${vesselDraft.toFixed(1)}m | UKC (10%): ${ukcDynamic.toFixed(2)}m | baseSafeD: ${baseSafeD.toFixed(2)}m`);
     console.log(`   📐 PANJANG KAPAL (LPP) MAKSIMAL  : ${MAX_LPP.toFixed(1)}m`);
     console.log(`\n   🏗️  MENGKALKULASI AKSES PESISIR (DARAT -> PANTAI -> JETTY/KERUK)...`);
-    console.log(`      (baseSafeD=${baseSafeD.toFixed(1)}m; di zona IHO menggunakan waveSafeD=${finalSafeD.toFixed(1)}m)`);
+    const bOrig = await fieldCtx.run({ field: routeField }, () => calculate_access_and_jetty(origin.name || 'Origin', [origin.lat, origin.lon], win, options.weatherCacheByZone, baseSafeD));
+    const bDest = await fieldCtx.run({ field: routeField }, () => calculate_access_and_jetty(destination.name || 'Dest', [destination.lat, destination.lon], win, options.weatherCacheByZone, baseSafeD));
 
-    const bOrig = await calculate_access_and_jetty(origin.name || 'Origin', [origin.lat, origin.lon], win, options.weatherCacheByZone, baseSafeD);
-    const bDest = await calculate_access_and_jetty(destination.name || 'Dest', [destination.lat, destination.lon], win, options.weatherCacheByZone, baseSafeD);
-
-    console.log(`\n   🗺️ MEMULAI KALKULASI RUTE (SMART A-STAR ENGINE)...`);
+    console.log(`\n   🗺️ MEMULAI KALKULASI RUTE (BIDIRECTIONAL A*)...`);
     
-    let routeResult = await run_spatial_core([bOrig.berthLat, bOrig.berthLon], [bDest.berthLat, bDest.berthLon], baseSafeD, waveAdj, win, options.bathyEngine === 'batnas', origin.name || 'Origin', destination.name || 'Dest');
+    let routeResult = await fieldCtx.run({ field: routeField }, () => run_spatial_core([bOrig.berthLat, bOrig.berthLon], [bDest.berthLat, bDest.berthLon], baseSafeD, waveAdj, win, options.bathyEngine === 'batnas', origin.name || 'Origin', destination.name || 'Dest'));
 
     if (!routeResult || routeResult.waypoints.length < 2) {
         console.log(`      ⚠️ RUTE ALAMI BUNTU: Tidak ada jalur murni air yang memenuhi syarat kedalaman baseSafeD=${baseSafeD.toFixed(1)}m.`);
@@ -972,9 +1072,22 @@ async function computeRoute(origin, destination, options = {}) {
       if (d !== 9999) { mn = Math.min(mn, d); mx = Math.max(mx, d); }
     }
 
-    // Pencarian Zona Laut Akurat Berdasarkan Garis Rute (Waypoint)
+    const finalSafeD_base = baseSafeD - waveAdj;
+    let finalSafeD = finalSafeD_base;
+    if (routeField && routeResult.waypoints.length) {
+      let rw = 0;
+      for (let i = 0; i < routeResult.waypoints.length; i += 3) rw = Math.max(rw, routeField.waveAt(routeResult.waypoints[i][0], routeResult.waypoints[i][1]));
+      finalSafeD = baseSafeD - rw;
+    }
+
+    // Forecast points (not IHO zones) that the route passes
     const exactZones = new Set();
-    if (routeResult.waypoints && routeResult.waypoints.length > 0) {
+    if (routeField) {
+      for (let i = 0; i < routeResult.waypoints.length; i += 5) {
+        const rg = routeField.regionAt(routeResult.waypoints[i][0], routeResult.waypoints[i][1]);
+        if (rg) exactZones.add(rg);
+      }
+    } else if (routeResult.waypoints && routeResult.waypoints.length > 0) {
       // Kita ambil sampel setiap 5 titik agar proses komputasi tetap kilat
       for (let i = 0; i < routeResult.waypoints.length; i += 5) {
         const pt = routeResult.waypoints[i];
@@ -1119,14 +1232,23 @@ async function computeJettyReport(locationName, lat, lon, options = {}) {
 // ─────────────────────────────────────────────────────────────────────────────
 async function computeDynamicVoyageHours(waypoints, vessel, weatherCacheByZone) {
   if (!waypoints || waypoints.length < 2) return 0;
+  const field = weatherCacheByZone?.field;
   let totalHours = 0;
+  let lastW = -1, lastV = -1, lastSpd = 0;
   for (let i = 0; i < waypoints.length - 1; i++) {
     const [l1, o1] = waypoints[i], [l2, o2] = waypoints[i + 1];
     const d = fast_nm_dist([l1, o1], [l2, o2]);
-    const zone = await ihoSvc.getActiveZone((l1 + l2) / 2, (o1 + o2) / 2);
-    const wx = (zone && weatherCacheByZone && weatherCacheByZone[zone]) || { wave: 0, wind: 0 };
-    const spd = calcSpeedLoss(vessel, wx.wave || 0, wx.wind || 0);
-    totalHours += d / spd;
+    let wave = 0, wind = 0;
+    if (field) {
+      const s = field.sample((l1 + l2) / 2, (o1 + o2) / 2, totalHours);
+      wave = s.wave; wind = s.windKt;
+    } else {
+      const zone = await ihoSvc.getActiveZone((l1 + l2) / 2, (o1 + o2) / 2);
+      const wx = (zone && weatherCacheByZone && weatherCacheByZone[zone]) || { wave: 0, wind: 0 };
+      wave = wx.wave || 0; wind = wx.wind || 0;
+    }
+    if (wave !== lastW || wind !== lastV) { lastSpd = calcSpeedLoss(vessel, wave, wind); lastW = wave; lastV = wind; }
+    totalHours += d / lastSpd;
   }
   return totalHours;
 }
@@ -1196,9 +1318,16 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone) {
       for (let i = 0; i < waypoints.length - 1; i++) {
         const [l1, o1] = waypoints[i], [l2, o2] = waypoints[i + 1];
         const d = fast_nm_dist([l1, o1], [l2, o2]);
-        let zone = null;
-        try { zone = await ihoSvc.getActiveZone((l1 + l2) / 2, (o1 + o2) / 2); } catch (_) { }
-        const wx = (zone && weatherCacheByZone && weatherCacheByZone[zone]) || { wave: 0, wind: 0 };
+        let zone = null, wx;
+        const field = weatherCacheByZone?.field;
+        if (field) {
+          const s = field.sample((l1 + l2) / 2, (o1 + o2) / 2, totalHours);
+          wx = { wave: s.wave, wind: s.windKt };
+          zone = field.regionAt((l1 + l2) / 2, (o1 + o2) / 2);
+        } else {
+          try { zone = await ihoSvc.getActiveZone((l1 + l2) / 2, (o1 + o2) / 2); } catch (_) { }
+          wx = (zone && weatherCacheByZone && weatherCacheByZone[zone]) || { wave: 0, wind: 0 };
+        }
         
         // 🚨 CEK KEDUA: Apakah fungsi perhitungan ombak ada?
         if (typeof calcSpeedLoss !== 'function') {
@@ -1206,9 +1335,9 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone) {
         }
         
         const spd = calcSpeedLoss(vessel, wx.wave || 0, wx.wind || 0);
-        const zoneName = zone ? zone : "Lautan Normal";
+        const zoneName = field ? "titik forecast" : (zone ? zone : "Lautan Normal");
 
-        if (Math.abs(spd - currentSpeed) > 0.05 || zoneName !== currentZone) {
+        if (Math.abs(spd - currentSpeed) > (field ? 0.3 : 0.05) || zoneName !== currentZone) {
           if (totalDist > segmentStartDist) {
             const status = currentSpeed < vessel.speedKnot ? '⚠️ Kecepatan Turun' : '✅ Kecepatan Normal';
             const zLabel = currentZone.replace('_', ' ');
@@ -1307,4 +1436,4 @@ function calcSpeedLoss(vessel, waveH, windKt) {
   return Math.max(0.1, Vs_knot - Vs_knot * speed_loss_pct);
 }
 
-module.exports = { computeRoute, computeJettyReport, computeDynamicVoyageHours, computeWeatherLegReport, getDynamicOruCapex, makeRouteKey, fastNm: fast_nm_dist};
+module.exports = { computeRoute, KDTree, KDTreeReference, computeJettyReport, computeDynamicVoyageHours, computeWeatherLegReport, getDynamicOruCapex, makeRouteKey, fastNm: fast_nm_dist, bidirectional_astar_path, live_astar_path };

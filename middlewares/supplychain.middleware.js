@@ -130,6 +130,7 @@ function validateSupplyChainInput(req, res, next) {
     maxJettyM: (typeof b.maxJettyM === 'number' ? b.maxJettyM : 0),
     // bathyEngine: pilih sumber data batimetri (hanya salah satu, bukan kombinasi)
     bathyEngine: (b.bathyEngine === 'batnas' ? 'batnas' : 'gebco'),
+    screening: b.screening === true ? true : undefined,
   });
   req.runKey = crypto.createHash('sha256').update(canonical).digest('hex');
 

@@ -17,6 +17,7 @@ const calculatorRoutes = require('./routes/calculator.routes'); // Import Calcul
 const opexRoutes = require('./routes/opex.routes'); // NEW: OPEX routes
 const mooringRoutes = require('./routes/mooring.routes'); // NEW: Mooring settings routes
 const supplychainRoutes = require('./routes/supplychain.routes'); // NEW: Supply Chain routes
+const layeredRoutes = require('./routes/layered.routes'); // 3-layer supply-chain model
 const jettyDolphinRoutes = require('./routes/jettyDolphin.routes'); // NEW: Jetty & Dolphins routes
 const libraryRoutes = require('./routes/library.routes'); // NEW: Infrastructure Library routes
 const spatialRoutingRoutes = require('./routes/spatialRouting.routes'); // NEW: Spatial Routing & Bathymetry
@@ -134,6 +135,7 @@ app.use('/api/calculator', calculatorRoutes); // Add Calculator routes
 app.use('/api/opex', opexRoutes); // NEW: OPEX routes
 app.use('/api/mooring', mooringRoutes); // NEW: Mooring settings routes
 app.use('/api/supplychain', supplychainRoutes); // NEW: Supply Chain LNG engine
+app.use('/api/layered', layeredRoutes);
 app.use('/api/jetty-dolphin', jettyDolphinRoutes); // NEW: Jetty & Dolphins engine
 app.use('/api/library', libraryRoutes); // NEW: Infrastructure Library
 app.use('/api/spatial-routing', spatialRoutingRoutes); // NEW: Spatial Routing (BATNAS/GEBCO A* engine)

@@ -1,0 +1,86 @@
+'use strict';
+// Orchestrator: per-layer and combined runs, server-side run store (so forecast/tensors/internals never go to the client),
+// per-run profiler metrics and baseline storage (Stage 1).
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { createProfiler, canonicalKey, cacheReport, clearCaches, LruCache } = require('./infra');
+const { buildContext } = require('./data');
+const { runLayer1 } = require('./layer1');
+const { runLayer2 } = require('./layer2');
+const { runLayer3 } = require('./layer3');
+const F = require('./forecast');
+const { getPool } = require('./workerPool');
+const S = require('./siteData');
+const { getConfigSnapshot } = require('./configStore');
+
+const runs = new LruCache('runs', 20);
+const BASELINE_DIR = path.join(__dirname, '../../data/layered/baselines');
+
+const normParams = (b = {}) => {
+  const params = {
+    sourceId: b.sourceId ?? null, stopIds: b.stopIds ?? null, demands: b.demands ?? {}, vesselNames: b.vesselNames ?? null, topK: Math.min(10, Math.max(1, Number(b.topK) || 5)),
+    forecastDays: Math.min(90, Math.max(3, Number(b.forecastDays) || 30)), forecastEnd: b.forecastEnd ?? null, ownership: b.ownership || 'charter', fuelUsdPerTon: b.fuelUsdPerTon ?? null,
+    overrides: b.overrides ?? {}, rasterStride: Number(b.rasterStride) || 6, mcSamples: Math.min(10000, Math.max(200, Number(b.mcSamples) || 2000)), heatingValue: b.heatingValue ?? 1050,
+    analysisYear: b.analysisYear == null ? new Date().getFullYear() : Number(b.analysisYear),
+    inflationRate: b.inflationRate == null ? 0.03 : Number(b.inflationRate),
+  };
+  if (!Number.isInteger(params.analysisYear) || params.analysisYear < 1900 || params.analysisYear > 2200) throw new Error('analysisYear must be an integer from 1900 through 2200');
+  if (!Number.isFinite(params.inflationRate) || params.inflationRate < 0 || params.inflationRate > 1) throw new Error('inflationRate must be between 0 and 1');
+  return params;
+};
+
+async function prepare(body, profiler) {
+  const params = normParams(body);
+  const ctx = await profiler.time('data.load', () => buildContext(params));
+  const fc = await profiler.time('forecast.load', () => F.loadScenarios({ endTs: params.forecastEnd, days: params.forecastDays, profiler }));
+  profiler.set('forecast', fc ? { zones: fc.zones.length, steps: fc.T, rows: fc.rows, end: fc.end } : null);
+  profiler.set('points', ctx.stops.length + 1);
+  profiler.set('vessels', ctx.vessels.length);
+  const shipOver = {
+    ownership: params.ownership, fuelUsdPerTon: params.fuelUsdPerTon ?? undefined,
+    analysisYear: params.analysisYear, inflationRate: params.inflationRate,
+  };
+  return { params, ctx: { ...ctx, fc, profiler, params: shipOver, topK: params.topK, overrides: params.overrides, rasterStride: params.rasterStride, pool: getPool() }, fc };
+}
+
+const finish = (profiler, extra = {}) => ({ ...profiler.snapshot(), caches: cacheReport(), pool: getPool().report(), ...extra });
+
+async function doLayer(layer, body, { configSnapshot } = {}) {
+  const profiler = createProfiler();
+  const runId = body.runId && runs.get(body.runId) ? body.runId : null;
+  let rec = runId ? runs.get(runId) : null;
+  let prep;
+  if (rec) { prep = rec.prep; prep.ctx.profiler = profiler; } else { prep = await prepare(body, profiler); rec = { id: crypto.randomBytes(6).toString('hex'), prep, configSnapshot, l1: null, l2: null, l3: null, createdAt: Date.now() }; runs.set(rec.id, rec); }
+  const ctx = prep.ctx;
+  const done = [];
+  if (layer >= 1 && (layer === 1 || !rec.l1)) { rec.l1 = await runLayer1(ctx); rec.l2 = null; rec.l3 = null; done.push(1); }
+  if (layer >= 2 && (layer === 2 || !rec.l2)) { rec.l2 = await runLayer2({ ...ctx, layer1: rec.l1 }); rec.l3 = null; done.push(2); }
+  if (layer >= 3) { rec.l3 = await runLayer3({ ...ctx, layer1: rec.l1, layer2: rec.l2, params: { ...ctx.params, mcSamples: prep.params.mcSamples } }); done.push(3); }
+  const metrics = finish(profiler, { dataVersion: S.DATA_VERSION, layersExecuted: done });
+  if (body.saveBaseline) { fs.mkdirSync(BASELINE_DIR, { recursive: true }); fs.writeFileSync(path.join(BASELINE_DIR, `baseline_${Date.now()}.json`), JSON.stringify({ params: prep.params, metrics }, null, 1)); }
+  return { runId: rec.id, layer, layersExecuted: done, [`layer${layer}`]: layer === 1 ? rec.l1 : layer === 2 ? rec.l2 : rec.l3, metrics };
+}
+
+async function snapshotFor(body) {
+  const existing = body?.runId ? runs.get(body.runId) : null;
+  return existing?.configSnapshot || getConfigSnapshot();
+}
+
+const runLayer = async (n, body = {}) => {
+  const configSnapshot = await snapshotFor(body);
+  return S.withConfig(configSnapshot.config, configSnapshot.version, () => doLayer(n, body, { configSnapshot }));
+};
+const runAll = async (body) => {
+  const request = body || {};
+  const configSnapshot = await snapshotFor(request);
+  return S.withConfig(configSnapshot.config, configSnapshot.version, async () => {
+    const r = await doLayer(3, request, { configSnapshot });
+    const rec = runs.get(r.runId);
+    return { runId: r.runId, layer1: rec.l1, layer2: rec.l2, layer3: rec.l3, metrics: r.metrics };
+  });
+};
+
+const listBaselines = () => (fs.existsSync(BASELINE_DIR) ? fs.readdirSync(BASELINE_DIR).sort().slice(-20) : []);
+
+module.exports = { runLayer, runAll, listBaselines, clearCaches, cacheReport, normParams };
