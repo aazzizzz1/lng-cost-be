@@ -20,6 +20,7 @@
 const prisma        = require('../config/db');
 const spatialSvc    = require('../services/spatialRouteService');
 const weatherSvc    = require('../services/weatherService');
+const gridSvc       = require('../services/weatherGridService');
 const ihoSvc        = require('../services/ihoService');
 const weatherCoverageSvc = require('../services/weatherCoverage');
 
@@ -193,7 +194,7 @@ exports.getWeather = async (req, res) => {
       const ts = req.query.latest === 'true'
         ? weatherSvc.currentSlot()
         : new Date(req.query.timestamp);
-      const count = await prisma.weatherForecast3h.count({ where: { timestamp: ts } });
+      const count = await weatherSvc.hasGridFrame(ts) ? gridSvc.loadGrid().cells : await prisma.weatherForecast3h.count({ where: { timestamp: ts } });
       if (!count) return res.status(404).json({ error: 'No 3-hour forecast found for the requested timestamp.' });
       return res.json({ timestamp: ts.toISOString(), points: count, note: 'Forecast is used by the backend only; query one point with region or latitude/longitude.' });
     } catch (e) {

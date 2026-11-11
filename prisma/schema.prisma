@@ -786,6 +786,46 @@ model WeatherForecast3h {
   @@index([timestamp])
 }
 
+// Native Copernicus 0.2 degree grid, one row per 3-hour timestamp for history AND forecast.
+// wave/wind are packed little-endian Int16 arrays, one value per WeatherGridCell.idx
+// (wave: cm, wind: dm/s, -32768 = no data). A cell-per-row layout would be ~1.6 billion rows.
+model WeatherGridFrame {
+  timestamp  DateTime @id
+  kind       String // "history" | "forecast"
+  wave       Bytes
+  wind       Bytes
+  importedAt DateTime @default(now())
+
+  @@index([kind, timestamp])
+}
+
+model WeatherGridFrameRegionalStaging {
+  timestamp  DateTime @id
+  kind       String
+  wave       Bytes
+  wind       Bytes
+  importedAt DateTime @default(now())
+
+  @@index([kind, timestamp])
+}
+
+// Sea cells of the grid; idx is the position inside WeatherGridFrame.wave / wind.
+model WeatherGridCell {
+  idx       Int   @id
+  latitude  Float
+  longitude Float
+
+  @@index([latitude, longitude])
+}
+
+model WeatherGridCellRegionalStaging {
+  idx       Int   @id
+  latitude  Float
+  longitude Float
+
+  @@index([latitude, longitude])
+}
+
 // ============================
 // CAPEX REQUEST MODULE
 // Commercial/Business Development -> Engineering workflow with

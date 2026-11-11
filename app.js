@@ -100,7 +100,7 @@ const globalLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   validate: { trustProxy: false }, // we handle trust proxy ourselves above
-  skip: (req) => req.method === 'OPTIONS' || req.path.startsWith('/api/auth'),
+  skip: (req) => req.method === 'OPTIONS' || req.path.startsWith('/api/auth') || req.path.startsWith('/api/weather-tiles'),
 });
 app.use(globalLimiter); // DDoS protection: rate limiting
 
@@ -139,6 +139,7 @@ app.use('/api/layered', layeredRoutes);
 app.use('/api/jetty-dolphin', jettyDolphinRoutes); // NEW: Jetty & Dolphins engine
 app.use('/api/library', libraryRoutes); // NEW: Infrastructure Library
 app.use('/api/spatial-routing', spatialRoutingRoutes); // NEW: Spatial Routing (BATNAS/GEBCO A* engine)
+app.use('/api/weather-tiles', require('./routes/weatherTiles.routes')); // Raster tiles of the native Copernicus grid
 app.use('/api/capex-requests', capexRequestRoutes); // NEW: Capex Request workflow (FS/Pre-FEED/FEED/FID)
 app.use('/api/notifications', notificationRoutes); // NEW: In-app notifications
 app.use('/api/lng', gasCompositionLngRoutes); // LNG density and conversion calculator

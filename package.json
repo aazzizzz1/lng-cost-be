@@ -8,6 +8,7 @@
     "validate:spatial-routes": "node scripts/validateSpatialRoutes.js",
     "import:weather-forecast": "node scripts/importWeatherForecast.js",
     "import:weather-history": "node scripts/importWeatherHistory.js",
+    "import:weather-grid": "node scripts/importWeatherGrid.js",
     "seed:layered-config": "node scripts/seedLayeredConfig.js",
     "import:supplychain-db": "node scripts/importSupplyChainDatabase.js",
     "import:layered-engineering": "node scripts/importLayeredEngineeringData.js",
@@ -41,6 +42,7 @@
     "netcdfjs": "^4.0.0",
     "nodemailer": "^9.0.5",
     "pg": "^8.16.3",
+    "pngjs": "^7.0.0",
     "prisma": "^6.11.1",
     "shapefile": "^0.6.6",
     "xlsx": "^0.18.5"

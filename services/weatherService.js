@@ -6,6 +6,7 @@
  */
 
 const prisma = require('../config/db');
+const gridSvc = require('./weatherGridService');
 
 const FALLBACK = {
   max: { wave: 1.5, wind: 20.0 },
@@ -63,6 +64,11 @@ async function getNearestForecast(latitude, longitude, timestamp) {
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
     throw new Error('latitude and longitude must be finite numbers.');
   }
+  const ts = parseThreeHourTimestamp(timestamp);
+  const hit = await gridSvc.sampleAt(latitude, longitude, ts).catch(() => null);
+  if (hit && hit.wave != null) {
+    return { region: `grid:${hit.cellIndex}`, timestamp: ts, latitude, longitude, wave: hit.wave, wind: hit.wind, source: `copernicus-grid-${hit.kind}` };
+  }
   const forecasts = await getForecastsAt(timestamp);
   if (!forecasts.length) return null;
   return forecasts.reduce((nearest, forecast) => {
@@ -92,6 +98,8 @@ async function loadWeatherWindow(timestamp, hours = 120) {
   const key = `${t0.getTime()}|${hours}`;
   if (_windowCache.has(key)) return _windowCache.get(key);
   const p = (async () => {
+    const gridWindow = await gridSvc.loadWindow(t0, hours).catch(() => null);
+    if (gridWindow) return gridWindow;
     const nSlots = Math.max(1, Math.ceil(hours / 3) + 1);
     const end = new Date(t0.getTime() + (nSlots - 1) * SLOT_MS);
     const rows = await prisma.weatherForecast3h.findMany({
@@ -270,6 +278,7 @@ module.exports = {
   getForecastsAt,
   getLatestForecasts,
   getNearestForecast,
+  hasGridFrame: (ts) => gridSvc.hasFrame(ts),
   loadWeatherWindow,
   currentSlot,
   calcSpeedLoss,

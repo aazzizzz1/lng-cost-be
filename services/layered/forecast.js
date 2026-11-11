@@ -3,13 +3,15 @@
 // (zone x time) that is cached; nothing here is sent to the frontend except derived metrics.
 const prisma = require('../../config/db');
 const { caches, canonicalKey } = require('./infra');
+const gridSvc = require('../weatherGridService');
 
 const MS_TO_KT = 1.94384;
 
 async function loadScenarios({ endTs = null, days = 30, profiler } = {}) {
   let end = endTs ? new Date(endTs) : null;
   if (!end) {
-    const latest = await prisma.weatherForecast3h.findFirst({ where: { timestamp: { lte: new Date() } }, orderBy: { timestamp: 'desc' }, select: { timestamp: true } });
+    const gridLatest = await gridSvc.latestFrameBefore(new Date()).catch(() => null);
+    const latest = gridLatest ? { timestamp: gridLatest } : await prisma.weatherForecast3h.findFirst({ where: { timestamp: { lte: new Date() } }, orderBy: { timestamp: 'desc' }, select: { timestamp: true } });
     if (!latest) return null;
     end = latest.timestamp;
   }
@@ -17,6 +19,11 @@ async function loadScenarios({ endTs = null, days = 30, profiler } = {}) {
   const key = canonicalKey({ k: 'fc', end: end.toISOString(), days });
   return caches.forecast.getOrCompute(key, async () => {
     const t0 = Date.now();
+    const gridTensor = await gridSvc.loadTensor(start, end).catch(() => null);
+    if (gridTensor) {
+      if (profiler) profiler.count('forecast.rows', gridTensor.T);
+      return { ...gridTensor, loadMs: Date.now() - t0, rows: gridTensor.T, start: start.toISOString(), end: end.toISOString() };
+    }
     const rows = await prisma.weatherForecast3h.findMany({
       where: { timestamp: { gte: start, lte: end } },
       select: { region: true, timestamp: true, latitude: true, longitude: true, waveHeight: true, windSpeed: true },
@@ -39,6 +46,10 @@ async function loadScenarios({ endTs = null, days = 30, profiler } = {}) {
 }
 
 function nearestZone(fc, lat, lon) {
+  if (fc.grid) {
+    const i = gridSvc.nearestSeaCell(lat, lon);
+    if (i >= 0) return i;
+  }
   let best = 0, bd = Infinity;
   fc.zones.forEach((z, i) => {
     const d = (z.lat - lat) ** 2 + ((z.lon - lon) * Math.cos((lat * Math.PI) / 180)) ** 2;
