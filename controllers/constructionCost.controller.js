@@ -1,4 +1,5 @@
 const prisma = require('../config/db');
+const { withReferenceProjectName } = require('../services/constructionCostReference');
 
 exports.createConstructionCost = async (req, res) => {
   try {
@@ -54,13 +55,9 @@ exports.createConstructionCost = async (req, res) => {
 exports.getAllConstructionCosts = async (req, res) => {
   try {
     const costs = await prisma.constructionCost.findMany({
-      include: { project: true },
+      include: { project: true, referenceProject: { select: { name: true } } },
     });
-    // Auto-generated rows are the reference data themselves: fall back to the owning project's name
-    const data = costs.map((c) => ({
-      ...c,
-      referenceProjectName: c.referenceProjectName || c.project?.name || null,
-    }));
+    const data = costs.map((cost) => withReferenceProjectName(cost));
     res.json({
       message: 'Objects retrieved successfully.',
       data,
@@ -165,12 +162,12 @@ exports.getFilteredConstructionCosts = async (req, res) => {
 
     const filteredCosts = await prisma.constructionCost.findMany({
       where,
-      include: { project: true },
+      include: { project: true, referenceProject: { select: { name: true } } },
     });
 
     res.status(200).json({
       message: 'Filtered construction costs retrieved successfully.',
-      data: filteredCosts,
+      data: filteredCosts.map((cost) => withReferenceProjectName(cost)),
     });
   } catch (error) {
     res.status(500).json({ message: 'Failed to fetch filtered construction costs', data: null });

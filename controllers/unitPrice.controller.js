@@ -489,6 +489,7 @@ exports.getBestPricesByWorkcode = async (req, res) => {
         kelompok: i.kelompok,
         kelompokDetail: i.kelompokDetail,
         proyek: i.proyek,
+        projectId: i.projectId,
         lokasi: i.lokasi,
         tipe: i.tipe,
         createdAt: i.createdAt,

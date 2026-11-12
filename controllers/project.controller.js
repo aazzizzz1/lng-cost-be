@@ -1,6 +1,7 @@
 const prisma = require('../config/db');
 const jwt = require('jsonwebtoken'); // NEW
 const { getInflationRateMap, computeCompoundFactor } = require('../services/inflationService');
+const { withReferenceProjectName } = require('../services/constructionCostReference');
 
 // NEW: helper to get requester from cookie or Authorization header
 const getRequester = (req) => {
@@ -417,7 +418,11 @@ exports.getProjectById = async (req, res) => {
 
     const project = await prisma.project.findUnique({
       where: { id: parseInt(id) },
-      include: { constructionCosts: true },
+      include: {
+        constructionCosts: {
+          include: { referenceProject: { select: { name: true } } },
+        },
+      },
     });
 
     if (!project) {
@@ -453,6 +458,7 @@ exports.getProjectById = async (req, res) => {
       message: 'Object retrieved successfully.',
       data: {
         ...project,
+        constructionCosts: project.constructionCosts.map((cost) => withReferenceProjectName(cost, project)),
         totalConstructionCost,
         averageAACE: Math.round(averageAACE),
         ppn,

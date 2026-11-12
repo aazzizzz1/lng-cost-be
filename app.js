@@ -24,6 +24,7 @@ const spatialRoutingRoutes = require('./routes/spatialRouting.routes'); // NEW: 
 const capexRequestRoutes = require('./routes/capexRequest.routes'); // NEW: Capex Request workflow
 const notificationRoutes = require('./routes/notification.routes'); // NEW: In-app notifications
 const gasCompositionLngRoutes = require('./routes/gasCompositionLng.routes');
+const dataExportRoutes = require('./routes/dataExport.routes');
 
 // Pre-warm IHO shapefile in the background so it's ready for the first request
 // (loading the 149 MB shapefile takes ~2 min; this avoids blocking route calls)
@@ -143,6 +144,7 @@ app.use('/api/weather-tiles', require('./routes/weatherTiles.routes')); // Raste
 app.use('/api/capex-requests', capexRequestRoutes); // NEW: Capex Request workflow (FS/Pre-FEED/FEED/FID)
 app.use('/api/notifications', notificationRoutes); // NEW: In-app notifications
 app.use('/api/lng', gasCompositionLngRoutes); // LNG density and conversion calculator
+app.use('/api/data-export', dataExportRoutes);
 
 // Serve uploaded library images as static files.
 // Helmet is configured globally with crossOriginResourcePolicy: 'cross-origin'
