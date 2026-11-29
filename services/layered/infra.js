@@ -1,6 +1,6 @@
 'use strict';
 // Stage 1 (profiler) and Stage 2 (canonical cache, single-flight, hit/miss stats).
-const { DATA_VERSION } = require('./siteData');
+const S = require('./siteData');
 
 function createProfiler() {
   const stages = {};
@@ -41,7 +41,7 @@ function canonical(value) {
   }
   return JSON.stringify(value);
 }
-const canonicalKey = (obj) => `${DATA_VERSION}|${canonical(obj)}`;
+const canonicalKey = (obj) => `${S.DATA_VERSION}|${canonical(obj)}`;
 
 // Bounded LRU with hit/miss stats and single-flight for concurrent identical requests.
 class LruCache {

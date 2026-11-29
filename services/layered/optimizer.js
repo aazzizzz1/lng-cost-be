@@ -31,4 +31,21 @@ function solvePartition(n, subsetFn) {
 
 const bits = (mask, n) => { const o = []; for (let i = 0; i < n; i++) if (mask & (1 << i)) o.push(i); return o; };
 
-module.exports = { solvePartition, bits };
+function solveTopology(n, topology, subset) {
+  const full = (1 << n) - 1;
+  if (topology === 'hybrid') return solvePartition(n, (mask) => subset(mask, 'hybrid'));
+  if (topology === 'point-to-point') {
+    const parts = [];
+    for (let i = 0; i < n; i++) {
+      const mask = 1 << i, info = subset(mask, 'milk-run');
+      if (!info) return { cost: Infinity, parts: [] };
+      parts.push({ mask, info });
+    }
+    return { cost: parts.reduce((sum, part) => sum + part.info.cost, 0), parts };
+  }
+  if (topology !== 'milk-run' && topology !== 'hub-spoke') throw new Error(`Topologi tidak valid: ${topology}`);
+  const info = subset(full, topology);
+  return info ? { cost: info.cost, parts: [{ mask: full, info }] } : { cost: Infinity, parts: [] };
+}
+
+module.exports = { solvePartition, solveTopology, bits };

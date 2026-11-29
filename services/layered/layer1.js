@@ -3,7 +3,7 @@
 // 3 critical points and the Top-K vessel/configuration shortlist handed to Layer 2.
 const S = require('./siteData');
 const { haversineNm, crf } = require('./geo');
-const { solvePartition, bits } = require('./optimizer');
+const { solvePartition, solveTopology, bits } = require('./optimizer');
 const { shipCostCore, params: shipParams } = require('./shipping');
 const { bestRC } = require('./terminalModel');
 const { criticalPoint, accessOptions, levelById } = require('./siteModel');
@@ -17,10 +17,11 @@ async function runLayer1(ctx) {
   const A = S.ASSUMPTIONS;
   const CRF = crf(A.finance.rate, A.finance.years);
   const MAX_INTERVAL_DAYS = S.OPERATIONS.maxDeliveryIntervalDays;
-  const { source, stops, vessels, profiler, fc, topK = 5, orfCapexByStop = {}, overrides = {} } = ctx;
+  const { source, stops, vessels, profiler, fc, topK = 5, orfCapexByStop = {}, orfDetailByStop = {}, overrides = {}, topologyMode = 'hybrid' } = ctx;
   const p = shipParams(ctx.params || {});
   const n = stops.length;
   if (!n || n > 10) throw new Error('Layer 1 supports 1..10 demand points');
+  if (!vessels.length) throw Object.assign(new Error('Tidak ada kapal eligible pada shortlist sub-engine'), { statusCode: 422 });
 
   // ---- site classification (model) + critical point
   const sites = await profiler.time('l1.siteConditions', () => Promise.all(stops.map((s) =>
@@ -46,7 +47,7 @@ async function runLayer1(ctx) {
       profiler.count('l1.rcEval');
       tcMemo.set(k, bestRC({
         site: sites[i], vessel: v, dailyM3: daily, demandMmscfd: mmscfd[i],
-        orfCapexUsd: orfCapexByStop[stops[i].id] ?? null, onlyRc: (overrides[stops[i].id] || {}).rc,
+        orfCapexUsd: orfCapexByStop[stops[i].id] ?? null, orfDetail: orfDetailByStop[stops[i].id] ?? null, onlyRc: (overrides[stops[i].id] || {}).rc,
         analysisYear: ctx.params?.analysisYear, inflationRate: ctx.params?.inflationRate,
       }).best);
     }
@@ -144,16 +145,22 @@ async function runLayer1(ctx) {
   const milkAll = (() => { const b = subsetFn(['milk'])(full); return b ? { cost: b.cost, parts: [{ mask: full, info: b }] } : null; })();
   const hubAll = (() => { const b = subsetFn(['hub'])(full); return b ? { cost: b.cost, parts: [{ mask: full, info: b }] } : null; })();
   const hybrid = solve(['milk', 'hub']);
+  if (!Number.isFinite(hybrid.cost)) throw Object.assign(new Error('Tidak ada kombinasi hybrid yang memenuhi kendala screening sub-engine'), { statusCode: 422 });
   profiler.set('combinations', hybrid.evaluated);
   profiler.count('l1.pruned', hybrid.pruned);
 
-  // ---- Top-K shortlist: hybrid solved per primary vessel
+  // ---- Top-K shortlist: honor the requested topology for each primary vessel
   const perVessel = [];
   for (const v of vessels) {
-    const r = solve(['milk', 'hub'], v);
+    const r = solveTopology(n, topologyMode, (mask, mode) => {
+      if (mode === 'milk-run') return milkRun(mask, v);
+      if (mode === 'hub-spoke') return hubSpoke(mask, v, vessels);
+      return subsetFn(['milk', 'hub'], v)(mask);
+    });
     if (Number.isFinite(r.cost)) perVessel.push({ vessel: v, result: r });
   }
   perVessel.sort((a, b) => a.result.cost - b.result.cost);
+  if (!perVessel.length) throw Object.assign(new Error(`Tidak ada kandidat ${topologyMode} yang memenuhi kendala screening sub-engine`), { statusCode: 422 });
 
   const describe = (res, label) => {
     const terminals = res.parts.flatMap((pt) => pt.info.terminals);
@@ -165,13 +172,13 @@ async function runLayer1(ctx) {
       clusters: res.parts.map((pt) => ({
         mode: pt.info.mode, stops: pt.info.stops.map((i) => stops[i].name), stopIds: pt.info.stops.map((i) => stops[i].id), hub: pt.info.hub != null ? stops[pt.info.hub].name : null,
         vessel: pt.info.vessel, mainVessel: pt.info.mainVessel || pt.info.vessel, feederVessel: pt.info.feederVessel || null, order: pt.info.order.map((i) => stops[i].id),
-        legs: pt.info.legs.map((l) => ({ from: l.from === 0 ? source.id : stops[l.from - 1].id, to: l.to.map((t) => stops[t - 1].id), vessel: l.vessel })),
+        legs: pt.info.legs.map((l, index) => ({ from: l.from === 0 ? source.id : stops[l.from - 1].id, to: l.to.map((t) => stops[t - 1].id), vessel: l.vessel, fuelT: (index === 0 ? pt.info.ship : pt.info.feederShip).fuelT })),
         distNm: +pt.info.distNm.toFixed(1), shippingUsd: pt.info.shipUsd, terminalUsd: pt.info.terminalUsd, fleet: pt.info.ship.fleet + (pt.info.feederShip ? pt.info.feederShip.fleet : 0),
         fuelT: pt.info.ship.fuelT + (pt.info.feederShip ? pt.info.feederShip.fuelT : 0),
         terminals: pt.info.terminals.map((t) => ({
           stopId: stops[t.stop].id, stop: stops[t.stop].name, rc: t.rc, rcName: t.name, level: sites[t.stop].level, requiredLengthM: t.requiredLengthM, storageM3: t.storageM3,
           capexUsd: t.capexUsd, opexUsdYr: t.opexUsdYr, annualUsd: t.annualUsd, items: t.items,
-          fsruAssetName: t.fsruAssetName || null, fsruCostMode: t.fsruCostMode || null,
+          fsruAssetName: t.fsruAssetName || null, fsuName: t.fsuName || null, fsruCostMode: t.fsruCostMode || null,
           fsruCostAlternatives: t.fsruCostAlternatives || [],
         })),
       })),
@@ -210,7 +217,7 @@ async function runLayer1(ctx) {
   return {
     layer: 1, source: { id: source.id, name: source.name },
     sites: sites.map((s, i) => ({ stopId: stops[i].id, name: stops[i].name, demandBbtud: stops[i].demandBbtud, level: s.level, levelName: levelById(s.level).name, confidence: s.classification.confidence, hsP90: s.hs, windP90Kt: s.windKt, currentKt: s.currentKt, tideM: s.tideM, shoreDistM: s.shoreDistM, profile: s.profile, source: s.source })),
-    strategies, hybrid: hybridDesc, p2p: p2p ? describe(p2p, 'Point-to-point') : null, shortlist, criticalPoints: [cp1, cp2, cp3], criticalByStop: crit,
+    strategies, hybrid: hybridDesc, p2p: p2p ? describe(p2p, 'Point-to-point') : null, shortlist, topologyMode, criticalPoints: [cp1, cp2, cp3], criticalByStop: crit,
     optimizer: { evaluated: hybrid.evaluated, pruned: hybrid.pruned, subsetsCosted: hybrid.subsetsCosted },
     assumptions: { maxDeliveryIntervalDays: MAX_INTERVAL_DAYS, circuity: A.circuity, ownership: p.ownership, fuelUsdPerTon: p.fuelUsdPerTon },
   };

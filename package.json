@@ -9,10 +9,7 @@
     "import:weather-forecast": "node scripts/importWeatherForecast.js",
     "import:weather-history": "node scripts/importWeatherHistory.js",
     "import:weather-grid": "node scripts/importWeatherGrid.js",
-    "seed:layered-config": "node scripts/seedLayeredConfig.js",
-    "import:supplychain-db": "node scripts/importSupplyChainDatabase.js",
-    "import:layered-engineering": "node scripts/importLayeredEngineeringData.js",
-    "seed:layered-engineering": "node scripts/importLayeredEngineeringData.js"
+    "seed:lng-supplychain": "node prisma/seedLngSupplychain.js"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

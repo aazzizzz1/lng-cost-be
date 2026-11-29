@@ -705,6 +705,7 @@ async function runSupplyChainModel(input) {
         scenarioId: globalScenarioId,                 // <--- DATABASE KEY
         'Nama Kapal': vessel.name,
         'Rute': fullRoute.join(' - '),
+        routeNodes: fullRoute,
         route: fullRoute.join(' - '),                 // <--- DATABASE KEY
         reuseCount: Math.floor(voyages_year),         // <--- DATABASE KEY (diambil dari utilitasi kapal)
         
@@ -731,6 +732,10 @@ async function runSupplyChainModel(input) {
         'Total OPEX (USD/year)': total_opex,
         'Total OPEX (USD/MMBTU)': opex_usd_mmbtu,
         'Total Cost (USD/MMBTU)': total_cost,
+        'Receiving CAPEX (USD)': cap_locs,
+        'Receiving OPEX (USD/year)': op_locs,
+        'Origin CAPEX (USD)': cap_term,
+        'Origin OPEX (USD/year)': op_term,
         'Jetty CAPEX (USD)': total_jetty_capex,
         'Jetty OPEX (USD/year)': total_jetty_capex * 0.05,
         'Trestle CAPEX (USD)': total_trestle_capex,
@@ -965,6 +970,7 @@ async function runSupplyChainModelRisk(input) {
       const impact_capex_end = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.1') || 0;
 
       let total_capex = 0.0;
+      let receiving_capex = 0.0;
       let total_jetty_capex = 0;
       let total_trestle_capex = 0;
       let selected_storage_total = 0;
@@ -1001,7 +1007,9 @@ async function runSupplyChainModelRisk(input) {
 
         total_jetty_capex += capex_jetty;
         total_trestle_capex += capex_trestle;
-        total_capex += tank_capex + ((oru_capex + capex_jetty + capex_trestle) * (1 + impact_capex_start));
+        const receiving_location_capex = tank_capex + ((oru_capex + capex_jetty + capex_trestle) * (1 + impact_capex_start));
+        receiving_capex += receiving_location_capex;
+        total_capex += receiving_location_capex;
       }
 
       let capex_terminal_risked = 0.0;
@@ -1097,6 +1105,7 @@ async function runSupplyChainModelRisk(input) {
         scenarioId: globalScenarioId,                 // <--- DATABASE KEY
         'Nama Kapal': vessel.name,
         'Rute': fullRoute.join(' - '),
+        routeNodes: fullRoute,
         route: fullRoute.join(' - '),                 // <--- DATABASE KEY
         reuseCount: Math.floor(voyages_year),         // <--- DATABASE KEY (diambil dari utilitasi kapal)
         
@@ -1123,6 +1132,10 @@ async function runSupplyChainModelRisk(input) {
         'Total OPEX (USD/year)': total_opex,
         'Total OPEX (USD/MMBTU)': opex_usd_mmbtu,
         'Total Cost (USD/MMBTU)': total_cost,
+        'Receiving CAPEX (USD)': receiving_capex,
+        'Receiving OPEX (USD/year)': receiving_capex * 0.05 * (1 + impact_opex_start),
+        'Origin CAPEX (USD)': capex_terminal_risked,
+        'Origin OPEX (USD/year)': capex_terminal_risked * 0.05 * (1 + impact_opex_end),
         'Jetty CAPEX (USD)': total_jetty_capex,
         'Jetty OPEX (USD/year)': total_jetty_capex * 0.05,
         'Trestle CAPEX (USD)': total_trestle_capex,
@@ -1841,6 +1854,8 @@ async function runHubSpokeTwoVesselModelRisk(input) {
         'Total OPEX (USD/year)': t_op,
         'Total OPEX (USD/MMBTU)': o_unit,
         'Total Cost (USD/MMBTU)': c_unit + o_unit,
+        'Receiving CAPEX (USD)': cap_hub,
+        'Receiving OPEX (USD/year)': op_hub,
       });
 
       if (rows.length === 3) break; // maksimal 3 kandidat mother per Hub
@@ -2010,6 +2025,8 @@ async function runHubSpokeTwoVesselModelRisk(input) {
           'Total OPEX (USD/year)': t_op,
           'Total OPEX (USD/MMBTU)': o_unit,
           'Total Cost (USD/MMBTU)': c_unit + o_unit,
+          'Receiving CAPEX (USD)': cap_locs,
+          'Receiving OPEX (USD/year)': op_locs,
           'Spokes': ruteLocs.join(', '),
         });
 
@@ -2099,6 +2116,8 @@ async function runHubSpokeTwoVesselModelRisk(input) {
             'System CAPEX (USD)': c_usd,
             'System OPEX (USD/year)': o_usd_year,
             'System Cost (USD/MMBTU)': sys_cost,
+            'Receiving CAPEX (USD)': rm['Receiving CAPEX (USD)'] + feederCombo.reduce((sum, f) => sum + f['Receiving CAPEX (USD)'], 0),
+            'Receiving OPEX (USD/year)': rm['Receiving OPEX (USD/year)'] + feederCombo.reduce((sum, f) => sum + f['Receiving OPEX (USD/year)'], 0),
           };
 
           for (const [k, v] of Object.entries(rm)) row[`M_${k}`] = v;
@@ -2170,6 +2189,8 @@ async function runHubSpokeTwoVesselModelRisk(input) {
     out['System CAPEX (USD)'] = r['System CAPEX (USD)'];
     out['System OPEX (USD/year)'] = r['System OPEX (USD/year)'];
     out['System Cost (USD/MMBTU)'] = r['System Cost (USD/MMBTU)'];
+    out['Receiving CAPEX (USD)'] = r['Receiving CAPEX (USD)'];
+    out['Receiving OPEX (USD/year)'] = r['Receiving OPEX (USD/year)'];
     return out;
   });
 
@@ -2696,6 +2717,10 @@ async function runHubSpokeNVesselModelRisk(input) {
             'System CAPEX (USD)': c_usd,
             'System OPEX (USD/year)': o_usd_year,
             'System Cost (USD/MMBTU)': sys_cost,
+            'Receiving CAPEX (USD)': rm['Receiving CAPEX (USD)'] + feederCombo.reduce((sum, f) => sum + f['Receiving CAPEX (USD)'] + f['Origin CAPEX (USD)'], 0),
+            'Receiving OPEX (USD/year)': rm['Receiving OPEX (USD/year)'] + feederCombo.reduce((sum, f) => sum + f['Receiving OPEX (USD/year)'] + f['Origin OPEX (USD/year)'], 0),
+            'Origin CAPEX (USD)': rm['Origin CAPEX (USD)'],
+            'Origin OPEX (USD/year)': rm['Origin OPEX (USD/year)'],
           };
 
           for (const [k, v] of Object.entries(rm)) row[`M_${k}`] = v;

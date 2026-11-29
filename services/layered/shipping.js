@@ -17,15 +17,30 @@ function params(over = {}) {
 }
 
 // totalM3: annual LNG volume carried; cycleSeaDays: sea days of one full round trip; calls: port calls per cycle.
-function shipCostCore({ vessel, totalM3, cycleSeaDays, calls, p, extraDays = 0 }) {
+function shipCostCore({ vessel, totalM3, cycleSeaDays, seaDaysByPhase = null, calls, p, extraDays = 0 }) {
+  for (const key of ['voyageTonPerDay', 'ballastTonPerDay', 'berthTonPerDay']) {
+    if (!Number.isFinite(vessel[key]) || vessel[key] < 0) throw new Error(`Data konsumsi kapal ${vessel.name}: ${key} tidak valid`);
+  }
+  if (!Number.isFinite(cycleSeaDays) || cycleSeaDays < 0 || !Number.isFinite(calls) || calls < 0 ||
+      !Number.isFinite(extraDays) || extraDays < 0 || !Number.isFinite(p.portDaysPerCall) || p.portDaysPerCall < 0) {
+    throw new Error('Durasi pelayaran, jumlah kunjungan atau durasi sandar/tunggu tidak valid');
+  }
+  if (seaDaysByPhase && (!Number.isFinite(seaDaysByPhase.laden) || seaDaysByPhase.laden < 0 ||
+      !Number.isFinite(seaDaysByPhase.ballast) || seaDaysByPhase.ballast < 0 ||
+      Math.abs(seaDaysByPhase.laden + seaDaysByPhase.ballast - cycleSeaDays) > 1e-8 * Math.max(1, cycleSeaDays))) {
+    throw new Error('Durasi laden dan ballast tidak sesuai total durasi pelayaran');
+  }
   const perCycle = vessel.capacityM3 * p.loadFactor;
   const cycles = totalM3 / perCycle;
   const portDays = calls * p.portDaysPerCall + extraDays; // extraDays = weather waiting (berth-fuel burn, no port call fee)
   const cycleDays = cycleSeaDays + portDays;
   const vesselDays = cycles * cycleDays;
   const fleet = Math.max(1, Math.ceil(vesselDays / p.operatingDays));
-  const seaFuel = ((vessel.voyageTonPerDay || 0) + (vessel.ballastTonPerDay || 0)) / 2;
-  const fuelT = cycles * (cycleSeaDays * seaFuel + portDays * (vessel.berthTonPerDay || 0));
+  const ladenFuel = seaDaysByPhase ? seaDaysByPhase.laden * vessel.voyageTonPerDay : null;
+  const ballastFuel = seaDaysByPhase ? seaDaysByPhase.ballast * vessel.ballastTonPerDay : null;
+  const berthFuel = portDays * vessel.berthTonPerDay;
+  const seaFuel = seaDaysByPhase ? ladenFuel + ballastFuel : cycleSeaDays * (vessel.voyageTonPerDay + vessel.ballastTonPerDay) / 2;
+  const fuelT = cycles * (seaFuel + berthFuel);
   const fuelUsd = fuelT * p.fuelUsdPerTon;
   const portUsd = cycles * calls * p.portCallUsd;
   let capexUsd = 0, fixedUsd;
@@ -37,6 +52,12 @@ function shipCostCore({ vessel, totalM3, cycleSeaDays, calls, p, extraDays = 0 }
   }
   return {
     fleet, cycles, cycleDays, cycleSeaDays, vesselDays, fuelT, fuelUsd, portUsd, capexUsd, fixedUsd,
+    fuelBreakdown: seaDaysByPhase ? {
+      source: 'Vessel', pricing: 'single assumed fuel price', priceUsdPerTon: p.fuelUsdPerTon, cyclesPerYear: cycles,
+      laden: { daysPerCycle: seaDaysByPhase.laden, rateTonPerDay: vessel.voyageTonPerDay, tonPerCycle: ladenFuel, tonPerYear: ladenFuel * cycles },
+      ballast: { daysPerCycle: seaDaysByPhase.ballast, rateTonPerDay: vessel.ballastTonPerDay, tonPerCycle: ballastFuel, tonPerYear: ballastFuel * cycles },
+      berth: { daysPerCycle: portDays, rateTonPerDay: vessel.berthTonPerDay, tonPerCycle: berthFuel, tonPerYear: berthFuel * cycles },
+    } : null,
     annualUsd: fixedUsd + fuelUsd + portUsd,
     utilisation: Math.min(1, vesselDays / (fleet * p.operatingDays)),
   };

@@ -1,5 +1,5 @@
 'use strict';
-// Validation tests (no DB needed): node scripts/testLayered.js
+// Validation tests (konfigurasi model dibaca dari PostgreSQL; jalankan seed lebih dulu): node scripts/testLayered.js
 const assert = require('assert');
 const { bidirectionalAStar, referenceAStar } = require('../services/layered/gridRouter');
 const { RoutePool } = require('../services/layered/workerPool');
@@ -8,7 +8,7 @@ const { mulberry32 } = require('../services/layered/geo');
 const { solvePartition } = require('../services/layered/optimizer');
 const { accessOptions } = require('../services/layered/siteModel');
 const siteData = require('../services/layered/siteData');
-const { validateConfig } = require('../services/layered/configStore');
+const { getConfigSnapshot, validateConfig } = require('../services/layered/configStore');
 const { evaluateRC } = require('../services/layered/terminalModel');
 
 function randomGrid(w, h, density, seed) {
@@ -19,6 +19,7 @@ function randomGrid(w, h, density, seed) {
 }
 
 (async () => {
+  const base = (await getConfigSnapshot()).config;
   // 1. Route validity: bidirectional A* cost == reference A* cost
   let compared = 0;
   for (let seed = 1; seed <= 60; seed++) {
@@ -89,46 +90,47 @@ function randomGrid(w, h, density, seed) {
   console.log('PASS optimizer partition == brute force');
 
   // 5. Configuration snapshots stay isolated across concurrent runs
-  const changed = JSON.parse(JSON.stringify(siteData.DEFAULT_CONFIG));
+  const changed = structuredClone(base);
   changed.ASSUMPTIONS.fuelUsdPerTon = 1234;
   const snapshots = await Promise.all([
     siteData.withConfig(changed, 2, async () => {
       await new Promise((r) => setTimeout(r, 10));
       return { fuel: siteData.ASSUMPTIONS.fuelUsdPerTon, version: siteData.DATA_VERSION };
     }),
-    siteData.withConfig(siteData.DEFAULT_CONFIG, 1, async () => {
+    siteData.withConfig(base, 1, async () => {
       await new Promise((r) => setTimeout(r, 5));
       return { fuel: siteData.ASSUMPTIONS.fuelUsdPerTon, version: siteData.DATA_VERSION };
     }),
   ]);
   assert.deepStrictEqual(snapshots, [
-    { fuel: 1234, version: 'layered-db-v2' },
-    { fuel: siteData.DEFAULT_CONFIG.ASSUMPTIONS.fuelUsdPerTon, version: 'layered-db-v1' },
+    { fuel: 1234, version: 'supplychain-db-v2' },
+    { fuel: base.ASSUMPTIONS.fuelUsdPerTon, version: 'supplychain-db-v1' },
   ]);
   console.log('PASS database configuration snapshots isolated by async context');
 
   // 6. Database configuration has a complete, typed shape
-  assert.deepStrictEqual(validateConfig(siteData.DEFAULT_CONFIG), siteData.DEFAULT_CONFIG);
-  const invalidConfig = JSON.parse(JSON.stringify(siteData.DEFAULT_CONFIG));
-  delete invalidConfig.ASSUMPTIONS.tank;
-  assert.throws(() => validateConfig(invalidConfig), /tank is required/);
+  assert.doesNotThrow(() => validateConfig(base));
+  const invalidConfig = structuredClone(base);
+  delete invalidConfig.ASSUMPTIONS.finance;
+  assert.throws(() => validateConfig(invalidConfig), /finance/);
   console.log('PASS database configuration validation');
 
   // 7. Dredging OPEX applies to dredging works; marine OPEX is charged once for the jetty.
-  const costConfig = JSON.parse(JSON.stringify(siteData.DEFAULT_CONFIG));
+  const costConfig = structuredClone(base);
   costConfig.ASSUMPTIONS.jetty.marineOpexAnchor = { opexUsdYr: 3.07e6, capexUsd: 28.513128e6, exponent: 0.6 };
   const access = await siteData.withConfig(costConfig, 3, async () => accessOptions({
     site: { level: 'MS2', profile: [[0, 300], [10, 300]] }, dReq: 8, vesselCapacityM3: 20000,
   }));
   const level = costConfig.SITE_LEVELS.find((x) => x.id === 'MS2');
-  const marineOpex = 3.07e6 * (18e6 / 28.513128e6) ** 0.6 * level.opexX;
+  const band = costConfig.ASSUMPTIONS.jetty.lngcCostBands.find((x) => 20000 >= x.minCapacityM3 && 20000 < x.maxCapacityM3);
+  const marineOpex = 3.07e6 * (band.capexUsd / 28.513128e6) ** 0.6 * level.opexX;
   const dredgeOnlyOpex = access.options.dredging.dredgingWorksCapex * costConfig.ASSUMPTIONS.dredging.opexFrac * level.opexX;
   assert.ok(Math.abs(access.options.dredging.opex - marineOpex - dredgeOnlyOpex) < 1e-6);
   console.log('PASS dredging and marine OPEX are not double-counted');
 
   // 8. FSRU owned and chartered alternatives satisfy terminal constraints and never combine vessel CAPEX with charter TC.
-  const fsruConfig = JSON.parse(JSON.stringify(siteData.DEFAULT_CONFIG));
-  fsruConfig.ENGINEERING_REFERENCE_DATA.fsruAssets = [{
+  const fsruConfig = structuredClone(base);
+  fsruConfig.FSRU_ASSETS = [{
     id: 'test-fsru', name: 'Test FSRU', storageM3: 200000, sendoutMmscfd: 100,
     capexUsd: 100e6, capexBasisYear: 2022, totalOpexUsdDay: 10000, tcBaseUsdDay: 20000,
     draftM: null,
@@ -155,11 +157,31 @@ function randomGrid(w, h, density, seed) {
   assert.strictEqual(selectedVesselCost.opex, 7.3e6, 'charter must use annual TC without also adding owned OPEX');
   const infeasibleFsru = await siteData.withConfig(fsruConfig, 4, async () => evaluateRC({ ...fsruArgs, demandMmscfd: 101 }));
   assert.strictEqual(infeasibleFsru.feasible, false, 'FSRU sendout limit must be enforced');
-  const undersizedFsruConfig = JSON.parse(JSON.stringify(fsruConfig));
-  undersizedFsruConfig.ENGINEERING_REFERENCE_DATA.fsruAssets[0].storageM3 = 150000;
+  const undersizedFsruConfig = structuredClone(fsruConfig);
+  undersizedFsruConfig.FSRU_ASSETS[0].storageM3 = 150000;
   const undersizedFsru = await siteData.withConfig(undersizedFsruConfig, 4, async () => evaluateRC(fsruArgs));
   assert.strictEqual(undersizedFsru.feasible, false, 'FSRU must be able to receive one loaded LNGC cargo');
   console.log('PASS FSRU own/charter alternatives, storage/sendout constraints, and no double-counting');
+
+  // 9. RC-2 (FSU) tanpa trestle: biaya FSU milik sendiri + jetty + regas/pump tabel; kandidat FSU difilter storage.
+  const fsuConfig = structuredClone(base);
+  fsuConfig.FSU_CANDIDATES = [{ name: 'Test FSU', storageM3: 20000, capexUsd: 50e6, opexUsdYr: 3e6, scheduleGate: 'PASS' }];
+  const fsuArgs = { rc: fsuConfig.RC_DEFS.find((r) => r.receiver === 'FSU'), site: { level: 'MS1', shoreDistM: 300, profile: [[0, 300], [10, 300]] }, vessel: { capacityM3: 5000, draft: 6 }, dailyM3: 100, demandMmscfd: 3, analysisYear: 2030, inflationRate: 0.1 };
+  const fsuRes = await siteData.withConfig(fsuConfig, 5, async () => evaluateRC(fsuArgs));
+  assert.strictEqual(fsuRes.feasible, true);
+  assert.ok(!fsuRes.items.some((i) => /trestle|tank/i.test(i.name)), 'RC-2 tidak memakai trestle/LNG tank');
+  const fsuItem = fsuRes.items.find((i) => i.name === 'FSU vessel (owned)');
+  assert.strictEqual(fsuItem.capex, 50e6); assert.strictEqual(fsuItem.opex, 3e6);
+  assert.ok(fsuRes.items.some((i) => i.name === 'Regasification + pump' && i.source === 'RegasPumpCapex'));
+  const fsuTooBig = await siteData.withConfig(fsuConfig, 5, async () => evaluateRC({ ...fsuArgs, vessel: { capacityM3: 30000, draft: 8 }, dailyM3: 5000 }));
+  assert.strictEqual(fsuTooBig.feasible, false, 'storage FSU harus mencukupi');
+  const incompleteFsu = structuredClone(fsuConfig);
+  incompleteFsu.FSU_CANDIDATES[0].opexUsdYr = null;
+  assert.strictEqual((await siteData.withConfig(incompleteFsu, 5, async () => evaluateRC(fsuArgs))).feasible, false, 'OPEX FSU tidak boleh diasumsikan nol');
+  incompleteFsu.FSU_CANDIDATES[0].opexUsdYr = 3e6;
+  incompleteFsu.FSU_CANDIDATES[0].scheduleGate = null;
+  assert.strictEqual((await siteData.withConfig(incompleteFsu, 5, async () => evaluateRC(fsuArgs))).feasible, false, 'gate FSU harus PASS');
+  console.log('PASS RC-2 FSU (tanpa trestle, CAPEX/OPEX FSU, regas dari RegasPumpCapex, filter storage)');
 
   const refCurves = require('../services/layered/refCurves');
   const ref = await refCurves.load(true);
@@ -174,8 +196,27 @@ function randomGrid(w, h, density, seed) {
   const usd = refCurves.oruOrfCapexUsd(ref, 5, { idrPerUsd: 16000, analysisYear: 2025 });
   assert.ok(Math.abs(usd.totalUsd - 93253838026.09 / 16000) < 1, 'ORU already includes ORF metering (no double count)');
   assert.ok(Math.abs(usd.orfMeteringUsd - 22692013013.94 / 16000) < 1);
+  assert.strictEqual(usd.orfExtrapolated, false);
+  const orfBeyond = refCurves.oruOrfCapexUsd(ref, ref.orf[ref.orf.length - 1].cap * 2, { idrPerUsd: 16000, analysisYear: 2025 });
+  assert.strictEqual(orfBeyond.orfExtrapolated, true);
+  assert.ok(Math.abs(orfBeyond.orfMeteringUsd / (ref.orf[ref.orf.length - 1].idr / 16000) - 2 ** 0.6) < 1e-9);
   const later = refCurves.oruOrfCapexUsd(ref, 5, { idrPerUsd: 16000, analysisYear: 2027, inflation: 0.03 });
   assert.ok(Math.abs(later.totalUsd / usd.totalUsd - 1.03 ** 2) < 1e-9);
+  const { buildContext } = require('../services/layered/data');
+  const context = await siteData.withConfig(base, 5, () => buildContext({ analysisYear: 2025 }));
+  assert.ok(context.stops.length > 0, 'test requires at least one demand location');
+  for (const stop of context.stops) {
+    assert.strictEqual(context.orfCapexByStop[stop.id], context.orfDetailByStop[stop.id].orfMeteringUsd, 'RC must receive ORF only, not the combined ORU');
+  }
+  const firstStop = context.stops[0];
+  const rc1 = base.RC_DEFS.find((r) => r.id === 'RC-1');
+  const rc1Result = await siteData.withConfig(base, 5, () => evaluateRC({
+    rc: rc1, site: fsuArgs.site, vessel: fsuArgs.vessel, dailyM3: 100, demandMmscfd: 3,
+    orfCapexUsd: context.orfCapexByStop[firstStop.id], orfDetail: context.orfDetailByStop[firstStop.id],
+  }));
+  assert.strictEqual(rc1Result.items.find((item) => item.name === 'ORF').capex, context.orfDetailByStop[firstStop.id].orfMeteringUsd);
+  assert.strictEqual(rc1Result.items.find((item) => item.name === 'ORF').source, 'CapexCurvePoint ORF primary');
+  assert.ok(rc1Result.items.some((item) => item.name === 'Regasification + pump'));
   const conv1 = refCurves.fsruConversionCapexUsd(ref, 26600, { vessels: 1, idrPerUsd: 16000 });
   assert.strictEqual(conv1.column, 'poly2Idr');
   assert.ok(Math.abs(conv1.capexUsd - 2067477951799.89 / 16000) < 1);

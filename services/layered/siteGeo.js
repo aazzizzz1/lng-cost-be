@@ -56,7 +56,7 @@ async function getSiteConditions(loc, { fc = null, tideM = 1.5, currentKt = 0.5,
     const cls = classifySite({ ...base, lPerD });
     return {
       locationId: loc.id, name: loc.name, level: overrides.level || cls.level, classification: cls, profile,
-      shoreDistM: dp ? dp.shoreDistM : null, hs: base.hs, windKt: base.windKt, currentKt, tideM, zone,
+      shoreDistM: dp ? dp.shoreDistM : null, hs: base.hs, windKt: base.windKt, currentKt: base.currentKt, tideM: base.tideM, lPerD, zone,
       source: profile ? 'BATNAS' : 'default-level', resolutionM: dp ? dp.resolutionM : null,
     };
   });

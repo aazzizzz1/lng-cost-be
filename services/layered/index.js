@@ -24,9 +24,12 @@ const normParams = (b = {}) => {
     overrides: b.overrides ?? {}, rasterStride: Number(b.rasterStride) || 6, mcSamples: Math.min(10000, Math.max(200, Number(b.mcSamples) || 2000)), heatingValue: b.heatingValue ?? 1050,
     analysisYear: b.analysisYear == null ? new Date().getFullYear() : Number(b.analysisYear),
     inflationRate: b.inflationRate == null ? 0.03 : Number(b.inflationRate),
+    topologyMode: b.topologyMode ?? 'hybrid',
   };
+  if (!['hybrid', 'point-to-point', 'milk-run', 'hub-spoke'].includes(params.topologyMode)) throw Object.assign(new Error('topologyMode tidak valid'), { statusCode: 400 });
   if (!Number.isInteger(params.analysisYear) || params.analysisYear < 1900 || params.analysisYear > 2200) throw new Error('analysisYear must be an integer from 1900 through 2200');
   if (!Number.isFinite(params.inflationRate) || params.inflationRate < 0 || params.inflationRate > 1) throw new Error('inflationRate must be between 0 and 1');
+  if (params.fuelUsdPerTon != null && (!Number.isFinite(params.fuelUsdPerTon) || params.fuelUsdPerTon < 0)) throw new Error('fuelUsdPerTon must be a non-negative number');
   return params;
 };
 
@@ -41,12 +44,12 @@ async function prepare(body, profiler) {
     ownership: params.ownership, fuelUsdPerTon: params.fuelUsdPerTon ?? undefined,
     analysisYear: params.analysisYear, inflationRate: params.inflationRate,
   };
-  return { params, ctx: { ...ctx, fc, profiler, params: shipOver, topK: params.topK, overrides: params.overrides, rasterStride: params.rasterStride, pool: getPool() }, fc };
+  return { params, ctx: { ...ctx, fc, profiler, params: shipOver, topK: params.topK, topologyMode: params.topologyMode, overrides: params.overrides, rasterStride: params.rasterStride, pool: getPool() }, fc };
 }
 
 const finish = (profiler, extra = {}) => ({ ...profiler.snapshot(), caches: cacheReport(), pool: getPool().report(), ...extra });
 
-async function doLayer(layer, body, { configSnapshot } = {}) {
+async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
   const profiler = createProfiler();
   const runId = body.runId && runs.get(body.runId) ? body.runId : null;
   let rec = runId ? runs.get(runId) : null;
@@ -54,7 +57,14 @@ async function doLayer(layer, body, { configSnapshot } = {}) {
   if (rec) { prep = rec.prep; prep.ctx.profiler = profiler; } else { prep = await prepare(body, profiler); rec = { id: crypto.randomBytes(6).toString('hex'), prep, configSnapshot, l1: null, l2: null, l3: null, createdAt: Date.now() }; runs.set(rec.id, rec); }
   const ctx = prep.ctx;
   const done = [];
-  if (layer >= 1 && (layer === 1 || !rec.l1)) { rec.l1 = await runLayer1(ctx); rec.l2 = null; rec.l3 = null; done.push(1); }
+  if (layer >= 1 && (layer === 1 || !rec.l1)) {
+    rec.l1 = await runLayer1(ctx);
+    if (matrixCandidate) rec.l1.shortlist = [matrixCandidate];
+    rec.l2 = null; rec.l3 = null; done.push(1);
+  }
+  if (layer >= 3 && rec.l1.shortlist.some((candidate) => candidate.matrixSelection)) {
+    throw Object.assign(new Error('Handoff matriks hybrid belum mendukung Layer 3'), { statusCode: 422 });
+  }
   if (layer >= 2 && (layer === 2 || !rec.l2)) { rec.l2 = await runLayer2({ ...ctx, layer1: rec.l1 }); rec.l3 = null; done.push(2); }
   if (layer >= 3) { rec.l3 = await runLayer3({ ...ctx, layer1: rec.l1, layer2: rec.l2, params: { ...ctx.params, mcSamples: prep.params.mcSamples } }); done.push(3); }
   const metrics = finish(profiler, { dataVersion: S.DATA_VERSION, layersExecuted: done });
@@ -67,9 +77,9 @@ async function snapshotFor(body) {
   return existing?.configSnapshot || getConfigSnapshot();
 }
 
-const runLayer = async (n, body = {}) => {
+const runLayer = async (n, body = {}, { matrixCandidate } = {}) => {
   const configSnapshot = await snapshotFor(body);
-  return S.withConfig(configSnapshot.config, configSnapshot.version, () => doLayer(n, body, { configSnapshot }));
+  return S.withConfig(configSnapshot.config, configSnapshot.version, () => doLayer(n, body, { configSnapshot, matrixCandidate }));
 };
 const runAll = async (body) => {
   const request = body || {};

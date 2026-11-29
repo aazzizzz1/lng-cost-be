@@ -28,6 +28,12 @@ async function load(force = false) {
 }
 
 const LCV_MJ_PER_KG = { lng: 49.5, liquid: 42.7 };
+function shipEmissionFactorDetails(p) {
+  const fuelType = p?.fuelType?.trim().toUpperCase();
+  const lcv = fuelType === 'LNG' ? LCV_MJ_PER_KG.lng : ['HFO', 'MDO'].includes(fuelType) ? LCV_MJ_PER_KG.liquid : null;
+  if (!Number.isFinite(p?.ttwGhgGco2ePerMj) || p.ttwGhgGco2ePerMj <= 0 || lcv == null) return null;
+  return { factorTco2ePerTon: p.ttwGhgGco2ePerMj * lcv / 1000, lcvMjPerKg: lcv };
+}
 // Faktor emisi kapal (tCO2e per ton bahan bakar) = TtW GHG (gCO2e/MJ) x LCV (MJ/kg) / 1000; null bila data kapal tidak ada.
 function shipEmissionFactor(vesselName) {
   const p = cache?.data?.lngcByName?.get(String(vesselName || '').toLowerCase());
@@ -58,6 +64,7 @@ function oruOrfCapexUsd(ref, demandMmscfd, { idrPerUsd = DEFAULT_IDR_PER_USD, an
     oruUsd: oru ? oru.idr * f : 0, orfMeteringUsd: orf ? orf.idr * f : 0,
     totalUsd: basis.idr * f, orfIncludedInOru: Boolean(oru),
     oruModuleSet: oru?.moduleSet || null, oruCapacityMmscfd: oru?.cap || null, orfCapacityMmscfd: orf?.cap || null,
+    orfExtrapolated: Boolean(orf?.extrapolated),
   };
 }
 
@@ -78,4 +85,4 @@ function fsruConversionCapexUsd(ref, storageM3, { vessels = null, idrPerUsd = DE
   return { capexUsd: idr * yearFactor(analysisYear, inflation) / idrPerUsd, column: col };
 }
 
-module.exports = { load, peek: () => cache?.data || null, shipEmissionFactor, pickIdr, oruOrfCapexUsd, fsruConversionCapexUsd, DEFAULT_IDR_PER_USD, REF_YEAR };
+module.exports = { load, peek: () => cache?.data || null, shipEmissionFactor, shipEmissionFactorDetails, pickIdr, oruOrfCapexUsd, fsruConversionCapexUsd, DEFAULT_IDR_PER_USD, REF_YEAR };

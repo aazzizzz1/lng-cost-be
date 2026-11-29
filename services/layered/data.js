@@ -1,22 +1,35 @@
 'use strict';
 const prisma = require('../../config/db');
 const refCurves = require('./refCurves');
+const S = require('./siteData');
 
 const DEFAULT_DEMAND_BBTUD = 2.0;
 
 async function loadVessels() {
   const rows = await prisma.$queryRaw`
-    SELECT "id", "name", "capacityM3", "speedKnot", "rentPerDayUSD", "voyageTonPerDay",
-           "ballastTonPerDay", "berthTonPerDay", "lpp", "breadth", "draft", "depth",
-           "withBulb", "capexUSD", "gt", "dwt"
-    FROM "Vessel"
-    WHERE "eligibleForOptimization" = TRUE
-    ORDER BY "capacityM3" ASC
+    SELECT v."id", v."name", v."capacityM3", v."speedKnot", v."rentPerDayUSD", v."voyageTonPerDay",
+           v."ballastTonPerDay", v."berthTonPerDay", v."lpp", v."breadth", v."draft", v."depth",
+           v."withBulb", v."capexUSD", v."gt", v."dwt",
+           p."vesselName" AS "operatingVesselName", p."fuelType", p."engineTypeImo", p."ttwGhgGco2ePerMj",
+           p."maxTransferM3h", p."manoeuvreFuelTCall", p."borPctDay",
+           p."pilotMdoVoyageTDay", p."pilotMdoBallastTDay",
+           p."sourceFile", p."sourceSheet", p."sourceRow"
+    FROM "Vessel" v
+    LEFT JOIN "LngcOperatingParam" p ON p."vesselId" = v."id"
+    WHERE v."eligibleForOptimization" = TRUE
+    ORDER BY v."capacityM3" ASC
   `;
   return rows.map((v) => ({
     id: v.id, name: v.name, capacityM3: v.capacityM3, speedKnot: v.speedKnot || 14, rentPerDayUSD: v.rentPerDayUSD || 0,
-    voyageTonPerDay: v.voyageTonPerDay || 0, ballastTonPerDay: v.ballastTonPerDay || 0, berthTonPerDay: v.berthTonPerDay || 0,
+    voyageTonPerDay: v.voyageTonPerDay, ballastTonPerDay: v.ballastTonPerDay, berthTonPerDay: v.berthTonPerDay,
     lpp: v.lpp, breadth: v.breadth, draft: v.draft || 7, depth: v.depth, withBulb: v.withBulb, capexUSD: v.capexUSD || 0,
+    operatingData: v.operatingVesselName ? {
+      vesselName: v.operatingVesselName, fuelType: v.fuelType, engineTypeImo: v.engineTypeImo,
+      ttwGhgGco2ePerMj: v.ttwGhgGco2ePerMj,
+      maxTransferM3h: v.maxTransferM3h, manoeuvreFuelTCall: v.manoeuvreFuelTCall, borPctDay: v.borPctDay,
+      pilotMdoVoyageTDay: v.pilotMdoVoyageTDay, pilotMdoBallastTDay: v.pilotMdoBallastTDay,
+      sourceFile: v.sourceFile, sourceSheet: v.sourceSheet, sourceRow: v.sourceRow,
+    } : null,
   }));
 }
 
@@ -54,14 +67,15 @@ async function buildContext(body = {}) {
   const orfDetailByStop = {};
   const ref = await refCurves.load();
   const hv = body.heatingValue || 1050;
-  const fx = Number(body.idrPerUsd) || refCurves.DEFAULT_IDR_PER_USD;
+  const fx = body.idrPerUsd == null ? S.ASSUMPTIONS.fx.idrPerUsd : Number(body.idrPerUsd);
+  if (!Number.isFinite(fx) || fx <= 0) throw new Error('idrPerUsd must be a positive number');
   const analysisYear = Number(body.analysisYear) || new Date().getFullYear();
   stops.forEach((s) => {
     const mmscfd = (s.demandBbtud * 1000) / hv;
     const r = refCurves.oruOrfCapexUsd(ref, mmscfd, { idrPerUsd: fx, analysisYear, inflation: body.inflationRate ?? 0.03 });
-    if (r) { orfCapexByStop[s.id] = r.totalUsd; orfDetailByStop[s.id] = { ...r, demandMmscfd: mmscfd, idrPerUsd: fx }; return; }
-    const c = oru.capex(s.demandBbtud);
-    if (c) orfCapexByStop[s.id] = c;
+    if (!r || r.orfCapacityMmscfd == null) throw new Error(`Data CAPEX ORF tidak tersedia untuk ${s.name}`);
+    orfCapexByStop[s.id] = r.orfMeteringUsd;
+    orfDetailByStop[s.id] = { ...r, demandMmscfd: mmscfd, idrPerUsd: fx, analysisYear };
   });
   let pickVessels = vessels;
   if (Array.isArray(body.vesselNames) && body.vesselNames.length) pickVessels = vessels.filter((v) => body.vesselNames.includes(v.name));

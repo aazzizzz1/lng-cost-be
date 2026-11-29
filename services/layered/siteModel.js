@@ -24,9 +24,10 @@ function classifySite({ windKt, hs, currentKt, tideM, lPerD }) {
 }
 
 const levelById = (id) => levels().find((l) => l.id === id) || levels()[2];
+const isFloating = (receiver) => receiver === 'FSRU' || receiver === 'FSU';
 const effectiveLevel = (id, receiver) => {
   const l = levelById(id);
-  return receiver === 'FSRU' && S.FSRU_SITE_OVERRIDE[id] ? { ...l, ...S.FSRU_SITE_OVERRIDE[id] } : l;
+  return isFloating(receiver) && S.FSRU_SITE_OVERRIDE[id] ? { ...l, ...S.FSRU_SITE_OVERRIDE[id] } : l;
 };
 
 // Required trestle length (m) to reach depth `dReq` using a depth profile [[depthM, distM],...] or the level slope.
@@ -49,19 +50,19 @@ const offshorePipeCapex = (lengthM, e, dia = S.ASSUMPTIONS.pipelineDiameterIn) =
 
 function jettyCapexBase({ receiver, vesselCapacityM3, fsruStorageM3 }) {
   const jetty = S.ASSUMPTIONS.jetty;
-  if (receiver === 'FSRU' && jetty.fsruModuleCosts?.length) {
+  if (isFloating(receiver) && jetty.fsruModuleCosts?.length) {
     const storage = fsruStorageM3 || 170000;
     const row = jetty.fsruModuleCosts.find((x) => storage >= x.minStorageM3 && storage < x.maxStorageM3)
       || jetty.fsruModuleCosts[jetty.fsruModuleCosts.length - 1];
     return row.capexUsd;
   }
-  if (receiver !== 'FSRU' && jetty.lngcCostBands?.length) {
+  if (!isFloating(receiver) && jetty.lngcCostBands?.length) {
     const capacity = vesselCapacityM3 || 15000;
     const row = jetty.lngcCostBands.find((x) => capacity >= x.minCapacityM3 && capacity < x.maxCapacityM3)
       || jetty.lngcCostBands[jetty.lngcCostBands.length - 1];
     return row.capexUsd;
   }
-  return receiver === 'FSRU' ? jetty.fsruBaseUSD : jetty.lngcBaseUSD;
+  return isFloating(receiver) ? jetty.fsruBaseUSD : jetty.lngcBaseUSD;
 }
 
 function marineOpex(capexUsd, lvl) {
@@ -94,6 +95,7 @@ function accessOptions({ site, receiver = 'LNGC', dReq, material = 'steel', vess
   return {
     lengthM: L, dReq,
     options: {
+      jetty: mk('jetty', jettyCapex, jettyOpex, { jettyCapex }),
       trestle: mk('trestle+jetty', trestleCapex + jettyCapex, trestleOpex, { jettyCapex, trestleCapex }),
       offshore: mk('offshore pipeline+mooring', offshoreCapex, offshoreOpex, { pipeCapex, mooringCapex }),
       dredging: mk('dredging+jetty', dredgeCapex, dredgeOpex, { dredgingWorksCapex, jettyCapex }),

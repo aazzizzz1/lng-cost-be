@@ -247,18 +247,25 @@ function snapToWater(grid, idx, maxRing = 60, lab = null) {
   return null;
 }
 
-// Keep roughly every `everyNm` nautical miles so payloads stay small.
+// Retain every change in direction; straight runs may be split for sampling.
 function simplifyPath(grid, path, everyNm = 5) {
   if (path.length < 3) return path.map((i) => cellToLatLon(grid, i));
   const out = [cellToLatLon(grid, path[0])];
   let acc = 0;
+  let prevDr = null, prevDc = null;
   for (let i = 1; i < path.length; i++) {
     const r0 = (path[i - 1] / grid.width) | 0, c0 = path[i - 1] - r0 * grid.width;
     const r1 = (path[i] / grid.width) | 0, c1 = path[i] - r1 * grid.width;
+    const dr = r1 - r0, dc = c1 - c0;
+    if (prevDr !== null && (dr !== prevDr || dc !== prevDc)) {
+      out.push(cellToLatLon(grid, path[i - 1]));
+      acc = 0;
+    }
     acc += Math.hypot((c1 - c0) * grid.dxNm, (r1 - r0) * grid.dyNm);
     if (acc >= everyNm || i === path.length - 1) { out.push(cellToLatLon(grid, path[i])); acc = 0; }
+    prevDr = dr; prevDc = dc;
   }
-  return out;
+  return out.filter((p, i) => i === 0 || p[0] !== out[i - 1][0] || p[1] !== out[i - 1][1]);
 }
 
 module.exports = { MinHeap, bidirectionalAStar, referenceAStar, buildGrid, cellToLatLon, latLonToCell, snapToWater, labelComponents, simplifyPath, pathCost };

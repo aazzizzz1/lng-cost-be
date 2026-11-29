@@ -35,6 +35,8 @@ model User {
   capexRequestComments  CapexRequestComment[]
   capexRequestHistory   CapexRequestHistory[]
   notifications         Notification[]
+  ukcAssessments        UkcAssessment[]
+  portCallPlans         PortCallPlan[]
 }
 
 model Project {
@@ -237,6 +239,9 @@ model Vessel {
   capexUSD                Float? // Vessel acquisition CAPEX (USD)
   eligibleForOptimization Boolean             @default(true)
   spatialRouteCaches      SpatialRouteCache[]
+  ukcAssessments          UkcAssessment[]
+  portCallPlans           PortCallPlan[]
+  operatingParam          LngcOperatingParam?
   createdAt               DateTime            @default(now())
 }
 
@@ -285,6 +290,8 @@ model RegasModuleSpec {
 model LngcOperatingParam {
   id                 Int      @id @default(autoincrement())
   vesselName         String   @unique
+  vesselId           Int?     @unique
+  vessel             Vessel?  @relation(fields: [vesselId], references: [id], onDelete: SetNull)
   tier               String?
   engineTypeImo      String?
   propulsion         String?
@@ -307,6 +314,9 @@ model LngcOperatingParam {
   mblKn              Float?
   borPctDay          Float?
   note               String?
+  sourceFile         String?
+  sourceSheet        String?
+  sourceRow          Int?
   createdAt          DateTime @default(now())
 }
 
@@ -338,29 +348,219 @@ model SupplyChainRun {
   @@index([scenarioId])
 }
 
-model LayeredSupplyChainConfig {
-  id        String   @id @default("layered-supplychain")
-  version   Int      @default(1)
-  config    Json
-  updatedAt DateTime @updatedAt
-  updatedBy Int?
+// ===== LNG supply chain: data referensi & parameter model (diisi oleh `node prisma/seedLngSupplychain.js`) =====
+// Semua nilai kalkulasi dibaca dari tabel ini saat runtime; tidak ada kolom JSON.
+model SupplyChainSourceFile {
+  id                    Int      @id @default(autoincrement())
+  fileName              String   @unique
+  sha256                String
+  sheetCount            Int
+  excelErrorCells       Int      @default(0)
+  missingFormulaResults Int      @default(0)
+  importedAt            DateTime @default(now())
 }
 
-model LNGEngineeringReference {
-  id          String   @id
-  dataset     String
-  recordKey   String
-  name        String?
-  capacityM3  Float?
-  sourceFile  String
-  sourceSheet String
-  sourceRow   Int
-  data        Json
-  importedAt  DateTime @default(now())
+// Satu baris (id=1). `version` naik setiap seed dan menjadi kunci cache hasil kalkulasi.
+model SupplyChainDataVersion {
+  id       Int      @id @default(1)
+  version  Int      @default(1)
+  seededAt DateTime @default(now())
+  note     String?
+}
 
-  @@unique([dataset, recordKey])
-  @@index([dataset, name])
-  @@index([sourceFile, sourceSheet])
+// Parameter skalar model (asumsi [A], batas TOM, emisi, klasifikasi, biaya satuan trestle, dll).
+model ModelParameter {
+  id        Int     @id @default(autoincrement())
+  group     String
+  key       String
+  valueNum  Float?
+  valueText String?
+  unit      String?
+  basis     String?
+  source    String?
+
+  @@unique([group, key])
+}
+
+// Kelas kondisi site MS0..MS6 (sheet 80/81 jetty workbook). *Fsru* = nilai khusus matriks FSRU bila berbeda.
+model SiteCondition {
+  code             String @id
+  name             String
+  lngcClass        String
+  fsruClass        String
+  windKt           Float
+  hsM              Float
+  currentKt        Float
+  tideM            Float
+  lengthM          Float
+  depthM           Float
+  exposureClass    Int
+  geotechClass     Int
+  jettyCapexFactor Float
+  jettyOpexFactor  Float
+  trestleScenario  String
+  fsruWindKt       Float?
+  fsruHsM          Float?
+  fsruCurrentKt    Float?
+  fsruTideM        Float?
+  fsruLengthM      Float?
+  fsruDepthM       Float?
+  source           String?
+}
+
+model TrestleScenarioFactor {
+  code        String @id
+  capexFactor Float
+  opexFactor  Float
+  extraPileM  Float
+  source      String?
+}
+
+model JettyLngcCostBand {
+  type           String @id
+  minCapacityM3  Float
+  maxCapacityM3  Float
+  concept        String?
+  status         String?
+  capexUsd       Float
+  basis          String?
+  source         String?
+}
+
+model FsruModuleCost {
+  sizeClass        String @id
+  minStorageM3     Float
+  maxStorageM3     Float
+  capexUsd         Float
+  primaryBenchmark String?
+  topologySignal   String?
+  confidence       String?
+  source           String?
+}
+
+// FSRU_V2 (7).xlsx#Sheet1. Kolom *2022* sudah dinormalkan ke USD basis 2022 (dipakai kalkulasi);
+// assetCapexValueM/currency/capexBasisYear adalah nilai asli sumber (bisa EUR / basis kurs berbeda).
+model FsruAsset {
+  id                       Int     @id @default(autoincrement())
+  assetId                  String? @unique
+  name                     String  @unique
+  status                   String?
+  selectionRole            String?
+  storageM3                Float
+  sendoutMmscfd            Float?
+  draftM                   Float?
+  draftScreeningProxyM     Float?
+  assetCapexValueM         Float?
+  currency                 String?
+  capexBasis               String?
+  preferredCapex2022UsdM   Float?
+  preferredOpex2022UsdDay  Float?
+  tcLow2022UsdDay          Float?
+  tcBase2022UsdDay         Float?
+  tcHigh2022UsdDay         Float?
+  governingSourceIds       String?
+  lastVerified             String?
+  sourceFile               String
+  sourceSheet              String
+  sourceRow                Int
+
+  @@index([storageM3])
+}
+
+// LNG_Maritime_Decision_Engine_v6...xlsx#36_Live_FSU_FSRU_Sim — dipakai RC-2.
+model FsuCandidate {
+  id             Int     @id @default(autoincrement())
+  name           String  @unique
+  segment        String?
+  storageM3      Float
+  builtYear      Int?
+  propulsion     String?
+  totalCapexUsdM Float
+  annualOpexUsdM Float?
+  readyYear      Float?
+  scheduleGate   String?
+  costLowUsdM    Float?
+  costHighUsdM   Float?
+  caution        String?
+  sourceFile     String
+  sourceSheet    String
+  sourceRow      Int
+
+  @@index([storageM3])
+}
+
+// Database Trestle Pipeline Clean (1).xlsx#Database Trestle (skenario CAPEX trestle + pipa).
+model TrestleScenarioCapex {
+  id               Int     @id @default(autoincrement())
+  level            String
+  siteCondition    String?
+  depthM           Float
+  lengthM          Float
+  engineScenario   String?
+  slopeDeg         Float?
+  trestleFunction  String?
+  pileType         String?
+  pipelineFunction String?
+  diameterInch     Float?
+  upperUsd         Float?
+  pilingUsd        Float?
+  substructureUsd  Float?
+  totalTrestleUsd  Float
+  totalPipelineUsd Float
+  totalUsd         Float
+  pilePenetrationM Float?
+  installedPileM   Float?
+  sourceFile       String
+  sourceSheet      String
+  sourceRow        Int
+
+  @@index([level, depthM, lengthM])
+}
+
+// Jetty_Mooring_...Final01.xlsx sheet 80 (LNGC) dan 81 (FSRU): CAPEX/OPEX jetty+trestle per aset per level site.
+model SiteSensitivity {
+  id               Int     @id @default(autoincrement())
+  assetType        String
+  assetName        String
+  level            String
+  description      String?
+  typicalDesign    String?
+  jettyCapexUsdM   Float?
+  trestleCapexUsdM Float?
+  totalCapexUsdM   Float?
+  opexUsdMPerYear  Float?
+  gate             String?
+  sourceFile       String
+  sourceSheet      String
+  sourceRow        Int
+
+  @@unique([sourceSheet, sourceRow, level])
+  @@index([assetType, assetName, level])
+}
+
+// RC-1..RC-4 (konfigurasi receiving terminal yang ditetapkan).
+model ReceivingConfig {
+  code       String   @id
+  name       String
+  receiver   String
+  access     String
+  hasTank    Boolean
+  regas      String
+  sortOrder  Int
+  components String[]
+}
+
+// All Database Supply Chain.xlsx#Regas dan Pump (S:X): ORU = ORF + Regas/Pump (IDR).
+model RegasPumpCapex {
+  capacityMmscfd Float   @id
+  oruIdr         Float
+  orfIdr         Float
+  regasPumpIdr   Float
+  extrapolated   Boolean?
+  negative       Boolean?
+  sourceFile     String
+  sourceSheet    String
+  sourceRow      Int
 }
 
 // Kurva CAPEX referensi (ORU, ORF, pipa offshore/onshore). x = kapasitas/panjang, y = biaya/harga satuan.
@@ -420,8 +620,97 @@ model Location {
   province  String? // Provinsi lokasi
   year      Int      @default(2022) // Tahun referensi data
   createdAt DateTime @default(now())
+  ukcAssessments UkcAssessment[]
+  portCallPlans PortCallPlan[]
 
   @@index([type])
+}
+
+// User-supplied, point-specific screening evidence; not a navigation clearance.
+model UkcAssessment {
+  id                    Int      @id @default(autoincrement())
+  userId                Int?
+  user                  User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  locationId            Int
+  location              Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  vesselId              Int
+  vessel                Vessel   @relation(fields: [vesselId], references: [id], onDelete: Restrict)
+  createdAt             DateTime @default(now())
+  observationTime       DateTime
+  datum                 String
+  bottomType            String
+  depthSource           String
+  waterSource           String
+  vesselSource          String
+  allowanceSource       String
+  bottomSource          String
+  datumConfirmed        Boolean
+  allowancesSeparate    Boolean
+  chartDepthM           Float
+  waterLevelM           Float
+  actualDraftM          Float
+  squatM                Float
+  motionM               Float
+  otherAllowanceM       Float
+  uncertaintyM          Float
+  minimumUkcM           Float
+  bottomAllowanceM      Float
+  availableUkcM         Float
+  requiredUkcM          Float
+  marginM               Float
+  result                String
+
+  @@index([userId, createdAt])
+}
+
+// User-supplied single-call planning record, not an operational clearance.
+model PortCallPlan {
+  id                    Int      @id @default(autoincrement())
+  userId                Int?
+  user                  User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  locationId            Int
+  location              Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  vesselId              Int
+  vessel                Vessel   @relation(fields: [vesselId], references: [id], onDelete: Restrict)
+  createdAt             DateTime @default(now())
+  transferType          String
+  primaryRole           String
+  counterpartName       String?
+  arrivalAt             DateTime
+  counterpartArrivalAt  DateTime?
+  resourcesReadyAt      DateTime
+  startAt               DateTime
+  departureAt           DateTime
+  primaryWaitHours      Float
+  counterpartWaitHours  Float?
+  volumeM3              Float
+  senderAvailableM3     Float
+  receiverFreeM3        Float
+  senderRateM3h         Float
+  receiverRateM3h       Float
+  pathRateM3h           Float
+  effectiveRateM3h      Float
+  transferHours         Float
+  durationSource        String
+  transferSource        String
+  readinessSource       String
+  status                String
+  stages                PortCallStage[]
+
+  @@index([userId, createdAt])
+}
+
+model PortCallStage {
+  id         Int          @id @default(autoincrement())
+  planId     Int
+  plan       PortCallPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  sequence   Int
+  kind       String
+  startAt    DateTime
+  endAt      DateTime
+  hours      Float
+
+  @@unique([planId, sequence])
 }
 
 model RiskMatrix {

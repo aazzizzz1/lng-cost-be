@@ -6,6 +6,7 @@
 //   Layer 2: weather-aware re-run of the shortlist (legacy engine + Copernicus + bidirectional A*) plus TOM / dynamic inventory.
 //   Layer 3: emissions, Monte Carlo, ranking and the playable cheapest-voyage simulation.
 const prisma = require('../config/db');
+const crypto = require('crypto');
 const runCtrl = require('../controllers/supplychainRun.controller');
 const { validateSupplyChainInput } = require('../middlewares/supplychain.middleware');
 const S = require('./layered/siteData');
@@ -16,22 +17,35 @@ const { getConfigSnapshot } = require('./layered/configStore');
 const { getSiteConditions } = require('./layered/siteGeo');
 const { criticalPoint, levelById } = require('./layered/siteModel');
 const { evaluateRC } = require('./layered/terminalModel');
+const refCurves = require('./layered/refCurves');
+const { reconcileReceivingCost } = require('./layered/costReconciliation');
+const { historicalExtremes } = require('./layered/weatherHistory');
+const { historicalSiteWeather } = require('./layered/historicalSiteWeather');
+const { validateHybridMatrixInput, buildLegacyHybridMatrix, matrixCandidateForLayer2 } = require('./layered/legacyHybridMatrix');
+const { evaluateScheduleLayer2 } = require('./layered/scheduleLayer2');
 
 const SECTIONS = ['II.1', 'II.2', 'II.3', 'II.4', 'II.5', 'II.6', 'II.7', 'II.8'];
 const WEATHER_RISK_CODE = 'R22'; // "Cuaca buruk"
 const MAX_TOPOLOGY_COMPARE = 5;
 const runs = new Map();
 
-const callRun = (body) => new Promise((resolve) => {
-  const res = {
-    statusCode: 200,
-    status(c) { this.statusCode = c; return this; },
-    json(o) { resolve({ status: this.statusCode, body: o }); },
-  };
-  const req = { body: JSON.parse(JSON.stringify(body)), params: {}, headers: {} };
-  // same path as POST /run: middleware normalizes the body and derives runKey, then the unchanged engine controller runs
-  validateSupplyChainInput(req, res, () => runCtrl.runUnified(req, res));
-});
+const callRun = async (body) => {
+  const version = await prisma.supplyChainDataVersion.findUnique({ where: { id: 1 }, select: { version: true } });
+  if (!version) throw Object.assign(new Error('Data supply chain belum di-seed'), { statusCode: 503 });
+  return new Promise((resolve) => {
+    const res = {
+      statusCode: 200,
+      status(c) { this.statusCode = c; return this; },
+      json(o) { resolve({ status: this.statusCode, body: o }); },
+    };
+    const req = { body: JSON.parse(JSON.stringify(body)), params: {}, headers: {} };
+    // Same validation as /run, but isolate layered results by engine/data version.
+    validateSupplyChainInput(req, res, () => {
+      req.runKey = crypto.createHash('sha256').update(`${req.runKey}|receiving-origin-route-components-4|data-${version.version}`).digest('hex');
+      runCtrl.runUnified(req, res);
+    });
+  });
+};
 
 const TOPOLOGIES = ['point-to-point', 'milk-run', 'hub-spoke'];
 const sumOf = (arr, f) => arr.reduce((s, x) => s + (Number(f(x)) || 0), 0);
@@ -55,6 +69,10 @@ function mergeP2P(outs, dems) {
     };
     for (const key of Object.keys(parts[0])) {
       if (/(^|_)(Jetty|Trestle) (CAPEX \(USD\)|OPEX \(USD\/year\))$/.test(key)) row[key] = sumOf(parts, (p) => p[key]);
+    }
+    for (const key of ['Receiving CAPEX (USD)', 'Receiving OPEX (USD/year)', 'Origin CAPEX (USD)', 'Origin OPEX (USD/year)']) {
+      if (parts.some((p) => !Number.isFinite(p[key]))) throw new Error(`Rincian ${key} tidak tersedia untuk P2P`);
+      row[key] = parts.reduce((sum, p) => sum + p[key], 0);
     }
     parts.slice(0, 5).forEach((p, k) => {
       row[`V${k + 1}_Nama Kapal`] = p['Nama Kapal'];
@@ -97,16 +115,14 @@ function riskFor(code, allCodes, custom) {
 const hasSelections = (risk) => risk?.selections && Object.values(risk.selections).some((v) => Array.isArray(v) && v.length);
 
 function summarizeRow(row, pyears) {
-  const sumKeys = (re) => Object.entries(row).reduce((s, [k, v]) => (re.test(k) && typeof v === 'number' ? s + v : s), 0);
   const capex = pickRow(row, ['Total CAPEX (USD)', 'System CAPEX (USD)']);
   const opex = pickRow(row, ['Total OPEX (USD/year)', 'System OPEX (USD/year)']);
-  const terminalCapex = sumKeys(/(^|_)(Jetty|Trestle) CAPEX \(USD\)$/);
-  const terminalOpex = sumKeys(/(^|_)(Jetty|Trestle) OPEX \(USD\/year\)$/);
   const vessel = row['Nama Kapal'] || [row['M_Nama Kapal'], row['F1_Nama Kapal']].filter(Boolean).join(' -> ');
   return {
     vessel, route: row.Rute || row.route || row.M_Rute, draft: row['Draft (m)'] ?? row['M_Draft (m)'] ?? null,
     capexUsd: capex, opexUsdYr: opex, annualUsd: capex / pyears + opex,
-    engineTerminalAnnualUsd: terminalCapex / pyears + terminalOpex,
+    engineReceivingCapexUsd: row['Receiving CAPEX (USD)'], engineReceivingOpexUsdYr: row['Receiving OPEX (USD/year)'],
+    engineOriginCapexUsd: row['Origin CAPEX (USD)'], engineOriginOpexUsdYr: row['Origin OPEX (USD/year)'],
     costUsdMmbtu: pickRow(row, ['Total Cost (USD/MMBTU)', 'Total Cost USD/MMBTU', 'System Cost (USD/MMBTU)']),
     capexUsdMmbtu: pickRow(row, ['Total CAPEX USD/MMBTU']), opexUsdMmbtu: pickRow(row, ['Total OPEX (USD/MMBTU)']),
     distanceNm: pickRow(row, ['Total Jarak (NM)', 'M_Total Jarak (NM)']), speedKnot: pickRow(row, ['Speed (knot)', 'M_Speed (knot)']),
@@ -115,17 +131,36 @@ function summarizeRow(row, pyears) {
 
 async function loadScope(body) {
   const names = [...(body.locations || [])];
-  const rows = await prisma.location.findMany({ where: { name: { in: [body.terminal, ...names].filter(Boolean) } } });
-  const byName = new Map(rows.map((r) => [r.name, r]));
   const terminalName = Array.isArray(body.terminal) ? body.terminal[0] : body.terminal;
+  const rows = await prisma.location.findMany({ where: { name: { in: [terminalName, ...names].filter(Boolean) } } });
+  const byName = new Map(rows.map((r) => [r.name, r]));
   return { byName, terminal: byName.get(terminalName), stops: names.map((n) => byName.get(n)).filter(Boolean) };
 }
 
 async function layer1(body) {
+  const snap = await getConfigSnapshot();
+  return S.withConfig(snap.config, snap.version, () => layer1Inner(body, snap));
+}
+
+async function layer1Inner(body, snap) {
   const pyears = Number(body.params?.Penyaluran) || 20;
   const demandOf = (n) => Number(body.demand?.[n]) || 0;
+  const historyEnabled = body.historicalWeatherRadiusKm != null;
+  const historyRadius = Number(body.historicalWeatherRadiusKm);
+  if (historyEnabled && (body.historicalWeatherRadiusKm === '' || !Number.isFinite(historyRadius) || historyRadius <= 0 || historyRadius > 100)) {
+    throw Object.assign(new Error('Radius cuaca historis harus lebih dari 0 dan paling besar 100 km'), { statusCode: 400 });
+  }
   const totalBbtud = (body.locations || []).reduce((s, n) => s + demandOf(n), 0);
   if (!totalBbtud) throw Object.assign(new Error('demand per lokasi wajib diisi'), { statusCode: 400 });
+  const hybridMatrixConfig = validateHybridMatrixInput(body.hybridMatrix, body.locations || []);
+  if (hybridMatrixConfig && body.topologyMode && body.topologyMode !== 'hybrid') {
+    throw Object.assign(new Error('Matriks hybrid gabungan memerlukan topologyMode hybrid'), { statusCode: 400 });
+  }
+  if (hybridMatrixConfig && (!Number.isFinite(Number(body.params?.Penyaluran)) || Number(body.params.Penyaluran) <= 0 ||
+      new Set(body.locations).size !== body.locations.length ||
+      body.locations.some((name) => !Number.isFinite(Number(body.demand?.[name])) || Number(body.demand[name]) <= 0))) {
+    throw Object.assign(new Error('Matriks hybrid memerlukan demand positif tiap lokasi berbeda dan periode penyaluran positif'), { statusCode: 400 });
+  }
 
   const riskRows = await prisma.riskMatrix.findMany({ select: { riskCode: true } });
   const allCodes = riskRows.map((r) => r.riskCode);
@@ -137,6 +172,7 @@ async function layer1(body) {
     ...(custom ? [{ id: 'SC-CUSTOM', name: 'Risiko pilihan modal' }] : []),
   ];
   const n = (body.locations || []).length;
+  if (body.topologyMode === 'hub-spoke' && n < 2) throw Object.assign(new Error('Hub-spoke memerlukan minimal dua lokasi penerima'), { statusCode: 400 });
   // topologyMode: point-to-point | milk-run | hub-spoke | hybrid (compare all, keep the cheapest per SC)
   const mode = TOPOLOGIES.includes(body.topologyMode) ? body.topologyMode : 'hybrid';
   const topologies = n === 1 ? ['milk-run'] : mode === 'hybrid' ? TOPOLOGIES : [mode];
@@ -171,35 +207,56 @@ async function layer1(body) {
   }).filter(Boolean);
 
   // CP2 + CP3 : site level MS0..MS6 x RC-1..RC-4 for each demand point, reference vessel = best of SC0
-  const snap = await getConfigSnapshot();
-  return S.withConfig(snap.config, snap.version, async () => {
+  return (async () => {
     const scope = await loadScope(body);
+    if (historyEnabled && scope.stops.length !== (body.locations || []).length) {
+      throw Object.assign(new Error('Semua lokasi penerima harus tersedia di database untuk analisis cuaca historis'), { statusCode: 400 });
+    }
     let fc = null;
-    try { fc = await F.loadScenarios({ days: Number(body.forecastDays) || 30 }); } catch (_) { fc = null; }
+    if (!historyEnabled) {
+      try { fc = await F.loadScenarios({ days: Number(body.forecastDays) || 30 }); } catch (_) { fc = null; }
+    }
     const refName = String(hybrid.find((h) => h.sc === 'SC0')?.vessel || okRows[0].top[0].vessel).split(/ -> | \+ /)[0];
     const refV = await prisma.vessel.findFirst({ where: { name: refName } });
+    if (!refV) throw Object.assign(new Error(`Kapal referensi tidak ditemukan: ${refName}`), { statusCode: 422 });
     const vessel = {
       name: refV.name, capacityM3: refV.capacityM3, draft: refV.draft || 8, speedKnot: refV.speedKnot,
     };
     const hv = Number(body.params?.heating_value) || 1050;
     const ctxYear = { analysisYear: body.params?.analysis_year, inflationRate: body.params?.inflation_rate };
+    const ref = await refCurves.load(true);
+    const fx = S.ASSUMPTIONS.fx.idrPerUsd;
     const sites = [];
+    const siteCosts = new Map();
     for (const loc of scope.stops) {
-      const site = await getSiteConditions({ id: loc.id, name: loc.name, latitude: loc.latitude, longitude: loc.longitude }, { fc });
+      const history = historyEnabled ? await historicalExtremes({ locationId: loc.id, radiusKm: historyRadius }) : null;
+      const weatherOverrides = history ? historicalSiteWeather(history, S.SITE_LEVELS, loc.name) : {};
+      const site = await getSiteConditions({ id: loc.id, name: loc.name, latitude: loc.latitude, longitude: loc.longitude }, { fc: history ? null : fc, overrides: weatherOverrides });
+      if (historyEnabled) {
+        const chosenLevel = body.infraByLocation?.[loc.name]?.level || site.level;
+        if (!LV.some((l) => l.id === chosenLevel)) {
+          throw Object.assign(new Error(`Level ${chosenLevel} untuk ${loc.name} tidak termasuk filter siteLevels`), { statusCode: 400 });
+        }
+      }
       const bbtud = demandOf(loc.name);
       const dailyM3 = (bbtud * 1000) / S.ASSUMPTIONS.lngEnergyMmbtuPerM3;
       const mmscfd = (bbtud * 1000) / hv;
+      const analysisYear = ctxYear.analysisYear ?? new Date().getFullYear();
+      const orf = refCurves.oruOrfCapexUsd(ref, mmscfd, { idrPerUsd: fx, analysisYear, inflation: ctxYear.inflationRate ?? 0.03 });
+      if (!orf || orf.orfCapacityMmscfd == null) throw new Error(`Data CAPEX ORF tidak tersedia untuk ${loc.name}`);
+      const orfDetail = { ...orf, idrPerUsd: fx, analysisYear };
+      siteCosts.set(loc.name, { dailyM3, mmscfd, orfDetail });
       const dReq = vessel.draft + 2;
-      const critical = ['LNGC', 'FSRU'].map((rcv) => criticalPoint({
-        name: loc.name, site, dReq: rcv === 'FSRU' ? Math.max(dReq, 11) : dReq, receiver: rcv, vesselCapacityM3: vessel.capacityM3,
+      const critical = ['LNGC', 'FSRU', 'FSU'].map((rcv) => criticalPoint({
+        name: loc.name, site, dReq: rcv !== 'LNGC' ? Math.max(dReq, 11) : dReq, receiver: rcv, vesselCapacityM3: vessel.capacityM3,
       }));
       const levels = LV.map((lv) => {
         const forced = { level: lv.id, profile: null };
         const rcs = RCD.map((rc) => {
-          const r = evaluateRC({ site: forced, vessel, dailyM3, demandMmscfd: mmscfd, rc, ...ctxYear });
+          const r = evaluateRC({ site: forced, vessel, dailyM3, demandMmscfd: mmscfd, rc, orfCapexUsd: orf.orfMeteringUsd, orfDetail, ...ctxYear });
           return r.feasible
             ? { rc: rc.id, name: rc.name, receiver: rc.receiver, capexUsd: r.capexUsd, opexUsdYr: r.opexUsdYr, annualUsd: r.annualUsd,
-              items: r.items, requiredLengthM: r.requiredLengthM, storageM3: r.storageM3, fsruCostMode: r.fsruCostMode || null, fsruAssetName: r.fsruAssetName || null,
+              items: r.items, requiredLengthM: r.requiredLengthM, storageM3: r.storageM3, fsruCostMode: r.fsruCostMode || null, fsruAssetName: r.fsruAssetName || null, fsuName: r.fsuName || null,
               fsruCostAlternatives: r.fsruCostAlternatives || null }
             : { rc: rc.id, name: rc.name, receiver: rc.receiver, feasible: false, reason: r.reason };
         });
@@ -207,12 +264,32 @@ async function layer1(body) {
       });
       sites.push({
         locationId: loc.id, name: loc.name, demandBbtud: bbtud,
-        detected: { level: site.level, levelName: levelById(site.level).name, hsM: site.hs, windKt: site.windKt, source: site.source, confidence: site.classification?.confidence },
+        detected: { level: site.level, levelName: levelById(site.level).name, hsM: site.hs, windKt: site.windKt, currentKt: site.currentKt, tideM: site.tideM, lPerD: site.lPerD, source: site.source, confidence: site.classification?.confidence, weatherBasis: history ? 'historical-maxima' : (fc ? 'forecast-p90' : 'default'), history },
         critical, levels,
       });
     }
 
-    // matrix SC x MS x RC (system annual cost, engine terminal jetty/trestle swapped for RC cost to avoid double counting)
+    let combinedHybridMatrix = null;
+    if (hybridMatrixConfig) {
+      if (scope.stops.length !== n || (Array.isArray(body.terminal) && body.terminal.length !== 1)) {
+        throw Object.assign(new Error('Matriks hybrid memerlukan satu terminal dan lokasi penerima yang lengkap di database'), { statusCode: 400 });
+      }
+      const { weatherTimestamp: _w, weatherEnabled: _we, ...nominal } = body;
+      const vessels = await prisma.vessel.findMany({ where: { eligibleForOptimization: true } });
+      combinedHybridMatrix = await buildLegacyHybridMatrix({
+        config: hybridMatrixConfig, body, scenarios: scDefs, levels: LV, rcDefs: RCD, years: pyears, siteCosts, vessels,
+        runSubset: async (sc, method, members) => {
+          const risk = riskFor(sc, allCodes, custom);
+          const result = await runEngine({
+            ...nominal, locations: members, demand: Object.fromEntries(members.map((name) => [name, body.demand[name]])),
+            numVessels: 1, risk: risk || undefined, screening: true,
+          }, method);
+          return { ...result, rows: result.status === 200 ? mainTable(result.body.tables) : [] };
+        },
+      });
+    }
+
+    // Replace receiver-side engine costs only; preserve loading-terminal and shipping costs.
     const denom = totalBbtud * 1000 * 365;
     const matrix = [];
     for (const h of hybrid) {
@@ -227,11 +304,18 @@ async function layer1(body) {
             rcAnnual += r.annualUsd; capex += r.capexUsd; opex += r.opexUsdYr;
           }
           if (!feasible) { matrix.push({ sc: h.sc, level: lv.id, rc: rcDef.id, feasible: false }); continue; }
-          const annual = top.annualUsd - top.engineTerminalAnnualUsd + rcAnnual;
+          const reconciliation = reconcileReceivingCost({
+            totalCapex: top.capexUsd, totalOpex: top.opexUsdYr,
+            receivingCapex: top.engineReceivingCapexUsd, receivingOpex: top.engineReceivingOpexUsdYr,
+            years: pyears, newReceivingAnnual: rcAnnual,
+          });
           matrix.push({
             sc: h.sc, topology: h.bestTopology, vessel: top.vessel, level: lv.id, rc: rcDef.id, feasible: true,
             terminalCapexUsd: capex, terminalOpexUsdYr: opex, terminalAnnualUsd: rcAnnual,
-            engineNetAnnualUsd: top.annualUsd - top.engineTerminalAnnualUsd, totalAnnualUsd: annual, costUsdMmbtu: annual / denom,
+            engineReceivingCapexUsd: top.engineReceivingCapexUsd, engineReceivingOpexUsdYr: top.engineReceivingOpexUsdYr,
+            engineReceivingAnnualUsd: reconciliation.engineReceivingAnnual, engineNetAnnualUsd: reconciliation.engineNetAnnual,
+            totalAnnualUsd: reconciliation.totalAnnual, costUsdMmbtu: reconciliation.totalAnnual / denom,
+            rcRiskApplied: false,
           });
         }
       }
@@ -260,6 +344,11 @@ async function layer1(body) {
       };
     });
 
+    const currentVersion = await prisma.supplyChainDataVersion.findUnique({ where: { id: 1 }, select: { version: true } });
+    if (!currentVersion || currentVersion.version !== snap.version) {
+      throw Object.assign(new Error('Data supply chain berubah selama perhitungan; jalankan kembali Layer 1'), { statusCode: 409 });
+    }
+
     return {
       infraPlan,
       criticalPoints: {
@@ -267,24 +356,38 @@ async function layer1(body) {
         cp2_site: { description: 'MS0..MS6 : trestle vs offshore pipeline vs dredging; breakeven panjang trestle', sites },
         cp3_receiving: { description: 'RC-1..RC-4 per level site', bestByLevel, rcFlips: flips },
       },
-      matrix, shortlist: shortlist.slice(0, Math.max(3, Math.min(10, Number(body.topK) || 5))),
+      matrix, combinedHybridMatrix, shortlist: shortlist.slice(0, Math.max(3, Math.min(10, Number(body.topK) || 5))),
       referenceVessel: vessel, dataVersion: S.DATA_VERSION, configVersion: snap.version,
       locations: [scope.terminal, ...scope.stops].filter(Boolean).map((l) => ({ id: l.id, name: l.name, type: l.type, latitude: l.latitude, longitude: l.longitude })),
     };
-  });
+  })();
 }
 
 // Map legacy location names to layered ids so TOM / inventory / emissions reuse the same locations.
-async function layeredBody(body, shortlist) {
+async function layeredBody(body, shortlist, infraPlan = []) {
   const scope = await loadScope(body);
+  const names = body.locations || [];
+  if (!scope.terminal || !Array.isArray(names) || !names.length || names.length > 10 || new Set(names).size !== names.length ||
+      scope.stops.length !== names.length || scope.stops.some((stop) => stop.type !== 'plant' || stop.id === scope.terminal.id)) {
+    throw Object.assign(new Error('Sub-engine memerlukan terminal valid dan 1–10 lokasi plant berbeda yang tersedia di database'), { statusCode: 422 });
+  }
+  if (scope.stops.some((stop) => !Number.isFinite(Number(body.demand?.[stop.name])) || Number(body.demand?.[stop.name]) <= 0)) {
+    throw Object.assign(new Error('Demand positif wajib diisi untuk setiap lokasi sub-engine'), { statusCode: 422 });
+  }
   const demands = {};
   scope.stops.forEach((s) => { demands[s.id] = Number(body.demand?.[s.name]) || undefined; });
   const overrides = {};
-  for (const s of scope.stops) { const o = body.infraByLocation?.[s.name]; if (o && (o.level || o.rc)) overrides[s.id] = { ...(o.level ? { level: o.level } : {}), ...(o.rc ? { rc: o.rc } : {}) }; }
+  for (const s of scope.stops) {
+    const o = body.infraByLocation?.[s.name] || {};
+    const level = o.level || (body.historicalWeatherRadiusKm != null ? infraPlan.find((p) => p.name === s.name)?.level : null);
+    if (level || o.rc) overrides[s.id] = { ...(level ? { level } : {}), ...(o.rc ? { rc: o.rc } : {}) };
+  }
   return {
     sourceId: scope.terminal?.id, stopIds: scope.stops.map((s) => s.id), demands, vesselNames: shortlist.map((s) => s.vessel), overrides,
     topK: body.topK, forecastDays: body.forecastDays, mcSamples: body.mcSamples,
+    topologyMode: body.topologyMode || 'hybrid',
     analysisYear: body.params?.analysis_year, inflationRate: body.params?.inflation_rate, heatingValue: body.params?.heating_value,
+    fuelUsdPerTon: body.layer2FuelUsdPerTon,
     ownership: 'charter',
   };
 }
@@ -322,34 +425,74 @@ async function weatherRerun(body, l1) {
 }
 
 async function runLayers(upTo, body = {}) {
-  const key = body.runId && runs.get(body.runId) ? body.runId : null;
-  const rec = key ? runs.get(key) : { id: `sc${Date.now().toString(36)}`, l1: null, l2: null, l3: null, body };
-  if (!key) runs.set(rec.id, rec);
+  const key = body.runId || null;
+  if (key && !runs.has(key)) throw Object.assign(new Error('Hasil run kedaluwarsa atau tidak ditemukan; jalankan kembali Layer 1'), { statusCode: 409 });
+  const rec = key ? runs.get(key) : { id: `sc${crypto.randomBytes(12).toString('hex')}`, l1: null, l2: null, l3: null, body };
   const base = key ? rec.body : body;
+  const matrixSelection = base.hybridMatrix?.enabled && base.hybridMatrix?.useForLayer2 ? base.hybridMatrix : null;
+  if (matrixSelection && upTo >= 3) throw Object.assign(new Error('Handoff matriks hybrid saat ini hanya mendukung Layer 1 dan 2; Layer 3 menggunakan basis annualisasi berbeda'), { statusCode: 422 });
+  if (matrixSelection && TOPOLOGIES.includes(base.topologyMode)) throw Object.assign(new Error('Handoff matriks memerlukan mode topologi hybrid'), { statusCode: 400 });
   const done = [];
   if (!rec.l1 || upTo === 1) {
-    rec.l1 = await layer1(base); rec.l2 = null; rec.l3 = null; done.push(1);
+    const l1 = await layer1(base);
+    const hybridMode = !TOPOLOGIES.includes(base.topologyMode);
+    let layeredRunId = null;
+    if (hybridMode) {
+      let candidate = null, subBody;
+      if (matrixSelection) {
+        candidate = matrixCandidateForLayer2(l1.combinedHybridMatrix, matrixSelection, await loadScope(base));
+        const names = [...new Set(candidate.clusters.flatMap((cluster) => cluster.legs.map((leg) => leg.vessel)))];
+        subBody = await layeredBody(base, names.map((vessel) => ({ vessel })), l1.infraPlan);
+        for (const id of subBody.stopIds) subBody.overrides[id] = { level: matrixSelection.level, rc: matrixSelection.rc };
+        l1.matrixHandoff = candidate;
+      } else subBody = await layeredBody(base, l1.shortlist, l1.infraPlan);
+      const lay = await L.runLayer(1, subBody, { matrixCandidate: candidate });
+      if (lay.metrics.dataVersion !== l1.dataVersion) throw Object.assign(new Error('Data supply chain berubah selama Layer 1; jalankan kembali'), { statusCode: 409 });
+      layeredRunId = lay.runId;
+      l1.layeredHybrid = {
+        hybrid: lay.layer1.hybrid, shortlist: lay.layer1.shortlist,
+        optimizer: lay.layer1.optimizer, assumptions: lay.layer1.assumptions,
+      };
+    }
     // Layer 1 also returns route + port info for the top 3 screened vessels (nominal weather) for the shared map
-    const top3 = rec.l1.shortlist.slice(0, 3).map((s) => s.vessel);
-    try { rec.l1.view = (await engineView(base, rec.l1, { weather: false, vessels: top3 })).out; }
-    catch (e) { rec.l1.viewError = e.message; }
+    const top3 = l1.shortlist.slice(0, 3).map((s) => s.vessel);
+    try { l1.view = (await engineView(base, l1, { weather: false, vessels: top3 })).out; }
+    catch (e) { l1.viewError = e.message; }
+    rec.l1 = l1; rec.layeredRunId = layeredRunId; rec.l2 = null; rec.l3 = null; done.push(1);
   }
   if (upTo >= 2 && (!rec.l2 || upTo === 2)) {
-    const engine = await weatherRerun(base, rec.l1);
-    const lb = await layeredBody(base, rec.l1.shortlist);
-    const lay = await L.runLayer(2, lb);
+    const currentVersion = await prisma.supplyChainDataVersion.findUnique({ where: { id: 1 }, select: { version: true } });
+    if (!currentVersion || currentVersion.version !== rec.l1.configVersion) throw Object.assign(new Error('Data supply chain berubah; jalankan kembali Layer 1'), { statusCode: 409 });
+    const engine = matrixSelection
+      ? { scenario: matrixSelection.sc, method: 'hybrid', ranking: [], matrixHandoff: true }
+      : await weatherRerun(base, rec.l1);
+    const lb = await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan);
+    const lay = await L.runLayer(2, { ...lb, ...(rec.layeredRunId ? { runId: rec.layeredRunId } : {}) });
+    if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 1 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
     rec.l2 = { engine, tomInventory: lay.layer2, metrics: lay.metrics };
     rec.l3 = null; done.push(2);
   }
   if (upTo >= 3) {
-    const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist)), runId: rec.layeredRunId });
+    const currentVersion = await prisma.supplyChainDataVersion.findUnique({ where: { id: 1 }, select: { version: true } });
+    if (!currentVersion || currentVersion.version !== rec.l1.configVersion) throw Object.assign(new Error('Data supply chain berubah; jalankan kembali Layer 1'), { statusCode: 409 });
+    const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan)), runId: rec.layeredRunId });
+    if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 2 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
     rec.l3 = { ...lay.layer3, metrics: lay.metrics };
     done.push(3);
   }
+  if (!key) runs.set(rec.id, rec);
   while (runs.size > 20) runs.delete(runs.keys().next().value);
   return { runId: rec.id, layersExecuted: done, layer1: rec.l1, layer2: upTo >= 2 ? rec.l2 : null, layer3: upTo >= 3 ? rec.l3 : null };
 }
 
-module.exports = { runLayers, layer1, callRun };
+async function runScheduleLayer2(input, userId) {
+  const rec = typeof input.runId === 'string' ? runs.get(input.runId) : null;
+  if (!rec?.l2) throw Object.assign(new Error('Layer 2 tidak ditemukan atau kedaluwarsa; jalankan kembali'), { statusCode: 409 });
+  const currentVersion = await prisma.supplyChainDataVersion.findUnique({ where: { id: 1 }, select: { version: true } });
+  if (!currentVersion || currentVersion.version !== rec.l1.configVersion) throw Object.assign(new Error('Data supply chain berubah; jalankan kembali Layer 1 dan 2'), { statusCode: 409 });
+  return evaluateScheduleLayer2(input, userId, rec.l2.tomInventory);
+}
+
+module.exports = { runLayers, layer1, callRun, layeredBody, runScheduleLayer2 };

@@ -78,22 +78,51 @@ class Router {
     const dKey = Math.ceil(draft * 2) / 2;
     const fwd = `${a.latitude.toFixed(4)},${a.longitude.toFixed(4)}` <= `${b.latitude.toFixed(4)},${b.longitude.toFixed(4)}`;
     const [p, q] = fwd ? [a, b] : [b, a];
-    const key = canonicalKey({ r: this.raster.id, draft: dKey, ukc: this.ukc, p: [p.latitude, p.longitude], q: [q.latitude, q.longitude], reference });
+    const key = canonicalKey({ geometry: 'retain-turns-v1', r: this.raster.id, draft: dKey, ukc: this.ukc, p: [p.latitude, p.longitude], q: [q.latitude, q.longitude], reference });
     const res = await caches.route.getOrCompute(key, async () => {
       const t0 = Date.now();
       const grid = await this.grid(dKey);
+      const inside = (location) => {
+        const row = (location.latitude - grid.latStart) / grid.latStep;
+        const col = (location.longitude - grid.lonStart) / grid.lonStep;
+        return Number.isFinite(row) && Number.isFinite(col) && row >= 0 && row < grid.height && col >= 0 && col < grid.width;
+      };
+      if (!inside(p) || !inside(q)) return { ok: false, reason: 'endpoint outside raster' };
       const s = G.snapToWater(grid, G.latLonToCell(grid, p.latitude, p.longitude), 120, grid.lab), t = G.snapToWater(grid, G.latLonToCell(grid, q.latitude, q.longitude), 120, grid.lab);
       if (!s || !t) return { ok: false, reason: 'endpoint cannot be snapped to navigable water' };
       const lite = { width: grid.width, height: grid.height, mask: grid.mask, dxNm: grid.dxNm, dyNm: grid.dyNm };
       const r = await this.pool.run(lite, s.idx, t.idx, { reference });
       if (!Number.isFinite(r.cost)) return { ok: false, reason: 'no navigable path' };
-      const waypoints = [[p.latitude, p.longitude], ...G.simplifyPath(grid, Array.from(r.path), 4), [q.latitude, q.longitude]];
+      const path = Array.from(r.path);
+      if (!path.length || path[0] !== s.idx || path[path.length - 1] !== t.idx) throw new Error('Invalid raster path returned by routing worker');
+      let minimumDepthM = Infinity;
+      for (let i = 0; i < path.length; i++) {
+        const cell = path[i];
+        if (!Number.isInteger(cell) || cell < 0 || cell >= grid.mask.length || !grid.mask[cell]) throw new Error('Invalid raster cell returned by routing worker');
+        if (i) {
+          const previous = path[i - 1], row = Math.floor(cell / grid.width), col = cell % grid.width;
+          const prevRow = Math.floor(previous / grid.width), prevCol = previous % grid.width;
+          const dr = row - prevRow, dc = col - prevCol;
+          if (Math.abs(dr) > 1 || Math.abs(dc) > 1 || (!dr && !dc) ||
+              (dr && dc && (!grid.mask[prevRow * grid.width + col] || !grid.mask[row * grid.width + prevCol]))) {
+            throw new Error('Invalid raster step returned by routing worker');
+          }
+        }
+        minimumDepthM = Math.min(minimumDepthM, -this.raster.data[cell]);
+      }
+      const connector = (location, snapped) => {
+        const [latitude, longitude] = G.cellToLatLon(grid, snapped.idx);
+        return { latitude, longitude, distanceNm: haversineNm(location.latitude, location.longitude, latitude, longitude), snappedCells: snapped.ringCells, withinNavigableGridCell: snapped.ringCells === 0 };
+      };
+      const waypoints = [[p.latitude, p.longitude], ...G.simplifyPath(grid, path, 4), [q.latitude, q.longitude]];
       let nm = 0;
       for (let i = 1; i < waypoints.length; i++) nm += haversineNm(waypoints[i - 1][0], waypoints[i - 1][1], waypoints[i][0], waypoints[i][1]);
-      return { ok: true, nm, gridNm: r.cost, waypoints, expanded: r.expanded, ms: Date.now() - t0, grid: { w: grid.width, h: grid.height } };
+      return { ok: true, nm, gridNm: r.cost, waypoints, startConnector: connector(p, s), endConnector: connector(q, t),
+        depthScreening: { minimumDepthM, draftBucketM: dKey, marginM: minimumDepthM - dKey - this.ukc, minimumClearanceM: this.ukc },
+        expanded: r.expanded, ms: Date.now() - t0, grid: { w: grid.width, h: grid.height } };
     });
     if (!res.ok) return res;
-    return fwd ? res : { ...res, waypoints: [...res.waypoints].reverse() };
+    return fwd ? res : { ...res, waypoints: [...res.waypoints].reverse(), startConnector: res.endConnector, endConnector: res.startConnector };
   }
 }
 
