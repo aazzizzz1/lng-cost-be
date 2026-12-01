@@ -1,0 +1,3825 @@
+{
+  "sheetName": "80_LNGC_SITE_SENS",
+  "sourceFile": "C:\\Users\\Fadli.Handoyo\\Downloads\\Jetty LNGC.xlsx",
+  "siteConditions": [
+    {
+      "id": "BASE",
+      "siteName": "BASE - NO SITE",
+      "colDesign": 2,
+      "colCapex": 3,
+      "conditionRaw": "BASE | Jetty x1.00; Trestle default L300m/D8m/E2/G2 | Jetty CAPEX x1.00 | OPEX x1.00",
+      "wind_ms": null,
+      "hs_m": null,
+      "current_ms": null,
+      "tide_m": null,
+      "trestle_len_m": 300,
+      "water_depth_m": 8,
+      "exposure": "E2",
+      "geotech": "G2",
+      "jettyCapexMultiplier": 1.0,
+      "opexMultiplier": 1.0,
+      "description": "Baseline screen tanpa site hardening pada jetty; trestle default 300m / D8m / E2 / G2"
+    },
+    {
+      "id": "SITE_1",
+      "code": "J0",
+      "siteName": "SITE 1 - SAFE",
+      "colDesign": 8,
+      "colCapex": 9,
+      "conditionRaw": "J0 | W15/Hs0.3/C0.3/T1/L150/D5/E1/G1 | Jetty CAPEX x1.00 | OPEX x1.00",
+      "wind_ms": 15.0,
+      "hs_m": 0.3,
+      "current_ms": 0.3,
+      "tide_m": 1.0,
+      "trestle_len_m": 150,
+      "water_depth_m": 5,
+      "exposure": "E1",
+      "geotech": "G1",
+      "jettyCapexMultiplier": 1.0,
+      "opexMultiplier": 1.0,
+      "description": "Safe sheltered site (W15 m/s, Hs 0.3m, Current 0.3 m/s, Tide 1m, L150m, D5m, E1, G1)"
+    },
+    {
+      "id": "SITE_2",
+      "code": "J1",
+      "siteName": "SITE 2 - MILD",
+      "colDesign": 14,
+      "colCapex": 15,
+      "conditionRaw": "J1 | W20/Hs0.7/C0.5/T1.5/L300/D8/E2/G2 | Jetty CAPEX x1.05 | OPEX x1.04",
+      "wind_ms": 20.0,
+      "hs_m": 0.7,
+      "current_ms": 0.5,
+      "tide_m": 1.5,
+      "trestle_len_m": 300,
+      "water_depth_m": 8,
+      "exposure": "E2",
+      "geotech": "G2",
+      "jettyCapexMultiplier": 1.05,
+      "opexMultiplier": 1.04,
+      "description": "Mild site (W20 m/s, Hs 0.7m, Current 0.5 m/s, Tide 1.5m, L300m, D8m, E2, G2)"
+    },
+    {
+      "id": "SITE_3",
+      "code": "J2",
+      "siteName": "SITE 3 - MODERATE",
+      "colDesign": 20,
+      "colCapex": 21,
+      "conditionRaw": "J2 | W25/Hs1.5/C0.8/T2/L600/D12/E2/G2 | Jetty CAPEX x1.15 | OPEX x1.10",
+      "wind_ms": 25.0,
+      "hs_m": 1.5,
+      "current_ms": 0.8,
+      "tide_m": 2.0,
+      "trestle_len_m": 600,
+      "water_depth_m": 12,
+      "exposure": "E2",
+      "geotech": "G2",
+      "jettyCapexMultiplier": 1.15,
+      "opexMultiplier": 1.1,
+      "description": "Moderate open sea site (W25 m/s, Hs 1.5m, Current 0.8 m/s, Tide 2.0m, L600m, D12m, E2, G2)"
+    },
+    {
+      "id": "SITE_4",
+      "code": "J3",
+      "siteName": "SITE 4 - BAD",
+      "colDesign": 26,
+      "colCapex": 27,
+      "conditionRaw": "J3 | W32/Hs2.2/C1.2/T3/L2000/D18/E3/G3 | Jetty CAPEX x1.25 | OPEX x1.15",
+      "wind_ms": 32.0,
+      "hs_m": 2.2,
+      "current_ms": 1.2,
+      "tide_m": 3.0,
+      "trestle_len_m": 2000,
+      "water_depth_m": 18,
+      "exposure": "E3",
+      "geotech": "G3",
+      "jettyCapexMultiplier": 1.25,
+      "opexMultiplier": 1.15,
+      "description": "Bad harsh site (W32 m/s, Hs 2.2m, Current 1.2 m/s, Tide 3.0m, L2000m, D18m, E3, G3)"
+    },
+    {
+      "id": "SITE_5",
+      "code": "J4",
+      "siteName": "SITE 5 - VERY BAD",
+      "colDesign": 32,
+      "colCapex": 33,
+      "conditionRaw": "J4 | W45/Hs4/C1.8/T4/L1500/D25/E4/G4 | Jetty CAPEX x1.30 | OPEX x1.20",
+      "wind_ms": 45.0,
+      "hs_m": 4.0,
+      "current_ms": 1.8,
+      "tide_m": 4.0,
+      "trestle_len_m": 1500,
+      "water_depth_m": 25,
+      "exposure": "E4",
+      "geotech": "G4",
+      "jettyCapexMultiplier": 1.3,
+      "opexMultiplier": 1.2,
+      "description": "Very bad site (W45 m/s, Hs 4.0m, Current 1.8 m/s, Tide 4.0m, L1500m, D25m, E4, G4)"
+    },
+    {
+      "id": "SITE_6",
+      "code": "J4_EXTREME",
+      "siteName": "SITE 6 - EXTREME / WORST",
+      "colDesign": 38,
+      "colCapex": 39,
+      "conditionRaw": "J4 | W50/Hs6/C2.2/T5/L5500/D45/E4/G4 | Jetty CAPEX x1.30 | OPEX x1.20",
+      "wind_ms": 50.0,
+      "hs_m": 6.0,
+      "current_ms": 2.2,
+      "tide_m": 5.0,
+      "trestle_len_m": 5500,
+      "water_depth_m": 45,
+      "exposure": "E4",
+      "geotech": "G4",
+      "jettyCapexMultiplier": 1.3,
+      "opexMultiplier": 1.2,
+      "description": "Extreme worst site (W50 m/s, Hs 6.0m, Current 2.2 m/s, Tide 5.0m, L5500m, D45m, E4, G4)"
+    }
+  ],
+  "vessels": [
+    {
+      "excelRow": 7,
+      "vesselName": "Oizmendi",
+      "capacityM3": 600.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T1 / TR2",
+          "jettyCapexUSDm": 8.1830292683,
+          "jettyCapexUSD": 8183029.268300001,
+          "jettyCapexIDR_2022": 121686636867.47
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T1-J0 / TR2",
+          "jettyCapexUSDm": 8.1830292683,
+          "jettyCapexUSD": 8183029.268300001,
+          "jettyCapexIDR_2022": 121686636867.47
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T1-J1 / TR2",
+          "jettyCapexUSDm": 8.592180731715,
+          "jettyCapexUSD": 8592180.731715001,
+          "jettyCapexIDR_2022": 127770968710.85
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T1-J2 / TR2",
+          "jettyCapexUSDm": 9.410483658545,
+          "jettyCapexUSD": 9410483.658544999,
+          "jettyCapexIDR_2022": 139939632397.6
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T1-J3 / TR2",
+          "jettyCapexUSDm": 10.228786585375001,
+          "jettyCapexUSD": 10228786.585375002,
+          "jettyCapexIDR_2022": 152108296084.34
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T1-J4 / TR-X",
+          "jettyCapexUSDm": 10.637938048790001,
+          "jettyCapexUSD": 10637938.048790002,
+          "jettyCapexIDR_2022": 158192627927.72
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T1-J4 / TR-X",
+          "jettyCapexUSDm": 10.637938048790001,
+          "jettyCapexUSD": 10637938.048790002,
+          "jettyCapexIDR_2022": 158192627927.72
+        }
+      }
+    },
+    {
+      "excelRow": 8,
+      "vesselName": "Shinju Maru No. 2",
+      "capacityM3": 2536.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T2 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994,
+          "jettyCapexIDR_2022": 135503008817.55
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T2-J0 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994,
+          "jettyCapexIDR_2022": 135503008817.55
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T2-J1 / TR2",
+          "jettyCapexUSDm": 9.567741959370002,
+          "jettyCapexUSD": 9567741.959370002,
+          "jettyCapexIDR_2022": 142278159258.43
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T2-J2 / TR2",
+          "jettyCapexUSDm": 10.47895547931,
+          "jettyCapexUSD": 10478955.47931,
+          "jettyCapexIDR_2022": 155828460140.18
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T2-J3 / TR2",
+          "jettyCapexUSDm": 11.390168999250001,
+          "jettyCapexUSD": 11390168.99925,
+          "jettyCapexIDR_2022": 169378761021.94
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002,
+          "jettyCapexIDR_2022": 176153911462.81
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002,
+          "jettyCapexIDR_2022": 176153911462.81
+        }
+      }
+    },
+    {
+      "excelRow": 9,
+      "vesselName": "KAGUYA",
+      "capacityM3": 3539.56,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T2 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994,
+          "jettyCapexIDR_2022": 135503008817.55
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T2-J0 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994,
+          "jettyCapexIDR_2022": 135503008817.55
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T2-J1 / TR2",
+          "jettyCapexUSDm": 9.567741959370002,
+          "jettyCapexUSD": 9567741.959370002,
+          "jettyCapexIDR_2022": 142278159258.43
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T2-J2 / TR2",
+          "jettyCapexUSDm": 10.47895547931,
+          "jettyCapexUSD": 10478955.47931,
+          "jettyCapexIDR_2022": 155828460140.18
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T2-J3 / TR2",
+          "jettyCapexUSDm": 11.390168999250001,
+          "jettyCapexUSD": 11390168.99925,
+          "jettyCapexIDR_2022": 169378761021.94
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002,
+          "jettyCapexIDR_2022": 176153911462.81
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002,
+          "jettyCapexIDR_2022": 176153911462.81
+        }
+      }
+    },
+    {
+      "excelRow": 10,
+      "vesselName": "Coralius",
+      "capacityM3": 5800.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T2 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994,
+          "jettyCapexIDR_2022": 135503008817.55
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T2-J0 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994,
+          "jettyCapexIDR_2022": 135503008817.55
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T2-J1 / TR2",
+          "jettyCapexUSDm": 9.567741959370002,
+          "jettyCapexUSD": 9567741.959370002,
+          "jettyCapexIDR_2022": 142278159258.43
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T2-J2 / TR2",
+          "jettyCapexUSDm": 10.47895547931,
+          "jettyCapexUSD": 10478955.47931,
+          "jettyCapexIDR_2022": 155828460140.18
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T2-J3 / TR2",
+          "jettyCapexUSDm": 11.390168999250001,
+          "jettyCapexUSD": 11390168.99925,
+          "jettyCapexIDR_2022": 169378761021.94
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002,
+          "jettyCapexIDR_2022": 176153911462.81
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002,
+          "jettyCapexIDR_2022": 176153911462.81
+        }
+      }
+    },
+    {
+      "excelRow": 11,
+      "vesselName": "Cardissa",
+      "capacityM3": 6469.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163,
+          "jettyCapexIDR_2022": 156075207611.59
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369,
+          "jettyCapexIDR_2022": 170939513098.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575,
+          "jettyCapexIDR_2022": 185803818585.22
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        }
+      }
+    },
+    {
+      "excelRow": 12,
+      "vesselName": "Avenir Accolade",
+      "capacityM3": 7500.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163,
+          "jettyCapexIDR_2022": 156075207611.59
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369,
+          "jettyCapexIDR_2022": 170939513098.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575,
+          "jettyCapexIDR_2022": 185803818585.22
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        }
+      }
+    },
+    {
+      "excelRow": 13,
+      "vesselName": "Coral Methane",
+      "capacityM3": 7500.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163,
+          "jettyCapexIDR_2022": 156075207611.59
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369,
+          "jettyCapexIDR_2022": 170939513098.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575,
+          "jettyCapexIDR_2022": 185803818585.22
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        }
+      }
+    },
+    {
+      "excelRow": 14,
+      "vesselName": "Norgas Innovation",
+      "capacityM3": 10000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163,
+          "jettyCapexIDR_2022": 156075207611.59
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369,
+          "jettyCapexIDR_2022": 170939513098.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575,
+          "jettyCapexIDR_2022": 185803818585.22
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        }
+      }
+    },
+    {
+      "excelRow": 15,
+      "vesselName": "Unikum Spirit",
+      "capacityM3": 12000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163,
+          "jettyCapexIDR_2022": 156075207611.59
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369,
+          "jettyCapexIDR_2022": 170939513098.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575,
+          "jettyCapexIDR_2022": 185803818585.22
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        }
+      }
+    },
+    {
+      "excelRow": 16,
+      "vesselName": "Hua Xiang 8",
+      "capacityM3": 14000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206,
+          "jettyCapexIDR_2022": 148643054868.18
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163,
+          "jettyCapexIDR_2022": 156075207611.59
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369,
+          "jettyCapexIDR_2022": 170939513098.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575,
+          "jettyCapexIDR_2022": 185803818585.22
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678,
+          "jettyCapexIDR_2022": 193235971328.63
+        }
+      }
+    },
+    {
+      "excelRow": 17,
+      "vesselName": "Coral Energy",
+      "capacityM3": 15600.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075,
+          "jettyCapexIDR_2022": 267520847436.74
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075,
+          "jettyCapexIDR_2022": 267520847436.74
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875,
+          "jettyCapexIDR_2022": 280896889808.57
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997,
+          "jettyCapexIDR_2022": 307648974552.25
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996,
+          "jettyCapexIDR_2022": 334401059295.92
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975,
+          "jettyCapexIDR_2022": 347777101667.76
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975,
+          "jettyCapexIDR_2022": 347777101667.76
+        }
+      }
+    },
+    {
+      "excelRow": 18,
+      "vesselName": "Coral Energice",
+      "capacityM3": 18000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075,
+          "jettyCapexIDR_2022": 267520847436.74
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075,
+          "jettyCapexIDR_2022": 267520847436.74
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875,
+          "jettyCapexIDR_2022": 280896889808.57
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997,
+          "jettyCapexIDR_2022": 307648974552.25
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996,
+          "jettyCapexIDR_2022": 334401059295.92
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975,
+          "jettyCapexIDR_2022": 347777101667.76
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975,
+          "jettyCapexIDR_2022": 347777101667.76
+        }
+      }
+    },
+    {
+      "excelRow": 19,
+      "vesselName": "Avenir Achievement",
+      "capacityM3": 20000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075,
+          "jettyCapexIDR_2022": 267520847436.74
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075,
+          "jettyCapexIDR_2022": 267520847436.74
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875,
+          "jettyCapexIDR_2022": 280896889808.57
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997,
+          "jettyCapexIDR_2022": 307648974552.25
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996,
+          "jettyCapexIDR_2022": 334401059295.92
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975,
+          "jettyCapexIDR_2022": 347777101667.76
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975,
+          "jettyCapexIDR_2022": 347777101667.76
+        }
+      }
+    },
+    {
+      "excelRow": 20,
+      "vesselName": "CNTIC VPower Global",
+      "capacityM3": 28689.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075,
+          "jettyCapexIDR_2022": 267520847436.74
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075,
+          "jettyCapexIDR_2022": 267520847436.74
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875,
+          "jettyCapexIDR_2022": 280896889808.57
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997,
+          "jettyCapexIDR_2022": 307648974552.25
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996,
+          "jettyCapexIDR_2022": 334401059295.92
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975,
+          "jettyCapexIDR_2022": 347777101667.76
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975,
+          "jettyCapexIDR_2022": 347777101667.76
+        }
+      }
+    },
+    {
+      "excelRow": 21,
+      "vesselName": "Hai Yang Shi You 301",
+      "capacityM3": 31043.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T5 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003,
+          "jettyCapexIDR_2022": 418455921417.36
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T5-J0 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003,
+          "jettyCapexIDR_2022": 418455921417.36
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T5-J1 / TR4",
+          "jettyCapexUSDm": 29.546785067205004,
+          "jettyCapexUSD": 29546785.067205004,
+          "jettyCapexIDR_2022": 439378717488.23
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T5-J2 / TR4",
+          "jettyCapexUSDm": 32.360764597415,
+          "jettyCapexUSD": 32360764.597415,
+          "jettyCapexIDR_2022": 481224309629.97
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T5-J3 / TR4",
+          "jettyCapexUSDm": 35.174744127625004,
+          "jettyCapexUSD": 35174744.127625,
+          "jettyCapexIDR_2022": 523069901771.7
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273,
+          "jettyCapexIDR_2022": 543992697842.57
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273,
+          "jettyCapexIDR_2022": 543992697842.57
+        }
+      }
+    },
+    {
+      "excelRow": 22,
+      "vesselName": "Saga Dawn (LNT45)",
+      "capacityM3": 46444.2,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T5 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003,
+          "jettyCapexIDR_2022": 418455921417.36
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T5-J0 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003,
+          "jettyCapexIDR_2022": 418455921417.36
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T5-J1 / TR4",
+          "jettyCapexUSDm": 29.546785067205004,
+          "jettyCapexUSD": 29546785.067205004,
+          "jettyCapexIDR_2022": 439378717488.23
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T5-J2 / TR4",
+          "jettyCapexUSDm": 32.360764597415,
+          "jettyCapexUSD": 32360764.597415,
+          "jettyCapexIDR_2022": 481224309629.97
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T5-J3 / TR4",
+          "jettyCapexUSDm": 35.174744127625004,
+          "jettyCapexUSD": 35174744.127625,
+          "jettyCapexIDR_2022": 523069901771.7
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273,
+          "jettyCapexIDR_2022": 543992697842.57
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273,
+          "jettyCapexIDR_2022": 543992697842.57
+        }
+      }
+    },
+    {
+      "excelRow": 23,
+      "vesselName": "Prima Carrier",
+      "capacityM3": 137000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 24,
+      "vesselName": "Ekaputra 1",
+      "capacityM3": 137011.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 25,
+      "vesselName": "Conventional LNGC 138k \u2013 Chubu reference",
+      "capacityM3": 138000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 26,
+      "vesselName": "Prima Concord",
+      "capacityM3": 138266.6,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 27,
+      "vesselName": "SC Serenity",
+      "capacityM3": 140648.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 28,
+      "vesselName": "Golden Isaia",
+      "capacityM3": 145000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 29,
+      "vesselName": "Danaputri 1",
+      "capacityM3": 145000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 30,
+      "vesselName": "LNG Noble",
+      "capacityM3": 149775.1,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 31,
+      "vesselName": "Greenergy Ocean",
+      "capacityM3": 174000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 32,
+      "vesselName": "OCIMF 174k LNGC Design Ship",
+      "capacityM3": 174000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 33,
+      "vesselName": "Al Safliya (Q-Flex)",
+      "capacityM3": 210000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    },
+    {
+      "excelRow": 34,
+      "vesselName": "Mozah / Q-Max \u2013 Chita reference",
+      "capacityM3": 260000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0,
+          "jettyCapexIDR_2022": 1278872460000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0,
+          "jettyCapexIDR_2022": 1342816083000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999,
+          "jettyCapexIDR_2022": 1470703329000.0
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0,
+          "jettyCapexIDR_2022": 1598590575000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0,
+          "jettyCapexIDR_2022": 1662534198000.0
+        }
+      }
+    }
+  ],
+  "lngcFleetJettyCapex": [
+    {
+      "vesselRow": 3,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "Oizmendi",
+      "capacityM3": 600.0,
+      "matchedJettyClass": "Oizmendi",
+      "matchedJettyCapacityM3": 600.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Oizmendi (600.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T1 / TR2",
+          "jettyCapexUSDm": 8.1830292683,
+          "jettyCapexUSD": 8183029.268300001
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T1-J0 / TR2",
+          "jettyCapexUSDm": 8.1830292683,
+          "jettyCapexUSD": 8183029.268300001
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T1-J1 / TR2",
+          "jettyCapexUSDm": 8.592180731715,
+          "jettyCapexUSD": 8592180.731715001
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T1-J2 / TR2",
+          "jettyCapexUSDm": 9.410483658545,
+          "jettyCapexUSD": 9410483.658544999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T1-J3 / TR2",
+          "jettyCapexUSDm": 10.228786585375001,
+          "jettyCapexUSD": 10228786.585375002
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T1-J4 / TR-X",
+          "jettyCapexUSDm": 10.637938048790001,
+          "jettyCapexUSD": 10637938.048790002
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T1-J4 / TR-X",
+          "jettyCapexUSDm": 10.637938048790001,
+          "jettyCapexUSD": 10637938.048790002
+        }
+      }
+    },
+    {
+      "vesselRow": 4,
+      "tier": "LEGACY / TECHNOLOGY COMPARATOR",
+      "vesselName": "Shinju Maru No. 2",
+      "capacityM3": 2536.0,
+      "matchedJettyClass": "Shinju Maru No. 2",
+      "matchedJettyCapacityM3": 2536.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Shinju Maru No. 2 (2,536.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T2 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T2-J0 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T2-J1 / TR2",
+          "jettyCapexUSDm": 9.567741959370002,
+          "jettyCapexUSD": 9567741.959370002
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T2-J2 / TR2",
+          "jettyCapexUSDm": 10.47895547931,
+          "jettyCapexUSD": 10478955.47931
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T2-J3 / TR2",
+          "jettyCapexUSDm": 11.390168999250001,
+          "jettyCapexUSD": 11390168.99925
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002
+        }
+      }
+    },
+    {
+      "vesselRow": 5,
+      "tier": "TECHNOLOGY / SISTER COMPARATOR",
+      "vesselName": "KAGUYA",
+      "capacityM3": 3539.56,
+      "matchedJettyClass": "KAGUYA",
+      "matchedJettyCapacityM3": 3539.56,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan KAGUYA (3,539.56 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T2 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T2-J0 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T2-J1 / TR2",
+          "jettyCapexUSDm": 9.567741959370002,
+          "jettyCapexUSD": 9567741.959370002
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T2-J2 / TR2",
+          "jettyCapexUSDm": 10.47895547931,
+          "jettyCapexUSD": 10478955.47931
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T2-J3 / TR2",
+          "jettyCapexUSDm": 11.390168999250001,
+          "jettyCapexUSD": 11390168.99925
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002
+        }
+      }
+    },
+    {
+      "vesselRow": 6,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "Coralius",
+      "capacityM3": 5800.0,
+      "matchedJettyClass": "Coralius",
+      "matchedJettyCapacityM3": 5800.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Coralius (5,800.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T2 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T2-J0 / TR2",
+          "jettyCapexUSDm": 9.1121351994,
+          "jettyCapexUSD": 9112135.1994
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T2-J1 / TR2",
+          "jettyCapexUSDm": 9.567741959370002,
+          "jettyCapexUSD": 9567741.959370002
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T2-J2 / TR2",
+          "jettyCapexUSDm": 10.47895547931,
+          "jettyCapexUSD": 10478955.47931
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T2-J3 / TR2",
+          "jettyCapexUSDm": 11.390168999250001,
+          "jettyCapexUSD": 11390168.99925
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T2-J4 / TR-X",
+          "jettyCapexUSDm": 11.845775759220002,
+          "jettyCapexUSD": 11845775.759220002
+        }
+      }
+    },
+    {
+      "vesselRow": 7,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "Cardissa",
+      "capacityM3": 6500.0,
+      "matchedJettyClass": "Cardissa",
+      "matchedJettyCapacityM3": 6469.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Cardissa (6,469.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        }
+      }
+    },
+    {
+      "vesselRow": 8,
+      "tier": "TECHNOLOGY / SISTER COMPARATOR",
+      "vesselName": "Avenir Accolade",
+      "capacityM3": 7500.0,
+      "matchedJettyClass": "Avenir Accolade",
+      "matchedJettyCapacityM3": 7500.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Avenir Accolade (7,500.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        }
+      }
+    },
+    {
+      "vesselRow": 9,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "Avenir Advantage",
+      "capacityM3": 7500.0,
+      "matchedJettyClass": "Avenir Accolade",
+      "matchedJettyCapacityM3": 7500.0,
+      "matchType": "EXACT_CAPACITY",
+      "mappingNote": "Cocok kapasitas persis 7,500.0 m3 dengan kelas Jetty Avenir Accolade.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        }
+      }
+    },
+    {
+      "vesselRow": 10,
+      "tier": "LEGACY / TECHNOLOGY COMPARATOR",
+      "vesselName": "Coral Methane",
+      "capacityM3": 7500.0,
+      "matchedJettyClass": "Coral Methane",
+      "matchedJettyCapacityM3": 7500.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Coral Methane (7,500.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        }
+      }
+    },
+    {
+      "vesselRow": 11,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "XIN AO PU TUO HAO",
+      "capacityM3": 8500.0,
+      "matchedJettyClass": "Norgas Innovation",
+      "matchedJettyCapacityM3": 10000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 8,500.0 m3 dibulatkan ke atas ke kelas Jetty Norgas Innovation (10,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        }
+      }
+    },
+    {
+      "vesselRow": 12,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "HONG PENG",
+      "capacityM3": 9534.0,
+      "matchedJettyClass": "Norgas Innovation",
+      "matchedJettyCapacityM3": 10000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 9,534.0 m3 dibulatkan ke atas ke kelas Jetty Norgas Innovation (10,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        }
+      }
+    },
+    {
+      "vesselRow": 13,
+      "tier": "LEGACY / TECHNOLOGY COMPARATOR",
+      "vesselName": "Norgas Innovation",
+      "capacityM3": 10000.0,
+      "matchedJettyClass": "Norgas Innovation",
+      "matchedJettyCapacityM3": 10000.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Norgas Innovation (10,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        }
+      }
+    },
+    {
+      "vesselRow": 14,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "Brassavola",
+      "capacityM3": 12000.0,
+      "matchedJettyClass": "Unikum Spirit",
+      "matchedJettyCapacityM3": 12000.0,
+      "matchType": "EXACT_CAPACITY",
+      "mappingNote": "Cocok kapasitas persis 12,000.0 m3 dengan kelas Jetty Unikum Spirit.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        }
+      }
+    },
+    {
+      "vesselRow": 15,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "HUAI HE NENG YUAN QI HANG",
+      "capacityM3": 14000.0,
+      "matchedJettyClass": "Hua Xiang 8",
+      "matchedJettyCapacityM3": 14000.0,
+      "matchType": "EXACT_CAPACITY",
+      "mappingNote": "Cocok kapasitas persis 14,000.0 m3 dengan kelas Jetty Hua Xiang 8.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T3 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T3-J0 / TR3",
+          "jettyCapexUSDm": 9.9957604206,
+          "jettyCapexUSD": 9995760.4206
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T3-J1 / TR3",
+          "jettyCapexUSDm": 10.49554844163,
+          "jettyCapexUSD": 10495548.44163
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T3-J2 / TR3",
+          "jettyCapexUSDm": 11.495124483689999,
+          "jettyCapexUSD": 11495124.48369
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T3-J3 / TR3",
+          "jettyCapexUSDm": 12.49470052575,
+          "jettyCapexUSD": 12494700.52575
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T3-J4 / TR-X",
+          "jettyCapexUSDm": 12.99448854678,
+          "jettyCapexUSD": 12994488.54678
+        }
+      }
+    },
+    {
+      "vesselRow": 16,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "Coral Energy",
+      "capacityM3": 15600.0,
+      "matchedJettyClass": "Coral Energy",
+      "matchedJettyCapacityM3": 15600.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Coral Energy (15,600.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        }
+      }
+    },
+    {
+      "vesselRow": 17,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "Coral Energice",
+      "capacityM3": 18000.0,
+      "matchedJettyClass": "Coral Energice",
+      "matchedJettyCapacityM3": 18000.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Coral Energice (18,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        }
+      }
+    },
+    {
+      "vesselRow": 18,
+      "tier": "LEGACY / TECHNOLOGY COMPARATOR",
+      "vesselName": "AMAN SENDAI",
+      "capacityM3": 18928.0,
+      "matchedJettyClass": "Avenir Achievement",
+      "matchedJettyCapacityM3": 20000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 18,928.0 m3 dibulatkan ke atas ke kelas Jetty Avenir Achievement (20,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        }
+      }
+    },
+    {
+      "vesselRow": 19,
+      "tier": "LEGACY / TECHNOLOGY COMPARATOR",
+      "vesselName": "SUN ARROWS",
+      "capacityM3": 19531.0,
+      "matchedJettyClass": "Avenir Achievement",
+      "matchedJettyCapacityM3": 20000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 19,531.0 m3 dibulatkan ke atas ke kelas Jetty Avenir Achievement (20,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        }
+      }
+    },
+    {
+      "vesselRow": 20,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "Avenir Achievement",
+      "capacityM3": 20000.0,
+      "matchedJettyClass": "Avenir Achievement",
+      "matchedJettyCapacityM3": 20000.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Avenir Achievement (20,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        }
+      }
+    },
+    {
+      "vesselRow": 21,
+      "tier": "LEGACY / TECHNOLOGY COMPARATOR",
+      "vesselName": "Surya Satsuma",
+      "capacityM3": 23097.0,
+      "matchedJettyClass": "CNTIC VPower Global",
+      "matchedJettyCapacityM3": 28689.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 23,097.0 m3 dibulatkan ke atas ke kelas Jetty CNTIC VPower Global (28,689.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        }
+      }
+    },
+    {
+      "vesselRow": 22,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "CNTIC VPower Global",
+      "capacityM3": 28689.0,
+      "matchedJettyClass": "CNTIC VPower Global",
+      "matchedJettyCapacityM3": 28689.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan CNTIC VPower Global (28,689.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T4 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T4-J0 / TR3",
+          "jettyCapexUSDm": 17.989904075,
+          "jettyCapexUSD": 17989904.075
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T4-J1 / TR3",
+          "jettyCapexUSDm": 18.88939927875,
+          "jettyCapexUSD": 18889399.27875
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T4-J2 / TR3",
+          "jettyCapexUSDm": 20.688389686249998,
+          "jettyCapexUSD": 20688389.686249997
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T4-J3 / TR3",
+          "jettyCapexUSDm": 22.487380093749998,
+          "jettyCapexUSD": 22487380.093749996
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T4-J4 / TR-X",
+          "jettyCapexUSDm": 23.386875297499998,
+          "jettyCapexUSD": 23386875.2975
+        }
+      }
+    },
+    {
+      "vesselRow": 23,
+      "tier": "TECHNOLOGY / SISTER COMPARATOR",
+      "vesselName": "Coral Encanto",
+      "capacityM3": 30000.0,
+      "matchedJettyClass": "Hai Yang Shi You 301",
+      "matchedJettyCapacityM3": 31043.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 30,000.0 m3 dibulatkan ke atas ke kelas Jetty Hai Yang Shi You 301 (31,043.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T5 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T5-J0 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T5-J1 / TR4",
+          "jettyCapexUSDm": 29.546785067205004,
+          "jettyCapexUSD": 29546785.067205004
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T5-J2 / TR4",
+          "jettyCapexUSDm": 32.360764597415,
+          "jettyCapexUSD": 32360764.597415
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T5-J3 / TR4",
+          "jettyCapexUSDm": 35.174744127625004,
+          "jettyCapexUSD": 35174744.127625
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        }
+      }
+    },
+    {
+      "vesselRow": 24,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "Coral Evolution",
+      "capacityM3": 29400.0,
+      "matchedJettyClass": "Hai Yang Shi You 301",
+      "matchedJettyCapacityM3": 31043.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 29,400.0 m3 dibulatkan ke atas ke kelas Jetty Hai Yang Shi You 301 (31,043.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T5 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T5-J0 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T5-J1 / TR4",
+          "jettyCapexUSDm": 29.546785067205004,
+          "jettyCapexUSD": 29546785.067205004
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T5-J2 / TR4",
+          "jettyCapexUSDm": 32.360764597415,
+          "jettyCapexUSD": 32360764.597415
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T5-J3 / TR4",
+          "jettyCapexUSDm": 35.174744127625004,
+          "jettyCapexUSD": 35174744.127625
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        }
+      }
+    },
+    {
+      "vesselRow": 25,
+      "tier": "TECHNOLOGY / SISTER COMPARATOR",
+      "vesselName": "Coral Nordic",
+      "capacityM3": 30000.0,
+      "matchedJettyClass": "Hai Yang Shi You 301",
+      "matchedJettyCapacityM3": 31043.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 30,000.0 m3 dibulatkan ke atas ke kelas Jetty Hai Yang Shi You 301 (31,043.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T5 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T5-J0 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T5-J1 / TR4",
+          "jettyCapexUSDm": 29.546785067205004,
+          "jettyCapexUSD": 29546785.067205004
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T5-J2 / TR4",
+          "jettyCapexUSDm": 32.360764597415,
+          "jettyCapexUSD": 32360764.597415
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T5-J3 / TR4",
+          "jettyCapexUSDm": 35.174744127625004,
+          "jettyCapexUSD": 35174744.127625
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        }
+      }
+    },
+    {
+      "vesselRow": 26,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "Ravenna Knutsen",
+      "capacityM3": 30117.0,
+      "matchedJettyClass": "Hai Yang Shi You 301",
+      "matchedJettyCapacityM3": 31043.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 30,117.0 m3 dibulatkan ke atas ke kelas Jetty Hai Yang Shi You 301 (31,043.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T5 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T5-J0 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T5-J1 / TR4",
+          "jettyCapexUSDm": 29.546785067205004,
+          "jettyCapexUSD": 29546785.067205004
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T5-J2 / TR4",
+          "jettyCapexUSDm": 32.360764597415,
+          "jettyCapexUSD": 32360764.597415
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T5-J3 / TR4",
+          "jettyCapexUSDm": 35.174744127625004,
+          "jettyCapexUSD": 35174744.127625
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        }
+      }
+    },
+    {
+      "vesselRow": 27,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "Hai Yang Shi You 301",
+      "capacityM3": 31043.0,
+      "matchedJettyClass": "Hai Yang Shi You 301",
+      "matchedJettyCapacityM3": 31043.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Hai Yang Shi You 301 (31,043.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T5 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T5-J0 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T5-J1 / TR4",
+          "jettyCapexUSDm": 29.546785067205004,
+          "jettyCapexUSD": 29546785.067205004
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T5-J2 / TR4",
+          "jettyCapexUSDm": 32.360764597415,
+          "jettyCapexUSD": 32360764.597415
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T5-J3 / TR4",
+          "jettyCapexUSDm": 35.174744127625004,
+          "jettyCapexUSD": 35174744.127625
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        }
+      }
+    },
+    {
+      "vesselRow": 28,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "Saga Dawn / LNG Jia Xing",
+      "capacityM3": 46444.2,
+      "matchedJettyClass": "Saga Dawn (LNT45)",
+      "matchedJettyCapacityM3": 46444.2,
+      "matchType": "EXACT_CAPACITY",
+      "mappingNote": "Cocok kapasitas persis 46,444.2 m3 dengan kelas Jetty Saga Dawn (LNT45).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T5 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T5-J0 / TR4",
+          "jettyCapexUSDm": 28.1397953021,
+          "jettyCapexUSD": 28139795.302100003
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T5-J1 / TR4",
+          "jettyCapexUSDm": 29.546785067205004,
+          "jettyCapexUSD": 29546785.067205004
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T5-J2 / TR4",
+          "jettyCapexUSDm": 32.360764597415,
+          "jettyCapexUSD": 32360764.597415
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T5-J3 / TR4",
+          "jettyCapexUSDm": 35.174744127625004,
+          "jettyCapexUSD": 35174744.127625
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T5-J4 / TR-X",
+          "jettyCapexUSDm": 36.58173389273,
+          "jettyCapexUSD": 36581733.89273
+        }
+      }
+    },
+    {
+      "vesselRow": 29,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "Dapeng Princess",
+      "capacityM3": 79916.0,
+      "matchedJettyClass": "Prima Carrier",
+      "matchedJettyCapacityM3": 137000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 79,916.0 m3 dibulatkan ke atas ke kelas Jetty Prima Carrier (137,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 30,
+      "tier": "INDONESIA OPERATING / JETTY BENCHMARK",
+      "vesselName": "Prima Concord",
+      "capacityM3": 138266.6,
+      "matchedJettyClass": "Prima Concord",
+      "matchedJettyCapacityM3": 138266.6,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Prima Concord (138,266.6 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 31,
+      "tier": "INDONESIA OPERATING / JETTY BENCHMARK",
+      "vesselName": "SC Serenity",
+      "capacityM3": 140648.0,
+      "matchedJettyClass": "SC Serenity",
+      "matchedJettyCapacityM3": 140648.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan SC Serenity (140,648.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 32,
+      "tier": "INDONESIA OPERATING / JETTY BENCHMARK",
+      "vesselName": "Golden Isaia",
+      "capacityM3": 145000.0,
+      "matchedJettyClass": "Golden Isaia",
+      "matchedJettyCapacityM3": 145000.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Golden Isaia (145,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 33,
+      "tier": "INDONESIA OPERATING / JETTY BENCHMARK",
+      "vesselName": "Danaputri 1",
+      "capacityM3": 145000.0,
+      "matchedJettyClass": "Danaputri 1",
+      "matchedJettyCapacityM3": 145000.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Danaputri 1 (145,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 34,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "LNG Noble",
+      "capacityM3": 149775.1,
+      "matchedJettyClass": "LNG Noble",
+      "matchedJettyCapacityM3": 149775.1,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan LNG Noble (149,775.1 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 35,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "Marvel Pelican",
+      "capacityM3": 156192.0,
+      "matchedJettyClass": "Greenergy Ocean",
+      "matchedJettyCapacityM3": 174000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 156,192.0 m3 dibulatkan ke atas ke kelas Jetty Greenergy Ocean (174,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 36,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "Diamond Gas Sakura",
+      "capacityM3": 165502.0,
+      "matchedJettyClass": "Greenergy Ocean",
+      "matchedJettyCapacityM3": 174000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 165,502.0 m3 dibulatkan ke atas ke kelas Jetty Greenergy Ocean (174,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 37,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "GasLog Georgetown",
+      "capacityM3": 174000.0,
+      "matchedJettyClass": "Greenergy Ocean",
+      "matchedJettyCapacityM3": 174000.0,
+      "matchType": "EXACT_CAPACITY",
+      "mappingNote": "Cocok kapasitas persis 174,000.0 m3 dengan kelas Jetty Greenergy Ocean.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 38,
+      "tier": "TECHNOLOGY / SISTER COMPARATOR",
+      "vesselName": "Greenergy Ocean",
+      "capacityM3": 174000.0,
+      "matchedJettyClass": "Greenergy Ocean",
+      "matchedJettyCapacityM3": 174000.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Greenergy Ocean (174,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 39,
+      "tier": "PRIMARY BENCHMARK",
+      "vesselName": "Clean Resolution",
+      "capacityM3": 200000.0,
+      "matchedJettyClass": "Al Safliya (Q-Flex)",
+      "matchedJettyCapacityM3": 210000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Kapasitas 200,000.0 m3 dibulatkan ke atas ke kelas Jetty Al Safliya (Q-Flex) (210,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 40,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "Al Safliya (Q-Flex)",
+      "capacityM3": 210000.0,
+      "matchedJettyClass": "Al Safliya (Q-Flex)",
+      "matchedJettyCapacityM3": 210000.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Al Safliya (Q-Flex) (210,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    },
+    {
+      "vesselRow": 41,
+      "tier": "SECONDARY / GAP-FILLER",
+      "vesselName": "Mozah / Q-Max \u2013 Chita reference",
+      "capacityM3": 260000.0,
+      "matchedJettyClass": "Mozah / Q-Max \u2013 Chita reference",
+      "matchedJettyCapacityM3": 260000.0,
+      "matchType": "EXACT_OR_NAME_MATCH",
+      "mappingNote": "Cocok nama kapal dengan Mozah / Q-Max \u2013 Chita reference (260,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE - NO SITE",
+          "typicalDesign": "T6 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 - SAFE",
+          "typicalDesign": "T6-J0 / TR4",
+          "jettyCapexUSDm": 86.0,
+          "jettyCapexUSD": 86000000.0
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 - MILD",
+          "typicalDesign": "T6-J1 / TR4",
+          "jettyCapexUSDm": 90.3,
+          "jettyCapexUSD": 90300000.0
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 - MODERATE",
+          "typicalDesign": "T6-J2 / TR4",
+          "jettyCapexUSDm": 98.89999999999999,
+          "jettyCapexUSD": 98899999.99999999
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 - BAD",
+          "typicalDesign": "T6-J3 / TR4",
+          "jettyCapexUSDm": 107.5,
+          "jettyCapexUSD": 107500000.0
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 - VERY BAD",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 - EXTREME / WORST",
+          "typicalDesign": "T6-J4 / TR-X",
+          "jettyCapexUSDm": 111.8,
+          "jettyCapexUSD": 111800000.0
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "sourceFile": "Jetty LNGC.xlsx",
+    "sheetName": "80_LNGC_SITE_SENS",
+    "totalLngcFleetMapped": 39,
+    "totalJettyClasses": 28,
+    "mappingRule": "Nama dan kapasitas mengikuti armada LNGC; jika tidak ada, menggunakan kelas terdekat pembulatan ke atas (nearest round up).",
+    "kurs_bi_2022": 14870.61,
+    "cost_basis": "2022-equivalent screening basis (T-family calibrated engine)"
+  }
+}

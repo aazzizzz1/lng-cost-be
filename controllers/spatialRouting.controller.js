@@ -27,20 +27,35 @@ const weatherCoverageSvc = require('../services/weatherCoverage');
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /route
 // Body: { origin: {name, lat, lon}, destination: {name, lat, lon},
-//         draft?, waveHeight?, forceRecompute? }
+//         draft?, waveHeight?, forceRecompute?, vesselName?, clearancePx?, landCostPerM?, jettyCostPerM? }
 // ─────────────────────────────────────────────────────────────────────────────
 exports.computeRoute = async (req, res) => {
-  const { origin, destination, draft, waveHeight, forceRecompute, bathyEngine, maxJettyM } = req.body;
+  const {
+    origin, destination, draft, speedKts, waveHeight, forceRecompute, bathyEngine, maxJettyM,
+    vesselName, clearancePx, landCostPerM, jettyCostPerM,
+    bottomTypeInner, bottomTypeOuter, siteWeatherEnabled, weatherEnabled, timeHorizon, analysisYear
+  } = req.body;
   if (!origin?.lat || !origin?.lon || !destination?.lat || !destination?.lon) {
     return res.status(400).json({ error: 'origin and destination with lat/lon required' });
   }
   try {
     const result = await spatialSvc.computeRoute(origin, destination, {
       draft:         draft        || undefined,
+      speedKts:      speedKts     || undefined,
+      vesselName:    vesselName   || undefined,
       waveHeight:    waveHeight   || 0,
       forceRecompute: !!forceRecompute,
       bathyEngine:   bathyEngine === 'batnas' ? 'batnas' : 'gebco',
       maxJettyM:     maxJettyM    || 0,
+      clearancePx,
+      landCostPerM,
+      jettyCostPerM,
+      bottomTypeInner,
+      bottomTypeOuter,
+      siteWeatherEnabled: siteWeatherEnabled !== false,
+      weatherEnabled: Boolean(weatherEnabled),
+      timeHorizon,
+      analysisYear,
     });
     res.json(result);
   } catch (e) {
@@ -51,6 +66,7 @@ exports.computeRoute = async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /multi-route
 // Body: { places: [{name, lat, lon}], draft?, waveHeight?, bathyEngine?,
+//         vesselName?, maxJettyM?, clearancePx?, landCostPerM?, jettyCostPerM?,
 //         includeJetty? (default true), includeDepthProfile? (default true) }
 // Returns:
 //   results[]  – per-pair: distanceNm, routeKey, engineUsed, fromCache,
@@ -61,9 +77,12 @@ exports.computeRoute = async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 exports.computeMultiRoute = async (req, res) => {
   let {
-    places, draft, waveHeight, bathyEngine, maxJettyM,
+    places, draft, speedKts, waveHeight, bathyEngine, maxJettyM, vesselName,
     includeJetty = true,
     includeDepthProfile = true,
+    clearancePx, landCostPerM, jettyCostPerM,
+    bottomTypeInner, bottomTypeOuter, bottomTypeByLoc,
+    siteWeatherEnabled, weatherEnabled, timeHorizon, analysisYear
   } = req.body;
   if (!Array.isArray(places) || places.length < 2) {
     return res.status(400).json({ error: 'places[] with at least 2 entries required' });
@@ -89,9 +108,20 @@ exports.computeMultiRoute = async (req, res) => {
 
   const routeOpts = {
     draft: draft,
+    speedKts: speedKts || undefined,
+    vesselName: vesselName || undefined,
     waveHeight: waveHeight || 0,
     bathyEngine: bathyEngine === 'batnas' ? 'batnas' : 'gebco',
+    bottomTypeInner,
+    bottomTypeOuter,
     maxJettyM: maxJettyM || 0,
+    clearancePx,
+    landCostPerM,
+    jettyCostPerM,
+    siteWeatherEnabled: siteWeatherEnabled !== false,
+    weatherEnabled: Boolean(weatherEnabled),
+    timeHorizon,
+    analysisYear,
   };
   const results = [];
   const errors  = [];
@@ -100,7 +130,13 @@ exports.computeMultiRoute = async (req, res) => {
   for (let i = 0; i < places.length; i++) {
     for (let j = i + 1; j < places.length; j++) {
       try {
-        const r = await spatialSvc.computeRoute(places[i], places[j], routeOpts);
+        const pairInner = bottomTypeByLoc?.[places[i].name]?.inner || bottomTypeByLoc?.[places[j].name]?.inner || bottomTypeInner;
+        const pairOuter = bottomTypeByLoc?.[places[i].name]?.outer || bottomTypeByLoc?.[places[j].name]?.outer || bottomTypeOuter;
+        const r = await spatialSvc.computeRoute(places[i], places[j], {
+          ...routeOpts,
+          bottomTypeInner: pairInner,
+          bottomTypeOuter: pairOuter,
+        });
         const entry = {
           origin:      places[i].name,
           destination: places[j].name,
@@ -108,6 +144,11 @@ exports.computeMultiRoute = async (req, res) => {
           routeKey:    r.routeKey,
           engineUsed:  r.engineUsed,
           fromCache:   r.fromCache,
+          waypoints:   r.waypoints,
+          berthOrigin: r.berthOrigin,
+          berthDest:   r.berthDest,
+          weatherCorridor: r.weatherCorridor,
+          governingSegment: r.governingSegment,
         };
         if (includeDepthProfile && r.depthProfile) {
           entry.depthProfile = r.depthProfile;
@@ -125,16 +166,25 @@ exports.computeMultiRoute = async (req, res) => {
     await Promise.allSettled(
       places.map(async (pl) => {
         try {
-          const rpt = await spatialSvc.computeJettyReport(pl.name, pl.lat, pl.lon, routeOpts);
+          const locBottomType = bottomTypeByLoc?.[pl.name];
+          const plInner = locBottomType?.inner || bottomTypeInner || 'mud';
+          const plOuter = locBottomType?.outer || bottomTypeOuter || 'mud';
+          const rpt = await spatialSvc.computeJettyReport(pl.name, pl.lat, pl.lon, {
+            ...routeOpts,
+            bottomTypeInner: plInner,
+            bottomTypeOuter: plOuter,
+          });
           jettyReports[pl.name] = {
-            origLat:    pl.lat,
-            origLon:    pl.lon,
-            landKm:     rpt.landKm,
-            jettyM:     rpt.jettyM,
-            berthDepth: rpt.berthDepth,
-            berthLat:   rpt.berthLat,
-            berthLon:   rpt.berthLon,
-            engineUsed: rpt.engineUsed,
+            origLat:          pl.lat,
+            origLon:          pl.lon,
+            landKm:           rpt.landKm,
+            jettyM:           rpt.jettyM,
+            berthDepth:       rpt.berthDepth,
+            berthLat:         rpt.berthLat,
+            berthLon:         rpt.berthLon,
+            engineUsed:       rpt.engineUsed,
+            accessReduced:    rpt.accessReduced,
+            maxJettyExceeded: rpt.maxJettyExceeded,
           };
         } catch (e) {
           jettyReports[pl.name] = { error: e.message };
@@ -148,19 +198,24 @@ exports.computeMultiRoute = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /jetty
-// Body: { locationName, lat, lon, draft?, waveHeight?, maxJettyM? }
+// Body: { locationName, lat, lon, draft?, waveHeight?, maxJettyM?, vesselName?, clearancePx?, landCostPerM?, jettyCostPerM? }
 // ─────────────────────────────────────────────────────────────────────────────
 exports.computeJetty = async (req, res) => {
-  const { locationName, lat, lon, draft, waveHeight, maxJettyM, bathyEngine } = req.body;
+  const { locationName, lat, lon, draft, speedKts, waveHeight, maxJettyM, bathyEngine, vesselName, clearancePx, landCostPerM, jettyCostPerM, bottomTypeInner, bottomTypeOuter } = req.body;
   if (!locationName || lat == null || lon == null) {
     return res.status(400).json({ error: 'locationName, lat, lon required' });
   }
   try {
     const report = await spatialSvc.computeJettyReport(locationName, lat, lon, {
-      draft:      draft     || undefined,
-      waveHeight: waveHeight || 0,
-      maxJettyM:  maxJettyM  || 0,
-      bathyEngine: bathyEngine === 'batnas' ? 'batnas' : 'gebco',
+      draft:         draft      || undefined,
+      speedKts:      speedKts   || undefined,
+      vesselName:    vesselName || undefined,
+      waveHeight:    waveHeight || 0,
+      maxJettyM:     maxJettyM  || 0,
+      bathyEngine:   bathyEngine === 'batnas' ? 'batnas' : 'gebco',
+      clearancePx,
+      landCostPerM,
+      jettyCostPerM,
     });
     res.json(report);
   } catch (e) {
@@ -194,7 +249,7 @@ exports.getWeather = async (req, res) => {
       const ts = req.query.latest === 'true'
         ? weatherSvc.currentSlot()
         : new Date(req.query.timestamp);
-      const count = await weatherSvc.hasGridFrame(ts) ? gridSvc.loadGrid().cells : await prisma.weatherForecast3h.count({ where: { timestamp: ts } });
+      const count = await weatherSvc.hasGridFrame(ts) ? (await gridSvc.ensureGrid()).cells : await prisma.weatherForecast3h.count({ where: { timestamp: ts } });
       if (!count) return res.status(404).json({ error: 'No 3-hour forecast found for the requested timestamp.' });
       return res.json({ timestamp: ts.toISOString(), points: count, note: 'Forecast is used by the backend only; query one point with region or latitude/longitude.' });
     } catch (e) {
@@ -269,18 +324,16 @@ exports.getBerthReports = async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 exports.clearCache = async (req, res) => {
   try {
-    const [routes, berths, weather, weather3h] = await Promise.all([
+    const [routes, berths, weather] = await Promise.all([
       prisma.spatialRouteCache.deleteMany({}),
       prisma.jettyBerthReport.deleteMany({}),
       prisma.weatherZoneCache.deleteMany({}),
-      prisma.weatherForecast3h.deleteMany({}),
     ]);
     res.json({
       message: 'Cache cleared',
       routes:  routes.count,
       berths:  berths.count,
       weather: weather.count,
-      weather3h: weather3h.count,
     });
   } catch (e) {
     res.status(500).json({ error: e.message });

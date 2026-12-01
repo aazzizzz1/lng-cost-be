@@ -1,0 +1,121 @@
+{
+  "metadata": {
+    "sourceFile": "Kurs Transaksi USD   (1).xlsx",
+    "source": "Bank Indonesia - Kurs Transaksi USD",
+    "period": "2010 - 2025"
+  },
+  "rates": {
+    "2010": {
+      "year": 2010,
+      "avgKurs": 9084.55,
+      "minKurs": 8888.0,
+      "maxKurs": 9413.0,
+      "tradingDays": 248
+    },
+    "2011": {
+      "year": 2011,
+      "avgKurs": 8779.49,
+      "minKurs": 8460.0,
+      "maxKurs": 9185.0,
+      "tradingDays": 246
+    },
+    "2012": {
+      "year": 2012,
+      "avgKurs": 9380.39,
+      "minKurs": 8892.0,
+      "maxKurs": 9707.0,
+      "tradingDays": 246
+    },
+    "2013": {
+      "year": 2013,
+      "avgKurs": 10451.37,
+      "minKurs": 9634.0,
+      "maxKurs": 12270.0,
+      "tradingDays": 246
+    },
+    "2014": {
+      "year": 2014,
+      "avgKurs": 11878.3,
+      "minKurs": 11271.0,
+      "maxKurs": 12900.0,
+      "tradingDays": 244
+    },
+    "2015": {
+      "year": 2015,
+      "avgKurs": 13391.97,
+      "minKurs": 12444.0,
+      "maxKurs": 14728.0,
+      "tradingDays": 245
+    },
+    "2016": {
+      "year": 2016,
+      "avgKurs": 13307.38,
+      "minKurs": 12926.0,
+      "maxKurs": 13946.0,
+      "tradingDays": 248
+    },
+    "2017": {
+      "year": 2017,
+      "avgKurs": 13384.13,
+      "minKurs": 13154.0,
+      "maxKurs": 13630.0,
+      "tradingDays": 241
+    },
+    "2018": {
+      "year": 2018,
+      "avgKurs": 14246.43,
+      "minKurs": 13290.0,
+      "maxKurs": 15253.0,
+      "tradingDays": 242
+    },
+    "2019": {
+      "year": 2019,
+      "avgKurs": 14146.33,
+      "minKurs": 13901.01,
+      "maxKurs": 14513.0,
+      "tradingDays": 246
+    },
+    "2020": {
+      "year": 2020,
+      "avgKurs": 14572.26,
+      "minKurs": 13612.0,
+      "maxKurs": 16741.0,
+      "tradingDays": 249
+    },
+    "2021": {
+      "year": 2021,
+      "avgKurs": 14311.96,
+      "minKurs": 13875.0,
+      "maxKurs": 14648.0,
+      "tradingDays": 256
+    },
+    "2022": {
+      "year": 2022,
+      "avgKurs": 14870.61,
+      "minKurs": 14270.0,
+      "maxKurs": 15742.0,
+      "tradingDays": 246
+    },
+    "2023": {
+      "year": 2023,
+      "avgKurs": 15255.05,
+      "minKurs": 14632.0,
+      "maxKurs": 15946.0,
+      "tradingDays": 239
+    },
+    "2024": {
+      "year": 2024,
+      "avgKurs": 15846.9,
+      "minKurs": 15092.0,
+      "maxKurs": 16458.0,
+      "tradingDays": 238
+    },
+    "2025": {
+      "year": 2025,
+      "avgKurs": 16475.14,
+      "minKurs": 16109.0,
+      "maxKurs": 16943.0,
+      "tradingDays": 237
+    }
+  }
+}

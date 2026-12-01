@@ -4,7 +4,13 @@ const { validateSupplyChainInput } = require('../middlewares/supplychain.middlew
 const runCtrl = require('../controllers/supplychainRun.controller');
 const scenCtrl = require('../controllers/supplychainScenario.controller');
 const prisma = require('../config/db');
-const { RISK_SECTION_DETAILS } = require('../services/supplychainEngine');
+const { RISK_SECTION_DETAILS } = require('../engine/supplychainEngine');
+const refData = require('../services/layer1/referenceData');
+
+// Reference datasets (PostgreSQL -> memory) must be loaded before the engine or catalog endpoints run.
+router.use(async (req, res, next) => {
+  try { await refData.ensureLoaded(); next(); } catch (e) { next(e); }
+});
 
 // Create/Update scenario → return runKey
 router.post('/scenario', validateSupplyChainInput, scenCtrl.upsertScenario);
@@ -26,10 +32,150 @@ router.post('/sensitivity', runCtrl.runSensitivity);
 // Get cached run by key
 router.get('/run/:runKey', runCtrl.getByKey);
 
-// Optional helpers to inspect base datasets
-router.get('/vessels', async (req, res) => res.json(await prisma.vessel.findMany()));
+// Optional helpers to inspect base datasets (fleet = Layer 1 LNGC catalog, in catalog order)
+router.get('/vessels', async (req, res) => {
+  const names = refData.lngc.map((v) => v.name);
+  const rows = await prisma.vessel.findMany({ where: { name: { in: names } } });
+  const order = new Map(names.map((n, i) => [n, i]));
+  res.json(rows.sort((a, b) => order.get(a.name) - order.get(b.name)));
+});
 router.get('/routes', async (req, res) => res.json(await prisma.distanceRoute.findMany()));
 router.get('/oru', async (req, res) => res.json(await prisma.oruCapex.findMany()));
+
+// Layer 1 reference datasets (stored in PostgreSQL, see prisma/seedLayer1.js)
+const fsruData = refData.fsru;
+const fsuData = refData.fsu;
+const jettyData = refData.jettyLngc;
+const jettyFsruData = refData.jettyFsru;
+const orf2025Data = refData.orf;
+const regasPump2025Data = refData.regasPump;
+const offshorePipe2023Data = refData.offshorePipe;
+const onshorePipe2027Data = refData.onshorePipe;
+const tankStorage2021Data = refData.tank;
+const trestleData = refData.trestle;
+const kursData = refData.kurs;
+const inflasiData = refData.inflasi;
+
+const { calculateReferenceCaseCapex, evaluateAllReferenceCases, getFsuCost, getFsruCost } = require('../engine/infrastructureCostEngine');
+
+router.get('/fsru', (req, res) => res.json(fsruData));
+router.get('/fsu', (req, res) => res.json(fsuData));
+router.get('/jetty-matrix', (req, res) => res.json(jettyData));
+router.get('/jetty-fsru-matrix', (req, res) => res.json(jettyFsruData));
+router.get('/orf-2025', (req, res) => res.json(orf2025Data));
+router.get('/regas-pump-2025', (req, res) => res.json(regasPump2025Data));
+router.get('/pipelines', (req, res) => res.json({ offshore: offshorePipe2023Data, onshore: onshorePipe2027Data }));
+router.get('/tank-storage-2021', (req, res) => res.json(tankStorage2021Data));
+router.get('/trestle', (req, res) => res.json(trestleData));
+router.get('/kurs', (req, res) => res.json(kursData));
+router.get('/inflasi', (req, res) => res.json(inflasiData));
+
+// Master Evaluator: Single RC atau Otomatis Komparasi Seluruh RC (RC-1 s/d RC-4)
+const handleReferenceCase = async (req, res) => {
+  try {
+    const params = { ...(req.query || {}), ...(req.body || {}) };
+    let { rcType, locationName, lat, lon, ...options } = params;
+
+    // Otomatisasi data dari GIS jika locationName atau lat/lon diberikan
+    if (locationName || (lat && lon)) {
+      let berthReport = null;
+      if (locationName) {
+        berthReport = await prisma.jettyBerthReport.findFirst({
+          where: { locationName: { contains: locationName, mode: 'insensitive' } },
+        });
+      }
+      if (!berthReport && lat && lon) {
+        berthReport = await prisma.jettyBerthReport.findFirst({
+          where: {
+            origLat: { gte: parseFloat(lat) - 0.05, lte: parseFloat(lat) + 0.05 },
+            origLon: { gte: parseFloat(lon) - 0.05, lte: parseFloat(lon) + 0.05 },
+          },
+        });
+      }
+
+      if (berthReport) {
+        if (!options.waterDepthM && berthReport.berthDepth) {
+          options.waterDepthM = Math.abs(berthReport.berthDepth);
+        }
+        if (!options.trestleLengthM && berthReport.jettyM) {
+          options.trestleLengthM = berthReport.jettyM;
+        }
+        if (!options.onshorePipelineMeters && berthReport.landKm) {
+          options.onshorePipelineMeters = berthReport.landKm * 1000;
+        }
+        options.gisSource = {
+          locationName: berthReport.locationName,
+          berthDepth: berthReport.berthDepth,
+          jettyM: berthReport.jettyM,
+          landKm: berthReport.landKm,
+          status: berthReport.status,
+        };
+      }
+    }
+
+    if (String(rcType).toUpperCase() === 'ALL' || !rcType) {
+      const comparison = evaluateAllReferenceCases(options);
+      return res.json({ success: true, data: comparison });
+    }
+
+    const result = calculateReferenceCaseCapex(rcType, options);
+    res.json({ success: true, data: result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+};
+router.post('/reference-case', handleReferenceCase);
+router.get('/reference-case', handleReferenceCase);
+
+// Endpoint Khusus Optimizer: Komparasi Looping RC-1 s/d RC-4 Menentukan Rekomendasi Termurah
+const handleReferenceCaseCompare = async (req, res) => {
+  try {
+    const params = { ...(req.query || {}), ...(req.body || {}) };
+    let { locationName, lat, lon, ...options } = params;
+
+    if (locationName || (lat && lon)) {
+      let berthReport = null;
+      if (locationName) {
+        berthReport = await prisma.jettyBerthReport.findFirst({
+          where: { locationName: { contains: locationName, mode: 'insensitive' } },
+        });
+      }
+      if (!berthReport && lat && lon) {
+        berthReport = await prisma.jettyBerthReport.findFirst({
+          where: {
+            origLat: { gte: parseFloat(lat) - 0.05, lte: parseFloat(lat) + 0.05 },
+            origLon: { gte: parseFloat(lon) - 0.05, lte: parseFloat(lon) + 0.05 },
+          },
+        });
+      }
+
+      if (berthReport) {
+        if (!options.waterDepthM && berthReport.berthDepth) {
+          options.waterDepthM = Math.abs(berthReport.berthDepth);
+        }
+        if (!options.trestleLengthM && berthReport.jettyM) {
+          options.trestleLengthM = berthReport.jettyM;
+        }
+        if (!options.onshorePipelineMeters && berthReport.landKm) {
+          options.onshorePipelineMeters = berthReport.landKm * 1000;
+        }
+        options.gisSource = {
+          locationName: berthReport.locationName,
+          berthDepth: berthReport.berthDepth,
+          jettyM: berthReport.jettyM,
+          landKm: berthReport.landKm,
+        };
+      }
+    }
+
+    const comparison = evaluateAllReferenceCases(options);
+    res.json({ success: true, data: comparison });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+};
+router.post('/reference-case/compare', handleReferenceCaseCompare);
+router.get('/reference-case/compare', handleReferenceCaseCompare);
 
 // REPLACED: single endpoint for terminals + locations with coordinates
 router.get('/places', async (req, res) => {
@@ -159,6 +305,16 @@ router.get('/risk-matrix/:riskCode', async (req, res) => {
     res.json(row);
   } catch (e) {
     res.status(500).json({ error: 'RiskMatrix fetch error', detail: e.message });
+  }
+});
+
+// LNG Properties for terminals
+router.get('/lng-properties', async (req, res) => {
+  try {
+    const rows = await prisma.$queryRawUnsafe(`SELECT * FROM "LngProperty" ORDER BY "terminalName" ASC`);
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch LNG properties', detail: err.message });
   }
 });
 

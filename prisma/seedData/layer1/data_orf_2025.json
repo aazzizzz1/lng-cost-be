@@ -1,0 +1,11 @@
+[
+  { "capacityMMSCFD": 2.2,   "capexIDR": 19068852965.94, "year": 2025, "pipelineDiameterDesc": "4 inch", "pipelineLines": [4] },
+  { "capacityMMSCFD": 3.0,   "capexIDR": 20307335293.05, "year": 2025, "pipelineDiameterDesc": "6 inch", "pipelineLines": [6] },
+  { "capacityMMSCFD": 8.2,   "capexIDR": 22965295662.26, "year": 2025, "pipelineDiameterDesc": "6 inch", "pipelineLines": [6] },
+  { "capacityMMSCFD": 10.0,  "capexIDR": 22692013013.94, "year": 2025, "pipelineDiameterDesc": "6 inch", "pipelineLines": [6] },
+  { "capacityMMSCFD": 13.68, "capexIDR": 25757484364.85, "year": 2025, "pipelineDiameterDesc": "6 inch", "pipelineLines": [6] },
+  { "capacityMMSCFD": 18.2,  "capexIDR": 45657308676.20, "year": 2025, "pipelineDiameterDesc": "6 inch + 6 inch", "pipelineLines": [6, 6] },
+  { "capacityMMSCFD": 25.88, "capexIDR": 67518350344.73, "year": 2025, "pipelineDiameterDesc": "4 inch + 6 inch + 6 inch", "pipelineLines": [4, 6, 6] },
+  { "capacityMMSCFD": 26.68, "capexIDR": 68756832671.84, "year": 2025, "pipelineDiameterDesc": "6 inch + 6 inch + 6 inch", "pipelineLines": [6, 6, 6] },
+  { "capacityMMSCFD": 31.88, "capexIDR": 71414793041.05, "year": 2025, "pipelineDiameterDesc": "6 inch + 6 inch + 6 inch", "pipelineLines": [6, 6, 6] }
+]

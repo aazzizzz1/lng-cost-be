@@ -1,6 +1,6 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
-const { renderTile, listAvailability, loadGrid, pointSeries, LAYERS } = require('../services/weatherGridService');
+const { renderTile, listAvailability, loadGrid, ensureGrid, pointSeries, LAYERS } = require('../services/weatherGridService');
 const { authenticate } = require('../middlewares/auth.middleware');
 
 const router = express.Router();
@@ -18,7 +18,7 @@ const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T(00|03|06|09|12|15|18|21):00:00Z$/;
 const MAX_TILE_ZOOM = 19;
 
 router.get('/availability', async (req, res) => {
-  const g = loadGrid();
+  const g = await ensureGrid();
   res.json({
     layers: LAYERS,
     cadenceHours: 3,

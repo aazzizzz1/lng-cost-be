@@ -1,0 +1,15 @@
+[
+  { "capacityMMSCFD": 1.10, "capexRegasPumpIDR": 39110252141.98, "year": 2025 },
+  { "capacityMMSCFD": 2.20, "capexRegasPumpIDR": 96993420541.34, "year": 2025 },
+  { "capacityMMSCFD": 4.10, "capexRegasPumpIDR": 49811606718.60, "year": 2025 },
+  { "capacityMMSCFD": 6.84, "capexRegasPumpIDR": 70508668708.94, "year": 2025 },
+  { "capacityMMSCFD": 8.20, "capexRegasPumpIDR": 119084245874.54, "year": 2025 },
+  { "capacityMMSCFD": 10.94, "capexRegasPumpIDR": 141142196494.04, "year": 2025 },
+  { "capacityMMSCFD": 13.68, "capexRegasPumpIDR": 160750191687.33, "year": 2025 },
+  { "capacityMMSCFD": 15.04, "capexRegasPumpIDR": 209158300647.69, "year": 2025 },
+  { "capacityMMSCFD": 17.78, "capexRegasPumpIDR": 230714101481.39, "year": 2025 },
+  { "capacityMMSCFD": 20.52, "capexRegasPumpIDR": 252395383079.77, "year": 2025 },
+  { "capacityMMSCFD": 21.88, "capexRegasPumpIDR": 300958970790.38, "year": 2025 },
+  { "capacityMMSCFD": 24.62, "capexRegasPumpIDR": 322786792569.12, "year": 2025 },
+  { "capacityMMSCFD": 27.36, "capexRegasPumpIDR": 344684997043.75, "year": 2025 }
+]

@@ -1,0 +1,86 @@
+[
+  {
+    "lengthKm": 0.15,
+    "costPerMeterInchUSD": 1851.97,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 28251894.95,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 2.7,
+    "costPerMeterInchUSD": 470.58,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 7178721.43,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 2.9,
+    "costPerMeterInchUSD": 454.91,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 6939674.8,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 9.82,
+    "costPerMeterInchUSD": 255.18,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 3892783.66,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 13.0,
+    "costPerMeterInchUSD": 223.4,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 3407978.17,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 14.0,
+    "costPerMeterInchUSD": 215.69,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 3290361.73,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 21.0,
+    "costPerMeterInchUSD": 178.51,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 2723178.98,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 27.0,
+    "costPerMeterInchUSD": 157.99,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 2410145.35,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 28.0,
+    "costPerMeterInchUSD": 165.59,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 2526083.73,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 28.0,
+    "costPerMeterInchUSD": 155.29,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 2368956.71,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 105.0,
+    "costPerMeterInchUSD": 68.49,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 1044818.37,
+    "kurs_bi_2023": 15255.05
+  },
+  {
+    "lengthKm": 207.0,
+    "costPerMeterInchUSD": 68.49,
+    "baseYear": 2023,
+    "costPerMeterInchIDR_2023": 1044818.37,
+    "kurs_bi_2023": 15255.05
+  }
+]

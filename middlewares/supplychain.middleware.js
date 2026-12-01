@@ -9,7 +9,28 @@ function stableStringify(obj) {
 
 function validateSupplyChainInput(req, res, next) {
   const b = req.body || {};
-  // minimal required structure (Penyaluran & heating_value wajib diisi)
+
+  // Default values for automated/engineering params if omitted
+  const defaultParams = {
+    loading_hour: 12,
+    scf_lng: 0.13,
+    scf_mgo: 0.18,
+    unpumpable_pct: 0.05,
+    bog_pct: 0.0015,
+    filling_pct: 0.98,
+    gross_storage_pct: 1.1,
+    analysis_year: 2028,
+    inflation_rate: 0.025,
+    heating_value: 1050,
+    vessel_availability: 0.9726,
+    allow_forced_lng: true,
+  };
+
+  if (b.params && typeof b.params === 'object') {
+    b.params = { ...defaultParams, ...b.params };
+  }
+
+  // Core required structure
   const requiredParams = [
     'harga_bbm','harga_lng','scf_lng','scf_mgo','loading_hour','maintenance_days',
     'unpumpable_pct','bog_pct','filling_pct','gross_storage_pct',
@@ -29,13 +50,17 @@ function validateSupplyChainInput(req, res, next) {
   }
 
   if (!terminals.length || !Array.isArray(b.locations) || b.locations.length < 1) {
+    console.warn('[Validation Error] terminal atau locations[] kosong / tidak valid');
     return res.status(400).json({ error: 'terminal (string atau array) dan locations[] wajib diisi' });
   }
 
   if (!b.params || requiredParams.some((p) => typeof b.params[p] !== 'number')) {
-    return res.status(400).json({ error: 'params is incomplete' });
+    const missing = requiredParams.filter(p => !b.params || typeof b.params[p] !== 'number');
+    console.warn('[Validation Error] params tidak lengkap. Missing / non-numeric:', missing);
+    return res.status(400).json({ error: 'params is incomplete', missing });
   }
   if (!b.demand || typeof b.demand !== 'object') {
+    console.warn('[Validation Error] demand object wajib diisi');
     return res.status(400).json({ error: 'demand object is required' });
   }
 
@@ -51,10 +76,10 @@ function validateSupplyChainInput(req, res, next) {
     return res.status(400).json({ error: 'locations[] must contain at least one destination different from terminal(s)' });
   }
 
-  // normalize method (milk-run | hub-spoke)
+  // normalize method (milk-run | hub-spoke | point-to-point)
   const rawMethod = typeof b.method === 'string' ? b.method.toLowerCase() : 'milk-run';
-  if (rawMethod !== 'milk-run' && rawMethod !== 'hub-spoke') {
-    return res.status(400).json({ error: 'method must be "milk-run" or "hub-spoke"' });
+  if (rawMethod !== 'milk-run' && rawMethod !== 'hub-spoke' && rawMethod !== 'point-to-point') {
+    return res.status(400).json({ error: 'method must be "milk-run", "hub-spoke", or "point-to-point"' });
   }
 
   // optional GEO map
@@ -76,20 +101,33 @@ function validateSupplyChainInput(req, res, next) {
     if (Object.keys(geo).length === 0) geo = undefined;
   }
 
-  // NORMALISASI numVessels (jumlah kapal): angka 1, 2, 3, dst.
+  // NORMALISASI numVessels (jumlah kapal):
+  // 0 = Otomatis (AI Smart Screening untuk Milk-Run / Hub-Spoke / P2P), 1 = 1 kapal tunggal shuttle, 2 = 2 kapal, dst.
   let numVessels = 1;
-  if (typeof b.numVessels === 'number' && Number.isInteger(b.numVessels) && b.numVessels >= 1) {
-    numVessels = b.numVessels;
+  const rawNumVessels = Number(b.numVessels);
+  if (!isNaN(rawNumVessels) && Number.isInteger(rawNumVessels)) {
+    if (rawNumVessels === 0) {
+      numVessels = 0; // 0 = Mode Otomatis (AI Cost Optimizer)
+    } else if (rawNumVessels >= 1) {
+      numVessels = rawNumVessels;
+    }
+  } else if (b.numVessels === 0 || b.numVessels === '0') {
+    numVessels = 0;
   } else if (typeof b.twin === 'object' && b.twin) {
     // backward compat: jika ada twin object, artinya 2 kapal
     numVessels = 2;
   }
 
-  // Validasi: numVessels tidak boleh lebih dari jumlah lokasi
+  // Validasi batas jumlah kapal: numVessels tidak boleh lebih dari jumlah lokasi demand
   if (numVessels > normLocations.length) {
-    return res.status(400).json({ 
-      error: `numVessels (${numVessels}) tidak boleh lebih besar dari jumlah lokasi (${normLocations.length})` 
-    });
+    if (rawMethod === 'point-to-point') {
+      // Pada point-to-point, batasi otomatis ke jumlah lokasi maksimum
+      numVessels = normLocations.length;
+    } else {
+      return res.status(400).json({ 
+        error: `numVessels (${numVessels}) tidak boleh lebih besar dari jumlah lokasi (${normLocations.length})` 
+      });
+    }
   }
 
   // normalize vessels list (optional filter)
@@ -110,7 +148,6 @@ function validateSupplyChainInput(req, res, next) {
     locations: [...normLocations].sort(),
     params: b.params,
     demand: Object.keys(b.demand).sort().reduce((acc, k) => { acc[k] = b.demand[k]; return acc; }, {}),
-    demandSchedule3h: b.demandSchedule3h || undefined,
     base_year: b.base_year ?? 2022,
     method: rawMethod,
     numVessels,
@@ -126,11 +163,25 @@ function validateSupplyChainInput(req, res, next) {
     vessels: normVessels,
     bulan: (typeof b.bulan === 'number' && b.bulan >= 1 && b.bulan <= 12) ? b.bulan : null,
     weatherMode: (b.weatherMode === 'mean' ? 'mean' : 'max'),
-    weatherTimestamp: typeof b.weatherTimestamp === 'string' ? b.weatherTimestamp : undefined,
+    weatherEnabled: Boolean(b.weatherEnabled ?? b.params?.weatherEnabled ?? b.params?.weather_enabled),
+    // 3-hour forecast window (Layer 2 weather re-run); only hashed when present so Layer 1 run keys are unchanged.
+    ...(typeof b.weatherTimestamp === 'string' ? { weatherTimestamp: b.weatherTimestamp } : {}),
+    siteWeatherEnabled: b.siteWeatherEnabled !== undefined ? Boolean(b.siteWeatherEnabled) : (b.params?.siteWeatherEnabled !== undefined ? Boolean(b.params.siteWeatherEnabled) : true),
+    timeHorizon: b.timeHorizon || b.params?.timeHorizon || undefined,
+    demandTimeSeries: (Array.isArray(b.demandTimeSeries) && b.demandTimeSeries.length > 0) ? b.demandTimeSeries : ((Array.isArray(b.params?.demandTimeSeries) && b.params.demandTimeSeries.length > 0) ? b.params.demandTimeSeries : undefined),
     maxJettyM: (typeof b.maxJettyM === 'number' ? b.maxJettyM : 0),
     // bathyEngine: pilih sumber data batimetri (hanya salah satu, bukan kombinasi)
     bathyEngine: (b.bathyEngine === 'batnas' ? 'batnas' : 'gebco'),
-    screening: b.screening === true ? true : undefined,
+    lngProperties: b.lngProperties || undefined,
+    pipeDiameterOffshore: b.pipeDiameterOffshore,
+    pipeDiameterOnshore: b.pipeDiameterOnshore,
+    pipeDiameterByLoc: b.pipeDiameterByLoc,
+    trestleFunction: b.trestleFunction || b.params?.trestleFunction || 'auto',
+    pileType: b.pileType || b.params?.pileType || 'auto',
+    trestleByLoc: b.trestleByLoc,
+    bottomTypeInner: b.bottomTypeInner || 'mud',
+    bottomTypeOuter: b.bottomTypeOuter || 'mud',
+    bottomTypeByLoc: b.bottomTypeByLoc || undefined,
   });
   req.runKey = crypto.createHash('sha256').update(canonical).digest('hex');
 
@@ -142,6 +193,12 @@ function validateSupplyChainInput(req, res, next) {
   req.body.numVessels = numVessels;
   req.body.vessels = normVessels; // attach normalized vessels
   req.body.bathyEngine = (b.bathyEngine === 'batnas' ? 'batnas' : 'gebco');
+  req.body.trestleFunction = b.trestleFunction || b.params?.trestleFunction || 'auto';
+  req.body.pileType = b.pileType || b.params?.pileType || 'auto';
+  req.body.trestleByLoc = b.trestleByLoc;
+  req.body.bottomTypeInner = b.bottomTypeInner || 'mud';
+  req.body.bottomTypeOuter = b.bottomTypeOuter || 'mud';
+  req.body.bottomTypeByLoc = b.bottomTypeByLoc || undefined;
 
   // vesselConfig (pengganti twin)
   if (b.vesselConfig) {

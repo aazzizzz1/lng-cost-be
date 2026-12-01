@@ -273,7 +273,12 @@ async function runLayer2(ctx) {
   await profiler.time('l2.routing', async () => {
     await Promise.all(plan.flat(2).flatMap((lg) => lg.segs.map((sg) => {
       const a = nodes.get(sg.a), b = nodes.get(sg.b);
-      return router.route(a, b, lg.vessel.draft).then((r) => { sg.route = r; });
+      return router.route(a, b, lg.vessel.draft).then((r) => {
+        // Same leg already routed by the Layer 1 engine (A* BATNAS, vessel draft): use its waypoints/distance so Layer 2/3
+        // sail the same route as the engine view; the grid result only keeps the depth screening and connectors.
+        const eng = ctx.engineRoutes?.get(`${lg.vessel.name}|${a.name}|${b.name}`);
+        sg.route = eng ? { ...(r && r.ok ? r : { depthScreening: null, startConnector: null, endConnector: null }), ok: true, nm: eng.nm, waypoints: eng.waypoints, source: 'engine' } : r;
+      });
     })));
   });
   profiler.set('forecastScenarios', SCENARIOS);
@@ -334,7 +339,7 @@ async function runLayer2(ctx) {
           operatingData: v.operatingData,
           cycles: +ship.cycles.toFixed(1), vesselDays: +ship.vesselDays.toFixed(0), fleetUtilisation: +ship.utilisation.toFixed(3), volumeM3: Math.round(volume),
           segments: segRes.map((r) => ({
-            from: r.sg.a, to: r.sg.b, loaded: r.sg.loaded, nm: +r.nm.toFixed(1), fallback: !!r.fallback,
+            from: r.sg.a, to: r.sg.b, loaded: r.sg.loaded, nm: +r.nm.toFixed(1), fallback: !!r.fallback, routeSource: r.sg.route.source || 'grid',
             fallbackReason: r.fallback ? r.sg.route.reason : null,
             startConnector: r.sg.route.startConnector || null, endConnector: r.sg.route.endConnector || null,
             depthScreening: r.sg.route.depthScreening || null,
@@ -387,7 +392,7 @@ async function runLayer2(ctx) {
   const routeStore = new Map();
   cands.forEach((cand, ci) => plan[ci].forEach((cl, cj) => cl.forEach((lg, li) => lg.segs.forEach((sg, si) => routeStore.set(`${cand.primaryVessel}|${cj}|${li}|${si}`, sg.route)))));
   const out = {
-    layer: 2, candidates: results, scenarios: SCENARIOS,
+    layer: 2, candidates: results, scenarios: SCENARIOS, subEngineDropped: layer1.shortlistDropped || [],
     operationalReadiness: {
       status: 'UNKNOWN',
       reasons: [

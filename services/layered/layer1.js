@@ -161,6 +161,17 @@ async function runLayer1(ctx) {
   }
   perVessel.sort((a, b) => a.result.cost - b.result.cost);
   if (!perVessel.length) throw Object.assign(new Error(`Tidak ada kandidat ${topologyMode} yang memenuhi kendala screening sub-engine`), { statusCode: 422 });
+  // Vessels the sub-engine cannot use (delivery interval, terminal/RC), reported so the UI can explain why a vessel that passed the engine is missing.
+  const totalDailyAll = dailyM3.reduce((a, b) => a + b, 0);
+  const shortlistDropped = vessels.filter((v) => !perVessel.some((pv) => pv.vessel === v)).map((v) => {
+    const interval = (v.capacityM3 * p.loadFactor) / totalDailyAll;
+    return {
+      vessel: v.name,
+      reason: interval > MAX_INTERVAL_DAYS
+        ? `interval pengiriman ${interval.toFixed(1)} hari melebihi batas ${MAX_INTERVAL_DAYS} hari (kapal terlalu besar untuk demand)`
+        : 'tidak ada kombinasi terminal/RC yang layak untuk kapal ini',
+    };
+  });
 
   const describe = (res, label) => {
     const terminals = res.parts.flatMap((pt) => pt.info.terminals);
@@ -217,7 +228,7 @@ async function runLayer1(ctx) {
   return {
     layer: 1, source: { id: source.id, name: source.name },
     sites: sites.map((s, i) => ({ stopId: stops[i].id, name: stops[i].name, demandBbtud: stops[i].demandBbtud, level: s.level, levelName: levelById(s.level).name, confidence: s.classification.confidence, hsP90: s.hs, windP90Kt: s.windKt, currentKt: s.currentKt, tideM: s.tideM, shoreDistM: s.shoreDistM, profile: s.profile, source: s.source })),
-    strategies, hybrid: hybridDesc, p2p: p2p ? describe(p2p, 'Point-to-point') : null, shortlist, topologyMode, criticalPoints: [cp1, cp2, cp3], criticalByStop: crit,
+    strategies, hybrid: hybridDesc, p2p: p2p ? describe(p2p, 'Point-to-point') : null, shortlist, shortlistDropped, topologyMode, criticalPoints: [cp1, cp2, cp3], criticalByStop: crit,
     optimizer: { evaluated: hybrid.evaluated, pruned: hybrid.pruned, subsetsCosted: hybrid.subsetsCosted },
     assumptions: { maxDeliveryIntervalDays: MAX_INTERVAL_DAYS, circuity: A.circuity, ownership: p.ownership, fuelUsdPerTon: p.fuelUsdPerTon },
   };

@@ -41,6 +41,11 @@ const prisma = require('../config/db');
     assert.equal(r.layer2.tomInventory.operationalReadiness.status, 'UNKNOWN');
     for (const candidate of r.layer2.tomInventory.candidates) {
       if (l.layeredHybrid) {
+        const passed = r.layer2.engine.passedVessels;
+        if (passed?.length) {
+          assert.ok(passed.includes(candidate.primaryVessel), 'Layer 2 candidate must pass the Layer 1 engine re-run');
+          continue;
+        }
         const source = l.layeredHybrid.shortlist.find((item) => item.primaryVessel === candidate.primaryVessel);
         assert.ok(source, 'Layer 2 candidate must come from Layer 1 hybrid shortlist');
         const legsOf = (clusters) => clusters.flatMap((cluster) => cluster.legs.map((leg) => ({ vessel: leg.vessel, from: leg.from, to: leg.to })));

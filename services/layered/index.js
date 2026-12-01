@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { createProfiler, canonicalKey, cacheReport, clearCaches, LruCache } = require('./infra');
-const { buildContext } = require('./data');
+const { buildContext, loadVessels } = require('./data');
 const { runLayer1 } = require('./layer1');
 const { runLayer2 } = require('./layer2');
 const { runLayer3 } = require('./layer3');
@@ -56,6 +56,15 @@ async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
   let prep;
   if (rec) { prep = rec.prep; prep.ctx.profiler = profiler; } else { prep = await prepare(body, profiler); rec = { id: crypto.randomBytes(6).toString('hex'), prep, configSnapshot, l1: null, l2: null, l3: null, createdAt: Date.now() }; runs.set(rec.id, rec); }
   const ctx = prep.ctx;
+  if (layer >= 2 && body.engineRoutes && typeof body.engineRoutes === 'object') {
+    // Routes already computed by the Layer 1 engine (key "vessel|from|to"), reused by Layer 2/3 instead of the coarse grid route.
+    const key = Object.keys(body.engineRoutes).sort().join('~');
+    if (rec.engineRoutesKey !== key) {
+      ctx.engineRoutes = new Map(Object.entries(body.engineRoutes));
+      rec.engineRoutesKey = key;
+      rec.l2 = null; rec.l3 = null;
+    }
+  }
   const done = [];
   if (layer >= 1 && (layer === 1 || !rec.l1)) {
     rec.l1 = await runLayer1(ctx);
@@ -64,6 +73,20 @@ async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
   }
   if (layer >= 3 && rec.l1.shortlist.some((candidate) => candidate.matrixSelection)) {
     throw Object.assign(new Error('Handoff matriks hybrid belum mendukung Layer 3'), { statusCode: 422 });
+  }
+  // Layer 2/3 only evaluate vessels that passed the Layer 1 engine re-run (capacity, draft, utilisation, weather window);
+  // the sub-engine Layer 1 is recomputed once for that vessel set so every layer ranks the same ships.
+  if (layer >= 2 && Array.isArray(body.restrictVessels) && body.restrictVessels.length && !rec.l1.shortlist.some((candidate) => candidate.matrixSelection)) {
+    const allowed = new Set(body.restrictVessels);
+    const key = [...allowed].sort().join('|');
+    if (rec.restrictKey !== key) {
+      const picked = (await loadVessels()).filter((v) => allowed.has(v.name));
+      if (!picked.length) throw Object.assign(new Error('Tidak ada kapal engine Layer 1 yang tersedia di data kapal Layer 2/3'), { statusCode: 422 });
+      ctx.vessels = picked;
+      rec.l1 = await runLayer1(ctx);
+      rec.restrictKey = key;
+      rec.l2 = null; rec.l3 = null;
+    }
   }
   if (layer >= 2 && (layer === 2 || !rec.l2)) { rec.l2 = await runLayer2({ ...ctx, layer1: rec.l1 }); rec.l3 = null; done.push(2); }
   if (layer >= 3) { rec.l3 = await runLayer3({ ...ctx, layer1: rec.l1, layer2: rec.l2, params: { ...ctx.params, mcSamples: prep.params.mcSamples } }); done.push(3); }

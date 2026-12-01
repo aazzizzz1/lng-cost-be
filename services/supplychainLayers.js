@@ -29,6 +29,30 @@ const WEATHER_RISK_CODE = 'R22'; // "Cuaca buruk"
 const MAX_TOPOLOGY_COMPARE = 5;
 const runs = new Map();
 
+// The Layer 1 engine reports the receiving/origin split as "Location ..." / "Terminal ..." columns; the layered model
+// (reconciliation, hybrid matrix, P2P merge) reads them as "Receiving ..." / "Origin ...". Alias only; values are untouched.
+const SPLIT_ALIASES = [
+  ['Receiving CAPEX (USD)', 'Location CAPEX (USD)'], ['Receiving OPEX (USD/year)', 'Location OPEX (USD/year)'],
+  ['Origin CAPEX (USD)', 'Terminal CAPEX (USD)'], ['Origin OPEX (USD/year)', 'Terminal OPEX (USD/year)'],
+];
+function addSplitAliases(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return;
+  for (const [alias, source] of SPLIT_ALIASES) {
+    if (Number.isFinite(row[alias])) continue;
+    if (Number.isFinite(row[source])) { row[alias] = row[source]; continue; }
+    // Hub & spoke: mother (M_) + feeders (F1_..F5_) are separate vessel blocks
+    const parts = ['M_', 'F1_', 'F2_', 'F3_', 'F4_', 'F5_'].map((p) => row[`${p}${source}`]).filter(Number.isFinite);
+    if (parts.length) row[alias] = parts.reduce((a, b) => a + b, 0);
+  }
+}
+function aliasEngineBody(body) {
+  if (!body || typeof body !== 'object') return body;
+  for (const rows of Object.values(body.tables || {})) if (Array.isArray(rows)) rows.forEach(addSplitAliases);
+  if (Array.isArray(body.results)) body.results.forEach(addSplitAliases);
+  addSplitAliases(body.topResult);
+  return body;
+}
+
 const callRun = async (body) => {
   const version = await prisma.supplyChainDataVersion.findUnique({ where: { id: 1 }, select: { version: true } });
   if (!version) throw Object.assign(new Error('Data supply chain belum di-seed'), { statusCode: 503 });
@@ -36,7 +60,7 @@ const callRun = async (body) => {
     const res = {
       statusCode: 200,
       status(c) { this.statusCode = c; return this; },
-      json(o) { resolve({ status: this.statusCode, body: o }); },
+      json(o) { resolve({ status: this.statusCode, body: aliasEngineBody(o) }); },
     };
     const req = { body: JSON.parse(JSON.stringify(body)), params: {}, headers: {} };
     // Same validation as /run, but isolate layered results by engine/data version.
@@ -327,7 +351,7 @@ async function layer1Inner(body, snap) {
 
     const shortlist = [];
     const seen = new Set();
-    for (const r of okRows) for (const t of r.top) for (const vn of String(t.vessel).split(/ -> | \+ /)) if (vn && !seen.has(vn)) { seen.add(vn); shortlist.push({ vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology }); }
+    for (const r of okRows) for (const t of r.top) for (const vn of String(t.vessel).split(/ -> | \+ /).map((n) => n.replace(/\s*\((?:M|F\d+)\)$/, '').trim())) if (vn && !seen.has(vn)) { seen.add(vn); shortlist.push({ vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology }); }
     shortlist.sort((a, b) => a.bestCostUsdMmbtu - b.bestCostUsdMmbtu);
 
     // per-location infra choice (map selector): user choice via body.infraByLocation, otherwise detected level + cheapest feasible RC
@@ -412,16 +436,54 @@ async function engineView(body, l1, { weather, vessels, topN }) {
   return { sc, method, out };
 }
 
+// Legs already routed by the Layer 1 engine for each vessel, keyed "vessel|from|to" (reverse direction derived), so Layer 2/3 reuse them.
+function engineRouteMap(rows) {
+  const routes = {};
+  const put = (vessel, from, to, nm, waypoints) => {
+    const key = `${vessel}|${from}|${to}`;
+    if (!routes[key]) routes[key] = { nm, waypoints };
+  };
+  for (const row of rows) {
+    for (const [key, legs] of Object.entries(row)) {
+      const m = key.match(/^((?:M|F\d+)_)?routeLegs$/);
+      if (!m || !Array.isArray(legs)) continue;
+      const vessel = row[`${m[1] || ''}Nama Kapal`];
+      if (!vessel) continue;
+      for (const leg of legs) {
+        if (!leg?.origin || !leg?.dest || !Array.isArray(leg.waypoints) || leg.waypoints.length < 2 || !Number.isFinite(leg.dist)) continue;
+        put(vessel, leg.origin, leg.dest, leg.dist, leg.waypoints);
+        put(vessel, leg.dest, leg.origin, leg.dist, [...leg.waypoints].reverse());
+      }
+    }
+  }
+  return routes;
+}
+
 async function weatherRerun(body, l1) {
   const { sc, method, out } = await engineView(body, l1, { weather: true });
   const pyears = Number(body.params?.Penyaluran) || 20;
-  return {
+  const rows = mainTable(out.tables);
+  const clean = (n) => String(n).replace(/\s*\((?:M|F\d+)\)$/, '').trim();
+  const passedVessels = [...new Set(rows.flatMap((r) => summarizeRow(r, pyears).vessel.split(/ -> | \+ /)).map(clean).filter(Boolean))];
+  const passed = new Set(passedVessels);
+  const evaluations = out.vesselEvaluations || out.report?.vesselEvaluations || [];
+  const dropped = [];
+  for (const e of evaluations) {
+    const name = clean(e.vesselName || e.vessel || '');
+    if (!name || passed.has(name) || dropped.some((d) => d.vessel === name)) continue;
+    dropped.push({ vessel: name, status: e.status || null, reason: String(e.notes || '').slice(0, 300) });
+  }
+  const result = {
     scenario: sc, method, runKey: out.runKey,
-    ranking: mainTable(out.tables).slice(0, 10).map((r) => ({ ...summarizeRow(r, pyears), waypoints: r.waypoints ? r.waypoints.length : 0 })),
+    ranking: rows.slice(0, 10).map((r) => ({ ...summarizeRow(r, pyears), waypoints: r.waypoints ? r.waypoints.length : 0 })),
+    // Vessels that pass the Layer 1 engine with the 3-hour weather window; Layer 2/3 evaluate exactly this set.
+    passedVessels, vesselFilter: { passed: passedVessels, dropped },
     weatherReport: out.report?.weather || null, seaPassage: out.report?.seaPassage || null,
     spatial: out.spatial || null,
     view: out,
   };
+  Object.defineProperty(result, 'engineRoutes', { value: engineRouteMap(rows), enumerable: false });
+  return result;
 }
 
 async function runLayers(upTo, body = {}) {
@@ -467,7 +529,8 @@ async function runLayers(upTo, body = {}) {
       ? { scenario: matrixSelection.sc, method: 'hybrid', ranking: [], matrixHandoff: true }
       : await weatherRerun(base, rec.l1);
     const lb = await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan);
-    const lay = await L.runLayer(2, { ...lb, ...(rec.layeredRunId ? { runId: rec.layeredRunId } : {}) });
+    const restrictVessels = engine.passedVessels?.length ? engine.passedVessels : null;
+    const lay = await L.runLayer(2, { ...lb, ...(restrictVessels ? { restrictVessels } : {}), ...(engine.engineRoutes && Object.keys(engine.engineRoutes).length ? { engineRoutes: engine.engineRoutes } : {}), ...(rec.layeredRunId ? { runId: rec.layeredRunId } : {}) });
     if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 1 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
     rec.l2 = { engine, tomInventory: lay.layer2, metrics: lay.metrics };
@@ -476,7 +539,7 @@ async function runLayers(upTo, body = {}) {
   if (upTo >= 3) {
     const currentVersion = await prisma.supplyChainDataVersion.findUnique({ where: { id: 1 }, select: { version: true } });
     if (!currentVersion || currentVersion.version !== rec.l1.configVersion) throw Object.assign(new Error('Data supply chain berubah; jalankan kembali Layer 1'), { statusCode: 409 });
-    const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan)), runId: rec.layeredRunId });
+    const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan)), ...(rec.l2?.engine?.passedVessels?.length ? { restrictVessels: rec.l2.engine.passedVessels } : {}), ...(rec.l2?.engine?.engineRoutes && Object.keys(rec.l2.engine.engineRoutes).length ? { engineRoutes: rec.l2.engine.engineRoutes } : {}), runId: rec.layeredRunId });
     if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 2 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
     rec.l3 = { ...lay.layer3, metrics: lay.metrics };

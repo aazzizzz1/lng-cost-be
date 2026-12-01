@@ -1,0 +1,105 @@
+{
+  "metadata": {
+    "sourceFile": "Data Inflasi (5).xlsx",
+    "source": "BPS / Bank Indonesia (YoY Desember)",
+    "period": "2010 - 2025"
+  },
+  "inflation": {
+    "2025": {
+      "year": 2025,
+      "rate": 0.0292,
+      "percentage": "2.92%",
+      "period": "Desember 2025"
+    },
+    "2024": {
+      "year": 2024,
+      "rate": 0.0157,
+      "percentage": "1.57%",
+      "period": "Desember 2024"
+    },
+    "2023": {
+      "year": 2023,
+      "rate": 0.0261,
+      "percentage": "2.61%",
+      "period": "Desember 2023"
+    },
+    "2022": {
+      "year": 2022,
+      "rate": 0.0551,
+      "percentage": "5.51%",
+      "period": "Desember 2022"
+    },
+    "2021": {
+      "year": 2021,
+      "rate": 0.0187,
+      "percentage": "1.87%",
+      "period": "Desember 2021"
+    },
+    "2020": {
+      "year": 2020,
+      "rate": 0.0168,
+      "percentage": "1.68%",
+      "period": "Desember 2020"
+    },
+    "2019": {
+      "year": 2019,
+      "rate": 0.0272,
+      "percentage": "2.72%",
+      "period": "Desember 2019"
+    },
+    "2018": {
+      "year": 2018,
+      "rate": 0.0313,
+      "percentage": "3.13%",
+      "period": "Desember 2018"
+    },
+    "2017": {
+      "year": 2017,
+      "rate": 0.0361,
+      "percentage": "3.61%",
+      "period": "Desember 2017"
+    },
+    "2016": {
+      "year": 2016,
+      "rate": 0.0302,
+      "percentage": "3.02%",
+      "period": "Desember 2016"
+    },
+    "2015": {
+      "year": 2015,
+      "rate": 0.0335,
+      "percentage": "3.35%",
+      "period": "Desember 2015"
+    },
+    "2014": {
+      "year": 2014,
+      "rate": 0.0836,
+      "percentage": "8.36%",
+      "period": "Desember 2014"
+    },
+    "2013": {
+      "year": 2013,
+      "rate": 0.0838,
+      "percentage": "8.38%",
+      "period": "Desember 2013"
+    },
+    "2012": {
+      "year": 2012,
+      "rate": 0.043,
+      "percentage": "4.30%",
+      "period": "Desember 2012"
+    },
+    "2011": {
+      "year": 2011,
+      "rate": 0.0379,
+      "percentage": "3.79%",
+      "period": "Desember 2011"
+    },
+    "2010": {
+      "year": 2010,
+      "rate": 0.0696,
+      "percentage": "6.96%",
+      "period": "Desember 2010"
+    }
+  }
+}

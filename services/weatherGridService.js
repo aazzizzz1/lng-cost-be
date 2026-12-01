@@ -21,19 +21,33 @@ let grid = null;
 const monthCache = new Map();
 const frameCache = new Map();
 
+function buildGrid(latArr, lonArr) {
+  const lats = [...new Set(latArr)].sort((a, b) => a - b);
+  const lons = [...new Set(lonArr)].sort((a, b) => a - b);
+  const step = (lats[lats.length - 1] - lats[0]) / (lats.length - 1);
+  const lookup = new Int32Array(lats.length * lons.length).fill(-1);
+  latArr.forEach((lat, i) => {
+    lookup[Math.round((lat - lats[0]) / step) * lons.length + Math.round((lonArr[i] - lons[0]) / step)] = i;
+  });
+  return { lat0: lats[0], lon0: lons[0], step, nLat: lats.length, nLon: lons.length, lookup, cells: latArr.length, lat: latArr, lon: lonArr };
+}
+
 function loadGrid() {
   if (grid) return grid;
   const file = path.join(GRID_ROOT, 'grid.json');
   if (!fs.existsSync(file)) return null;
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const lats = [...new Set(raw.lat)].sort((a, b) => a - b);
-  const lons = [...new Set(raw.lon)].sort((a, b) => a - b);
-  const step = (lats[lats.length - 1] - lats[0]) / (lats.length - 1);
-  const lookup = new Int32Array(lats.length * lons.length).fill(-1);
-  raw.lat.forEach((lat, i) => {
-    lookup[Math.round((lat - lats[0]) / step) * lons.length + Math.round((raw.lon[i] - lons[0]) / step)] = i;
-  });
-  grid = { lat0: lats[0], lon0: lons[0], step, nLat: lats.length, nLon: lons.length, lookup, cells: raw.lat.length, lat: raw.lat, lon: raw.lon };
+  grid = buildGrid(raw.lat, raw.lon);
+  return grid;
+}
+
+// Grid geometry normally comes from grid.json; when that file is absent (e.g. a server without the Copernicus pipeline
+// folder) it is rebuilt from the WeatherGridCell table, whose idx order matches the frames in WeatherGridFrame.
+async function ensureGrid() {
+  if (loadGrid()) return grid;
+  const cells = await prisma.weatherGridCell.findMany({ orderBy: { idx: 'asc' }, select: { latitude: true, longitude: true } });
+  if (!cells.length) return null;
+  grid = buildGrid(cells.map((c) => c.latitude), cells.map((c) => c.longitude));
   return grid;
 }
 
@@ -152,7 +166,7 @@ function sample(g, values, lat, lon) {
 }
 
 async function renderTile(layer, timestamp, z, x, y) {
-  const g = loadGrid();
+  const g = await ensureGrid();
   if (!g) return { error: 'grid_unavailable' };
   const frame = await getFrame(timestamp);
   if (!frame) return { error: 'timestamp_unavailable' };
@@ -239,6 +253,7 @@ function nearestCell(lat, lon) {
 
 // Time series of one grid cell across history and forecast, read straight from the packed frames.
 async function pointSeries(lat, lon, from, to) {
+  await ensureGrid();
   const cell = nearestCell(lat, lon);
   if (!cell) return null;
   const offset = cell.idx * 2 + 1; // high byte of the little-endian Int16 (get_byte is 0-based)
@@ -302,7 +317,7 @@ function loadWindow(t0, hours = 120) {
   const key = `${t0.getTime()}|${hours}`;
   if (windowCache.has(key)) return windowCache.get(key);
   const p = (async () => {
-    const g = loadGrid();
+    const g = await ensureGrid();
     if (!g) return null;
     const nSlots = Math.max(1, Math.ceil(hours / 3) + 1);
     const end = new Date(t0.getTime() + (nSlots - 1) * SLOT_MS);
@@ -375,6 +390,7 @@ async function hasFrame(timestamp) {
 
 // Wave/wind at the nearest sea cell for one timestamp.
 async function sampleAt(lat, lon, timestamp) {
+  await ensureGrid();
   const frame = await getFrame(timestamp.toISOString());
   const idx = nearestSeaCell(lat, lon);
   if (!frame || idx < 0) return null;
@@ -389,7 +405,7 @@ async function sampleAt(lat, lon, timestamp) {
 
 // Zone x time tensor for the layered optimizer (wave in m, wind in knots), one query for the whole range.
 async function loadTensor(start, end) {
-  const g = loadGrid();
+  const g = await ensureGrid();
   if (!g) return null;
   const rows = await prisma.weatherGridFrame.findMany({
     where: { timestamp: { gte: start, lte: end } },
@@ -421,4 +437,4 @@ async function latestFrameBefore(date) {
   return row ? row.timestamp : null;
 }
 
-module.exports = { renderTile, listAvailability, loadGrid, pointSeries, loadWindow, loadTensor, latestFrameBefore, hasFrame, sampleAt, nearestSeaCell, LAYERS: Object.keys(RAMPS) };
+module.exports = { renderTile, listAvailability, loadGrid, ensureGrid, pointSeries, loadWindow, loadTensor, latestFrameBefore, hasFrame, sampleAt, nearestSeaCell, LAYERS: Object.keys(RAMPS) };

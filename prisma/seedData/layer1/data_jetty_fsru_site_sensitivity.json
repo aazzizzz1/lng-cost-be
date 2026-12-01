@@ -1,0 +1,4552 @@
+{
+  "sheetName": "81_FSRU_SITE_SENS",
+  "sourceFile": "Jetty FSRU.xlsx",
+  "metadata": {
+    "description": "Matriks Sensitivitas Jetty CAPEX FSRU per Kondisi Site (BASE s/d SITE 6). Hanya memuat Jetty CAPEX sesuai format Jetty LNGC.",
+    "totalCatalogRows": 59,
+    "totalFsruFleetMapped": 22,
+    "mappingRule": "Nama dan kapasitas mengikuti armada FSRU; jika tidak ada, menggunakan kelas terdekat pembulatan ke atas (nearest round up). Yang diambil HANYA Jetty CAPEX.",
+    "kurs_bi_2022": 14870.61,
+    "cost_basis": "2022-equivalent screening basis (FSRU v22 calibrated envelope)"
+  },
+  "siteConditions": [
+    {
+      "siteCode": "BASE",
+      "siteTitle": "BASE \u2014 NO SITE",
+      "metoceanCondition": "Marine S1/base topology | no site hardening | trestle default MILD: L300 m / D8 m / E2-G2",
+      "colStartIndex": 2
+    },
+    {
+      "siteCode": "SITE_1",
+      "siteTitle": "SITE 1 \u2014 SAFE",
+      "metoceanCondition": "S1 | W15 | Hs0.3 | C0.3 | Tide1 | L150 m | D5 m | E1-G1",
+      "colStartIndex": 8
+    },
+    {
+      "siteCode": "SITE_2",
+      "siteTitle": "SITE 2 \u2014 MILD",
+      "metoceanCondition": "S1 | W20 | Hs0.7 | C0.5 | Tide1.5 | L300 m | D8 m | E2-G2",
+      "colStartIndex": 14
+    },
+    {
+      "siteCode": "SITE_3",
+      "siteTitle": "SITE 3 \u2014 MODERATE",
+      "metoceanCondition": "S2 | W25 | Hs1.5 | C0.8 | Tide2 | L600 m | D12 m | E2-G2",
+      "colStartIndex": 20
+    },
+    {
+      "siteCode": "SITE_4",
+      "siteTitle": "SITE 4 \u2014 BAD",
+      "metoceanCondition": "S3 | W35 | Hs2.5 | C1.2 | Tide3 | L900 m | D18 m | E3-G3",
+      "colStartIndex": 26
+    },
+    {
+      "siteCode": "SITE_5",
+      "siteTitle": "SITE 5 \u2014 VERY BAD",
+      "metoceanCondition": "S4 | W45 | Hs4 | C1.8 | Tide4 | L1500 m | D25 m | E4-G4",
+      "colStartIndex": 32
+    },
+    {
+      "siteCode": "SITE_6",
+      "siteTitle": "SITE 6 \u2014 EXTREME / WORST",
+      "metoceanCondition": "S4 | W50 | Hs6 | C2.2 | Tide5 | L5500 m | D45 m | E4-G4",
+      "colStartIndex": 38
+    }
+  ],
+  "fsruFleetJettyCapex": [
+    {
+      "sizeOrder": 1,
+      "fsruName": "Hua Xiang",
+      "fsruCapacityM3": 14021.2,
+      "matchedJettyRow": 7,
+      "matchedJettyVessel": "Hua Xiang",
+      "matchedJettyCapacityM3": 14000.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Hua Xiang (14,000.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        }
+      }
+    },
+    {
+      "sizeOrder": 2,
+      "fsruName": "Eemshaven LNG",
+      "fsruCapacityM3": 25794,
+      "matchedJettyRow": 8,
+      "matchedJettyVessel": "Eemshaven LNG",
+      "matchedJettyCapacityM3": 25794.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Eemshaven LNG (25,794.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        }
+      }
+    },
+    {
+      "sizeOrder": 3,
+      "fsruName": "Karunia Dewata",
+      "fsruCapacityM3": 26000,
+      "matchedJettyRow": 9,
+      "matchedJettyVessel": "Karunia Dewata",
+      "matchedJettyCapacityM3": 26000.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Karunia Dewata (26,000.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        }
+      }
+    },
+    {
+      "sizeOrder": 4,
+      "fsruName": "Exemplar",
+      "fsruCapacityM3": 150900,
+      "matchedJettyRow": 27,
+      "matchedJettyVessel": "Exemplar",
+      "matchedJettyCapacityM3": 150900.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Exemplar (150,900.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131
+        }
+      }
+    },
+    {
+      "sizeOrder": 5,
+      "fsruName": "Ertugrul Gazi",
+      "fsruCapacityM3": 170000,
+      "matchedJettyRow": 41,
+      "matchedJettyVessel": "Ertugrul Gazi",
+      "matchedJettyCapacityM3": 170000.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Ertugrul Gazi (170,000.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 6,
+      "fsruName": "Jawa Satu",
+      "fsruCapacityM3": 170000,
+      "matchedJettyRow": 45,
+      "matchedJettyVessel": "Jawa Satu",
+      "matchedJettyCapacityM3": 170000.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Jawa Satu (170,000.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 7,
+      "fsruName": "PGN FSRU Lampung",
+      "fsruCapacityM3": 170011,
+      "matchedJettyRow": 48,
+      "matchedJettyVessel": "PGN FSRU Lampung",
+      "matchedJettyCapacityM3": 170011.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan PGN FSRU Lampung (170,011.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 8,
+      "fsruName": "H\u00f6egh Esperanza",
+      "fsruCapacityM3": 170032,
+      "matchedJettyRow": 52,
+      "matchedJettyVessel": "H\u00f6egh Esperanza",
+      "matchedJettyCapacityM3": 170116.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan H\u00f6egh Esperanza (170,116.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 9,
+      "fsruName": "H\u00f6egh Gannet",
+      "fsruCapacityM3": 170070,
+      "matchedJettyRow": 51,
+      "matchedJettyVessel": "H\u00f6egh Gannet",
+      "matchedJettyCapacityM3": 170070.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan H\u00f6egh Gannet (170,070.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 10,
+      "fsruName": "Independence",
+      "fsruCapacityM3": 170132,
+      "matchedJettyRow": 53,
+      "matchedJettyVessel": "Independence",
+      "matchedJettyCapacityM3": 170132.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Independence (170,132.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 11,
+      "fsruName": "Energos Igloo",
+      "fsruCapacityM3": 170150,
+      "matchedJettyRow": 39,
+      "matchedJettyVessel": "Energos Igloo",
+      "matchedJettyCapacityM3": 170000.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Energos Igloo (170,000.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 12,
+      "fsruName": "BW Integrity",
+      "fsruCapacityM3": 170582,
+      "matchedJettyRow": 38,
+      "matchedJettyVessel": "BW Integrity",
+      "matchedJettyCapacityM3": 170000.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan BW Integrity (170,000.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 13,
+      "fsruName": "BW Magna",
+      "fsruCapacityM3": 173400,
+      "matchedJettyRow": 57,
+      "matchedJettyVessel": "BW Magna",
+      "matchedJettyCapacityM3": 173400.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan BW Magna (173,400.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 14,
+      "fsruName": "Excelerate Sequoia",
+      "fsruCapacityM3": 173611.3,
+      "matchedJettyRow": 58,
+      "matchedJettyVessel": "Excelerate Sequoia",
+      "matchedJettyCapacityM3": 173400.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Excelerate Sequoia (173,400.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 15,
+      "fsruName": "Marshal Vasilevskiy",
+      "fsruCapacityM3": 174000,
+      "matchedJettyRow": 62,
+      "matchedJettyVessel": "Marshal Vasilevskiy",
+      "matchedJettyCapacityM3": 174100.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Marshal Vasilevskiy (174,100.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 16,
+      "fsruName": "Bauhinia Spirit",
+      "fsruCapacityM3": 263000,
+      "matchedJettyRow": 65,
+      "matchedJettyVessel": "Bauhinia Spirit",
+      "matchedJettyCapacityM3": 263000.0,
+      "matchType": "EXACT_NAME_AND_CAPACITY",
+      "mappingNote": "Cocok langsung dengan Bauhinia Spirit (263,000.0 m3) di sheet Jetty FSRU.",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    },
+    {
+      "sizeOrder": 17,
+      "fsruName": "FSRU Biak Lama",
+      "fsruCapacityM3": 2500,
+      "matchedJettyRow": 7,
+      "matchedJettyVessel": "Hua Xiang",
+      "matchedJettyCapacityM3": 14000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Tidak ada unit persis di Jetty FSRU (2,500 m3); menggunakan kelas terdekat pembulatan ke atas (Hua Xiang - 14,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        }
+      }
+    },
+    {
+      "sizeOrder": 18,
+      "fsruName": "FSRU Biak Baru",
+      "fsruCapacityM3": 5840,
+      "matchedJettyRow": 7,
+      "matchedJettyVessel": "Hua Xiang",
+      "matchedJettyCapacityM3": 14000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Tidak ada unit persis di Jetty FSRU (5,840 m3); menggunakan kelas terdekat pembulatan ke atas (Hua Xiang - 14,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        }
+      }
+    },
+    {
+      "sizeOrder": 19,
+      "fsruName": "FSRU Jayapura Lama",
+      "fsruCapacityM3": 10000,
+      "matchedJettyRow": 7,
+      "matchedJettyVessel": "Hua Xiang",
+      "matchedJettyCapacityM3": 14000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Tidak ada unit persis di Jetty FSRU (10,000 m3); menggunakan kelas terdekat pembulatan ke atas (Hua Xiang - 14,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        }
+      }
+    },
+    {
+      "sizeOrder": 20,
+      "fsruName": "FSRU Jayapura Baru",
+      "fsruCapacityM3": 26600,
+      "matchedJettyRow": 10,
+      "matchedJettyVessel": "Torman",
+      "matchedJettyCapacityM3": 28000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Tidak ada unit persis di Jetty FSRU (26,600 m3); menggunakan kelas terdekat pembulatan ke atas (Torman - 28,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625
+        }
+      }
+    },
+    {
+      "sizeOrder": 21,
+      "fsruName": "FSRU Cilacap",
+      "fsruCapacityM3": 83000,
+      "matchedJettyRow": 11,
+      "matchedJettyVessel": "Energos Freeze",
+      "matchedJettyCapacityM3": 125000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Tidak ada unit persis di Jetty FSRU (83,000 m3); menggunakan kelas terdekat pembulatan ke atas (Energos Freeze - 125,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131
+        }
+      }
+    },
+    {
+      "sizeOrder": 22,
+      "fsruName": "FSRU Newbuild Lampung",
+      "fsruCapacityM3": 170000,
+      "matchedJettyRow": 38,
+      "matchedJettyVessel": "BW Integrity",
+      "matchedJettyCapacityM3": 170000.0,
+      "matchType": "NEAREST_ROUND_UP",
+      "mappingNote": "Tidak ada unit persis di Jetty FSRU (170,000 m3); menggunakan kelas terdekat pembulatan ke atas (BW Integrity - 170,000.0 m3).",
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825
+        }
+      }
+    }
+  ],
+  "vessels": [
+    {
+      "excelRow": 7,
+      "vesselName": "Hua Xiang",
+      "capacityM3": 14000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375,
+          "jettyCapexIDR_2022": 309502204824.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3,
+          "jettyCapexIDR_2022": 426557355361.08
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625,
+          "jettyCapexIDR_2022": 673128032203.27
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625,
+          "jettyCapexIDR_2022": 673128032203.27
+        }
+      }
+    },
+    {
+      "excelRow": 8,
+      "vesselName": "Eemshaven LNG",
+      "capacityM3": 25794.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375,
+          "jettyCapexIDR_2022": 309502204824.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3,
+          "jettyCapexIDR_2022": 426557355361.08
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625,
+          "jettyCapexIDR_2022": 673128032203.27
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625,
+          "jettyCapexIDR_2022": 673128032203.27
+        }
+      }
+    },
+    {
+      "excelRow": 9,
+      "vesselName": "Karunia Dewata",
+      "capacityM3": 26000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375,
+          "jettyCapexIDR_2022": 309502204824.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3,
+          "jettyCapexIDR_2022": 426557355361.08
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625,
+          "jettyCapexIDR_2022": 673128032203.27
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625,
+          "jettyCapexIDR_2022": 673128032203.27
+        }
+      }
+    },
+    {
+      "excelRow": 10,
+      "vesselName": "Torman",
+      "capacityM3": 28000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "M | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "M | 2 BD + 4 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 19.393944281249997,
+          "jettyCapexUSD": 19393944.281249996,
+          "jettyCapexIDR_2022": 288399781768.2
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "M | 2 BD + 4 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 20.813013375,
+          "jettyCapexUSD": 20813013.375,
+          "jettyCapexIDR_2022": 309502204824.41
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "M | 2\u20133 BD + 4\u20136 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 28.6845903,
+          "jettyCapexUSD": 28684590.3,
+          "jettyCapexIDR_2022": 426557355361.08
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625,
+          "jettyCapexIDR_2022": 673128032203.27
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 45.265663762500004,
+          "jettyCapexUSD": 45265663.7625,
+          "jettyCapexIDR_2022": 673128032203.27
+        }
+      }
+    },
+    {
+      "excelRow": 11,
+      "vesselName": "Energos Freeze",
+      "capacityM3": 125000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 12,
+      "vesselName": "Nusantara Regas Satu",
+      "capacityM3": 125000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 13,
+      "vesselName": "KARMOL LNGT Powership Africa",
+      "capacityM3": 127386.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 14,
+      "vesselName": "KARMOL LNGT Powership Asia",
+      "capacityM3": 127500.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 15,
+      "vesselName": "KARMOL LNGT Powership Europe",
+      "capacityM3": 127547.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 16,
+      "vesselName": "Golar Spirit",
+      "capacityM3": 129000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 17,
+      "vesselName": "Etyfa Prometheas",
+      "capacityM3": 136967.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 18,
+      "vesselName": "BW Tatiana",
+      "capacityM3": 137000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 19,
+      "vesselName": "FSRU Toscana",
+      "capacityM3": 137500.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 20,
+      "vesselName": "Energos Winter",
+      "capacityM3": 138000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 21,
+      "vesselName": "Excellence",
+      "capacityM3": 138000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 22,
+      "vesselName": "Excelsior",
+      "capacityM3": 138000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 23,
+      "vesselName": "Summit LNG",
+      "capacityM3": 138000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 24,
+      "vesselName": "LNG Croatia",
+      "capacityM3": 140206.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 25,
+      "vesselName": "Neptune",
+      "capacityM3": 145037.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 26,
+      "vesselName": "Cape Ann",
+      "capacityM3": 145145.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 27,
+      "vesselName": "Exemplar",
+      "capacityM3": 150900.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 28,
+      "vesselName": "Expedient",
+      "capacityM3": 150900.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 29,
+      "vesselName": "Explorer",
+      "capacityM3": 150900.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 30,
+      "vesselName": "Express",
+      "capacityM3": 150900.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 31,
+      "vesselName": "Exquisite",
+      "capacityM3": 150900.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 32,
+      "vesselName": "FSRU Alexandroupolis",
+      "capacityM3": 153500.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 33,
+      "vesselName": "Energos Celsius",
+      "capacityM3": 160000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 34,
+      "vesselName": "Energos Eskimo",
+      "capacityM3": 160000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 35,
+      "vesselName": "H\u00f6egh Gandria",
+      "capacityM3": 160000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 36,
+      "vesselName": "BW Batangas",
+      "capacityM3": 162500.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 37,
+      "vesselName": "Turquoise P",
+      "capacityM3": 166631.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "L | base topology / TR3 default trestle",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "L | 3 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 33.098979370640656,
+          "jettyCapexUSD": 33098979.370640654,
+          "jettyCapexIDR_2022": 492202013618.84
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "L | 3 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 35.520855909955834,
+          "jettyCapexUSD": 35520855.90995584,
+          "jettyCapexIDR_2022": 528216795103.15
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "L | 3\u20134 BD + 6 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 40.930777909042725,
+          "jettyCapexUSD": 40930777.90904272,
+          "jettyCapexIDR_2022": 608665635281.99
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 68.56044146128131,
+          "jettyCapexUSD": 68560441.46128131,
+          "jettyCapexIDR_2022": 1019535586398.54
+        }
+      }
+    },
+    {
+      "excelRow": 38,
+      "vesselName": "BW Integrity",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 39,
+      "vesselName": "Energos Igloo",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 40,
+      "vesselName": "Energos Nanook",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 41,
+      "vesselName": "Ertugrul Gazi",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 42,
+      "vesselName": "Excelerate Hull 3407",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 43,
+      "vesselName": "Gdansk FSRU newbuild",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 44,
+      "vesselName": "Italis LNG",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 45,
+      "vesselName": "Jawa Satu",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 46,
+      "vesselName": "MISC FSRU newbuild",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 47,
+      "vesselName": "Shanghai Electric Wison FSRP",
+      "capacityM3": 170000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 48,
+      "vesselName": "PGN FSRU Lampung",
+      "capacityM3": 170011.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 49,
+      "vesselName": "H\u00f6egh Giant",
+      "capacityM3": 170032.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 50,
+      "vesselName": "H\u00f6egh Gallant",
+      "capacityM3": 170051.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 51,
+      "vesselName": "H\u00f6egh Gannet",
+      "capacityM3": 170070.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 52,
+      "vesselName": "H\u00f6egh Esperanza",
+      "capacityM3": 170116.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 53,
+      "vesselName": "Independence",
+      "capacityM3": 170132.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 54,
+      "vesselName": "BW Singapore",
+      "capacityM3": 170200.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 55,
+      "vesselName": "H\u00f6egh Grace",
+      "capacityM3": 170313.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 56,
+      "vesselName": "H\u00f6egh Galleon",
+      "capacityM3": 170348.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 57,
+      "vesselName": "BW Magna",
+      "capacityM3": 173400.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 58,
+      "vesselName": "Excelerate Sequoia",
+      "capacityM3": 173400.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 59,
+      "vesselName": "Experience",
+      "capacityM3": 173400.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 60,
+      "vesselName": "Energos Force",
+      "capacityM3": 174000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 61,
+      "vesselName": "Energos Power",
+      "capacityM3": 174000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 62,
+      "vesselName": "Marshal Vasilevskiy",
+      "capacityM3": 174100.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 63,
+      "vesselName": "Vasant 1",
+      "capacityM3": 180000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 64,
+      "vesselName": "Singapore FSRU newbuild",
+      "capacityM3": 200000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    },
+    {
+      "excelRow": 65,
+      "vesselName": "Bauhinia Spirit",
+      "capacityM3": 263000.0,
+      "siteCapex": {
+        "BASE": {
+          "siteName": "BASE \u2014 NO SITE",
+          "typicalDesign": "XL | base topology / TR4 default trestle",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_1": {
+          "siteName": "SITE 1 \u2014 SAFE",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_2": {
+          "siteName": "SITE 2 \u2014 MILD",
+          "typicalDesign": "XL | 4 BD + 6 MD | low-exposure; base topology",
+          "jettyCapexUSDm": 51.1281280125,
+          "jettyCapexUSD": 51128128.0125,
+          "jettyCapexIDR_2022": 760306451703.96
+        },
+        "SITE_3": {
+          "siteName": "SITE 3 \u2014 MODERATE",
+          "typicalDesign": "XL | 4 BD + 6 MD | topology retained + capacity hardening",
+          "jettyCapexUSDm": 54.869210550000005,
+          "jettyCapexUSD": 54869210.550000004,
+          "jettyCapexIDR_2022": 815938631096.94
+        },
+        "SITE_4": {
+          "siteName": "SITE 4 \u2014 BAD",
+          "typicalDesign": "XL | 4 BD + 6\u20138 MD | candidate envelope; upper-bound cost basis",
+          "jettyCapexUSDm": 66.1885398,
+          "jettyCapexUSD": 66188539.800000004,
+          "jettyCapexIDR_2022": 984263961835.28
+        },
+        "SITE_5": {
+          "siteName": "SITE 5 \u2014 VERY BAD",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        },
+        "SITE_6": {
+          "siteName": "SITE 6 \u2014 EXTREME / WORST",
+          "typicalDesign": "SPECIAL ARCHITECTURE GATE | offshore/SPM/TYMS/reused platform OR sheltered harbour + breakwater | fixed-berth upper-bound cost basis only",
+          "jettyCapexUSDm": 109.115076825,
+          "jettyCapexUSD": 109115076.825,
+          "jettyCapexIDR_2022": 1622607752584.61
+        }
+      }
+    }
+  ]
+}

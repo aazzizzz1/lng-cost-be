@@ -1,0 +1,486 @@
+{
+  "locations": [
+    {
+      "name": "Badak NGL Bontang",
+      "type": "terminal",
+      "latitude": 0.096989,
+      "longitude": 117.477606,
+      "province": "Kalimantan Timur",
+      "year": 2022
+    },
+    {
+      "name": "Donggi Senoro LNG",
+      "type": "terminal",
+      "latitude": -1.254369,
+      "longitude": 122.58559,
+      "province": "Sulawesi Tengah",
+      "year": 2022
+    },
+    {
+      "name": "Arun LNG",
+      "type": "terminal",
+      "latitude": 5.2234,
+      "longitude": 97.083,
+      "province": "Aceh",
+      "year": 2022
+    },
+    {
+      "name": "Tangguh LNG",
+      "type": "terminal",
+      "latitude": -2.44314,
+      "longitude": 133.139,
+      "province": "Papua Barat",
+      "year": 2022
+    },
+    {
+      "name": "MPP Jeranjang (Lombok Peaker)",
+      "type": "plant",
+      "latitude": -8.659828,
+      "longitude": 116.073925,
+      "province": "Nusa Tenggara Barat",
+      "year": 2022
+    },
+    {
+      "name": "PLTMG Kupang",
+      "type": "plant",
+      "latitude": -10.353614,
+      "longitude": 123.458081,
+      "province": "Nusa Tenggara Timur",
+      "year": 2022
+    },
+    {
+      "name": "PLTMG Rangko (Flores)",
+      "type": "plant",
+      "latitude": -8.460847,
+      "longitude": 119.944175,
+      "province": "Nusa Tenggara Timur",
+      "year": 2022
+    },
+    {
+      "name": "PLTMG Sumbawa",
+      "type": "plant",
+      "latitude": -8.447617,
+      "longitude": 117.336522,
+      "province": "Nusa Tenggara Barat",
+      "year": 2022
+    },
+    {
+      "name": "PLTMG Bima",
+      "type": "plant",
+      "latitude": -8.408975,
+      "longitude": 118.699328,
+      "province": "Nusa Tenggara Barat",
+      "year": 2022
+    },
+    {
+      "name": "PLTMG Maumere",
+      "type": "plant",
+      "latitude": -8.619886,
+      "longitude": 122.339192,
+      "province": "Nusa Tenggara Timur",
+      "year": 2022
+    },
+    {
+      "name": "PLTMG Alor",
+      "type": "plant",
+      "latitude": -8.242778,
+      "longitude": 124.529975,
+      "province": "Nusa Tenggara Timur",
+      "year": 2022
+    },
+    {
+      "name": "PLTMG Waingapu",
+      "type": "plant",
+      "latitude": -9.476673,
+      "longitude": 120.153197,
+      "province": "Nusa Tenggara Timur",
+      "year": 2022
+    },
+    {
+      "name": "PLTMG Biak",
+      "type": "plant",
+      "latitude": -1.144538,
+      "longitude": 135.950707,
+      "province": "Papua",
+      "year": 2024
+    },
+    {
+      "name": "PLTMG Manokwari",
+      "type": "plant",
+      "latitude": -0.934939,
+      "longitude": 134.015524,
+      "province": "Papua Barat",
+      "year": 2024
+    },
+    {
+      "name": "PLTMG Jayapura",
+      "type": "plant",
+      "latitude": -2.616453,
+      "longitude": 140.789125,
+      "province": "Papua",
+      "year": 2024
+    },
+    {
+      "name": "PLTMG Nabire",
+      "type": "plant",
+      "latitude": -3.378473,
+      "longitude": 135.457711,
+      "province": "Papua Tengah",
+      "year": 2024
+    }
+  ],
+  "oruPlants": [
+    {
+      "plantName": "MPP Jeranjang (Lombok Peaker)",
+      "fixCapexUSD": 6956193.76957883,
+      "province": "Nusa Tenggara Barat",
+      "capacityValue": 3.6,
+      "unit": "BBTUD",
+      "year": 2022
+    },
+    {
+      "plantName": "PLTMG Kupang",
+      "fixCapexUSD": 7013640.21469643,
+      "province": "Nusa Tenggara Timur",
+      "capacityValue": 2.9,
+      "unit": "BBTUD",
+      "year": 2022
+    },
+    {
+      "plantName": "PLTMG Rangko (Flores)",
+      "fixCapexUSD": 7185979.55004923,
+      "province": "Nusa Tenggara Timur",
+      "capacityValue": 1.65,
+      "unit": "BBTUD",
+      "year": 2022
+    },
+    {
+      "plantName": "PLTMG Sumbawa",
+      "fixCapexUSD": 6994491.39965723,
+      "province": "Nusa Tenggara Barat",
+      "capacityValue": 6.13,
+      "unit": "BBTUD",
+      "year": 2022
+    },
+    {
+      "plantName": "PLTMG Bima",
+      "fixCapexUSD": 7071086.65981403,
+      "province": "Nusa Tenggara Barat",
+      "capacityValue": 6.13,
+      "unit": "BBTUD",
+      "year": 2022
+    },
+    {
+      "plantName": "PLTMG Maumere",
+      "fixCapexUSD": 7043320.87800719,
+      "province": "Nusa Tenggara Timur",
+      "capacityValue": 2.9,
+      "unit": "BBTUD",
+      "year": 2022
+    },
+    {
+      "plantName": "PLTMG Alor",
+      "fixCapexUSD": 6851832.72761519,
+      "province": "Nusa Tenggara Timur",
+      "capacityValue": 1.3,
+      "unit": "BBTUD",
+      "year": 2022
+    },
+    {
+      "plantName": "PLTMG Waingapu",
+      "fixCapexUSD": 7043320.87800719,
+      "province": "Nusa Tenggara Timur",
+      "capacityValue": 1.3,
+      "unit": "BBTUD",
+      "year": 2022
+    },
+    {
+      "plantName": "Badak NGL Bontang",
+      "fixCapexUSD": 3678948.68139263,
+      "province": "Kalimantan Timur",
+      "capacityValue": null,
+      "unit": null,
+      "year": 2022
+    },
+    {
+      "plantName": "Donggi Senoro LNG",
+      "fixCapexUSD": 3678948.68139263,
+      "province": "Sulawesi Tengah",
+      "capacityValue": null,
+      "unit": null,
+      "year": 2022
+    },
+    {
+      "plantName": "Arun LNG",
+      "fixCapexUSD": 3678948.68139263,
+      "province": "Aceh",
+      "capacityValue": null,
+      "unit": null,
+      "year": 2022
+    },
+    {
+      "plantName": "Tangguh LNG",
+      "fixCapexUSD": 3678948.68139263,
+      "province": "Papua Barat",
+      "capacityValue": null,
+      "unit": null,
+      "year": 2022
+    }
+  ],
+  "routes": [
+    {
+      "origin": "MPP Jeranjang (Lombok Peaker)",
+      "destination": "PLTMG Kupang",
+      "nauticalMiles": 514
+    },
+    {
+      "origin": "MPP Jeranjang (Lombok Peaker)",
+      "destination": "PLTMG Rangko (Flores)",
+      "nauticalMiles": 269
+    },
+    {
+      "origin": "MPP Jeranjang (Lombok Peaker)",
+      "destination": "PLTMG Sumbawa",
+      "nauticalMiles": 122
+    },
+    {
+      "origin": "MPP Jeranjang (Lombok Peaker)",
+      "destination": "PLTMG Bima",
+      "nauticalMiles": 202
+    },
+    {
+      "origin": "MPP Jeranjang (Lombok Peaker)",
+      "destination": "PLTMG Maumere",
+      "nauticalMiles": 414
+    },
+    {
+      "origin": "MPP Jeranjang (Lombok Peaker)",
+      "destination": "PLTMG Alor",
+      "nauticalMiles": 545
+    },
+    {
+      "origin": "MPP Jeranjang (Lombok Peaker)",
+      "destination": "PLTMG Waingapu",
+      "nauticalMiles": 302
+    },
+    {
+      "origin": "MPP Jeranjang (Lombok Peaker)",
+      "destination": "Badak NGL Bontang",
+      "nauticalMiles": 542
+    },
+    {
+      "origin": "PLTMG Kupang",
+      "destination": "PLTMG Rangko (Flores)",
+      "nauticalMiles": 537
+    },
+    {
+      "origin": "PLTMG Kupang",
+      "destination": "PLTMG Sumbawa",
+      "nauticalMiles": 522
+    },
+    {
+      "origin": "PLTMG Kupang",
+      "destination": "PLTMG Bima",
+      "nauticalMiles": 590
+    },
+    {
+      "origin": "PLTMG Kupang",
+      "destination": "PLTMG Maumere",
+      "nauticalMiles": 400
+    },
+    {
+      "origin": "PLTMG Kupang",
+      "destination": "PLTMG Alor",
+      "nauticalMiles": 150
+    },
+    {
+      "origin": "PLTMG Kupang",
+      "destination": "PLTMG Waingapu",
+      "nauticalMiles": 219
+    },
+    {
+      "origin": "PLTMG Kupang",
+      "destination": "Badak NGL Bontang",
+      "nauticalMiles": 942
+    },
+    {
+      "origin": "PLTMG Rangko (Flores)",
+      "destination": "PLTMG Sumbawa",
+      "nauticalMiles": 177
+    },
+    {
+      "origin": "PLTMG Rangko (Flores)",
+      "destination": "PLTMG Bima",
+      "nauticalMiles": 86
+    },
+    {
+      "origin": "PLTMG Rangko (Flores)",
+      "destination": "PLTMG Maumere",
+      "nauticalMiles": 183
+    },
+    {
+      "origin": "PLTMG Rangko (Flores)",
+      "destination": "PLTMG Alor",
+      "nauticalMiles": 313
+    },
+    {
+      "origin": "PLTMG Rangko (Flores)",
+      "destination": "PLTMG Waingapu",
+      "nauticalMiles": 461
+    },
+    {
+      "origin": "PLTMG Rangko (Flores)",
+      "destination": "Badak NGL Bontang",
+      "nauticalMiles": 542
+    },
+    {
+      "origin": "PLTMG Sumbawa",
+      "destination": "PLTMG Bima",
+      "nauticalMiles": 110
+    },
+    {
+      "origin": "PLTMG Sumbawa",
+      "destination": "PLTMG Maumere",
+      "nauticalMiles": 322
+    },
+    {
+      "origin": "PLTMG Sumbawa",
+      "destination": "PLTMG Alor",
+      "nauticalMiles": 453
+    },
+    {
+      "origin": "PLTMG Sumbawa",
+      "destination": "PLTMG Waingapu",
+      "nauticalMiles": 309
+    },
+    {
+      "origin": "PLTMG Sumbawa",
+      "destination": "Badak NGL Bontang",
+      "nauticalMiles": 526
+    },
+    {
+      "origin": "PLTMG Bima",
+      "destination": "PLTMG Maumere",
+      "nauticalMiles": 236
+    },
+    {
+      "origin": "PLTMG Bima",
+      "destination": "PLTMG Alor",
+      "nauticalMiles": 367
+    },
+    {
+      "origin": "PLTMG Bima",
+      "destination": "PLTMG Waingapu",
+      "nauticalMiles": 394
+    },
+    {
+      "origin": "PLTMG Bima",
+      "destination": "Badak NGL Bontang",
+      "nauticalMiles": 522
+    },
+    {
+      "origin": "PLTMG Maumere",
+      "destination": "PLTMG Alor",
+      "nauticalMiles": 176
+    },
+    {
+      "origin": "PLTMG Maumere",
+      "destination": "PLTMG Waingapu",
+      "nauticalMiles": 534
+    },
+    {
+      "origin": "PLTMG Maumere",
+      "destination": "Badak NGL Bontang",
+      "nauticalMiles": 619
+    },
+    {
+      "origin": "PLTMG Alor",
+      "destination": "PLTMG Waingapu",
+      "nauticalMiles": 274
+    },
+    {
+      "origin": "PLTMG Alor",
+      "destination": "Badak NGL Bontang",
+      "nauticalMiles": 729
+    },
+    {
+      "origin": "PLTMG Waingapu",
+      "destination": "Badak NGL Bontang",
+      "nauticalMiles": 780
+    }
+  ],
+  "lngProperties": [
+    {
+      "terminalName": "Arun LNG",
+      "origin": "Indonesia - Arun",
+      "nitrogenN2": 0.08,
+      "methaneC1": 91.86,
+      "ethaneC2": 5.66,
+      "propaneC3": 1.6,
+      "c4Plus": 0.79,
+      "lngDensityKgM3": 450.96,
+      "gasDensityKgM3": 0.79,
+      "gasGcvBMjM3": 43.29,
+      "gasGcvCMjM3": 40.96,
+      "gasNcvMjKg": 49.4,
+      "wobbeIndexB": 55.42,
+      "wobbeIndexC": 52.44,
+      "methaneNumberD": 75,
+      "methaneNumberE": 74
+    },
+    {
+      "terminalName": "Badak NGL Bontang",
+      "origin": "Indonesia - Badak",
+      "nitrogenN2": 0.01,
+      "methaneC1": 90.14,
+      "ethaneC2": 5.46,
+      "propaneC3": 2.98,
+      "c4Plus": 1.4,
+      "lngDensityKgM3": 461.07,
+      "gasDensityKgM3": 0.82,
+      "gasGcvBMjM3": 44.63,
+      "gasGcvCMjM3": 42.23,
+      "gasNcvMjKg": 49.3,
+      "wobbeIndexB": 56.17,
+      "wobbeIndexC": 53.15,
+      "methaneNumberD": 69,
+      "methaneNumberE": 69
+    },
+    {
+      "terminalName": "Donggi Senoro LNG",
+      "origin": "Indonesia - Donggi Senoro",
+      "nitrogenN2": 0.01,
+      "methaneC1": 90.14,
+      "ethaneC2": 5.46,
+      "propaneC3": 2.98,
+      "c4Plus": 1.4,
+      "lngDensityKgM3": 461.07,
+      "gasDensityKgM3": 0.82,
+      "gasGcvBMjM3": 44.63,
+      "gasGcvCMjM3": 42.23,
+      "gasNcvMjKg": 49.3,
+      "wobbeIndexB": 56.17,
+      "wobbeIndexC": 53.15,
+      "methaneNumberD": 69,
+      "methaneNumberE": 69
+    },
+    {
+      "terminalName": "Tangguh LNG",
+      "origin": "Indonesia - Tangguh",
+      "nitrogenN2": 0.13,
+      "methaneC1": 96.91,
+      "ethaneC2": 2.37,
+      "propaneC3": 0.44,
+      "c4Plus": 0.15,
+      "lngDensityKgM3": 431.22,
+      "gasDensityKgM3": 0.74,
+      "gasGcvBMjM3": 41,
+      "gasGcvCMjM3": 38.79,
+      "gasNcvMjKg": 49.7,
+      "wobbeIndexB": 54.14,
+      "wobbeIndexC": 51.23,
+      "methaneNumberD": 88,
+      "methaneNumberE": 89
+    }
+  ]
+}

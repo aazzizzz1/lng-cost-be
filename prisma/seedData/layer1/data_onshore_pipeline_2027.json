@@ -1,0 +1,42 @@
+[
+  {
+    "lengthMeters": 1000,
+    "lengthKm": 1.0,
+    "costPerDiaInchUSD": 53.07544853,
+    "baseYear": 2027,
+    "unit": "USD/m.diainch",
+    "note": "Basis 2027 USD (Tahun > 2025: kurs dan inflasi masa depan akan disediakan melalui input asumsi user di frontend)."
+  },
+  {
+    "lengthMeters": 3000,
+    "lengthKm": 3.0,
+    "costPerDiaInchUSD": 41.78669179,
+    "baseYear": 2027,
+    "unit": "USD/m.diainch",
+    "note": "Basis 2027 USD (Tahun > 2025: kurs dan inflasi masa depan akan disediakan melalui input asumsi user di frontend)."
+  },
+  {
+    "lengthMeters": 5000,
+    "lengthKm": 5.0,
+    "costPerDiaInchUSD": 39.52894045,
+    "baseYear": 2027,
+    "unit": "USD/m.diainch",
+    "note": "Basis 2027 USD (Tahun > 2025: kurs dan inflasi masa depan akan disediakan melalui input asumsi user di frontend)."
+  },
+  {
+    "lengthMeters": 7000,
+    "lengthKm": 7.0,
+    "costPerDiaInchUSD": 38.56133273,
+    "baseYear": 2027,
+    "unit": "USD/m.diainch",
+    "note": "Basis 2027 USD (Tahun > 2025: kurs dan inflasi masa depan akan disediakan melalui input asumsi user di frontend)."
+  },
+  {
+    "lengthMeters": 10000,
+    "lengthKm": 10.0,
+    "costPerDiaInchUSD": 37.83562694,
+    "baseYear": 2027,
+    "unit": "USD/m.diainch",
+    "note": "Basis 2027 USD (Tahun > 2025: kurs dan inflasi masa depan akan disediakan melalui input asumsi user di frontend)."
+  }
+]

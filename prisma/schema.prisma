@@ -237,6 +237,18 @@ model Vessel {
   gt                      Float? // Gross Tonnage (for port tariff calculation)
   dwt                     Float? // Deadweight Tonnage
   capexUSD                Float? // Vessel acquisition CAPEX (USD)
+  // Layer 1 engine fields (BBM Engine V2, port operations) from Code Layer 1 data_lngc_2022
+  loa                     Float? // Length overall (m)
+  borPctDay               Float? // Boil-off rate (%/day)
+  propulsion              String?
+  fuelType                String?
+  engineTypeIMO           String? // Non-LNG | Otto-MS | Otto-SS | LNG-Diesel | Steam Turbine | STaGE
+  pilotMDOVoyage          Float?              @default(0)
+  pilotMDOBallast         Float?              @default(0)
+  unberthFuel             Float?              @default(0)
+  gasConsumption          Float?
+  builtYear               Int?
+  transferRateM3H         Float?
   eligibleForOptimization Boolean             @default(true)
   spatialRouteCaches      SpatialRouteCache[]
   ukcAssessments          UkcAssessment[]
@@ -342,6 +354,7 @@ model SupplyChainRun {
   demand     Json? // CHANGED: nullable dulu untuk migrasi
   results    Json
   topResult  Json?
+  report     Json? // Layer 1 unified report (sea passage, jetty, reference cases, audit logs)
   reuseCount Int                  @default(0)
   createdAt  DateTime             @default(now())
 
@@ -1040,6 +1053,8 @@ model JettyBerthReport {
   safeDepth    Float    @default(-11.35)
   status       String   @default("")
   engineUsed   String   @default("gebco")
+  accessReduced    Boolean? @default(false)
+  maxJettyExceeded Boolean? @default(false)
   updatedAt    DateTime @updatedAt
 }
 
@@ -1236,4 +1251,203 @@ model Notification {
 
   @@index([userId, isRead])
   @@index([requestId])
+}
+
+// =====================================================================================
+// Layer 1 (Code Layer 1) reference data — migrated from backend/prisma/data_*.json and
+// backend/data/weather_*.json. Seeded by `node prisma/seedLayer1.js`, loaded into memory
+// by services/layer1/referenceData.js. Values are copied verbatim so engine output is
+// identical to the Code Layer 1 reference implementation.
+// =====================================================================================
+
+// Metadata blocks and single-object datasets (tank storage unit, source/metadata of each catalog).
+model Layer1ReferenceMeta {
+  key        String   @id // e.g. 'tank_storage_2021', 'fsru.metadata', 'kurs.metadata'
+  payload    Json
+  sourceFile String?
+  updatedAt  DateTime @updatedAt
+}
+
+// Annual inflation (BPS / Bank Indonesia, December YoY)
+model Layer1InflationRate {
+  year       Int     @id
+  rate       Float
+  percentage String?
+  period     String?
+}
+
+// Annual average USD/IDR transaction rate (Bank Indonesia)
+model Layer1ExchangeRate {
+  year        Int    @id
+  avgKurs     Float
+  minKurs     Float?
+  maxKurs     Float?
+  tradingDays Int?
+}
+
+// ORF capex by capacity tier (2025 IDR) with recommended gas pipeline lines
+model Layer1OrfCapex {
+  seq                  Int     @id
+  capacityMmscfd       Float
+  capexIdr             Float
+  year                 Int
+  pipelineDiameterDesc String?
+  pipelineLines        Json
+}
+
+// Regas & pump capex by capacity tier (2025 IDR)
+model Layer1RegasPumpCapex {
+  seq               Int   @id
+  capacityMmscfd    Float
+  capexRegasPumpIdr Float
+  year              Int
+}
+
+// Offshore subsea pipeline unit cost vs length (2023 basis)
+model Layer1OffshorePipelineCost {
+  seq                     Int   @id
+  lengthKm                Float
+  costPerMeterInchUsd     Float
+  baseYear                Int
+  costPerMeterInchIdr2023 Float
+  kursBi2023              Float
+}
+
+// Onshore gas pipeline unit cost vs length (2027 USD basis)
+model Layer1OnshorePipelineCost {
+  seq                Int     @id
+  lengthMeters       Float
+  lengthKm           Float
+  costPerDiaInchUsd  Float
+  baseYear           Int
+  unit               String?
+  note               String?
+}
+
+// Predefined loading terminals (Badak, Donggi Senoro, Arun, Tangguh, ...) and envelope limits
+model Layer1TerminalMaster {
+  seq        Int    @id
+  terminalId String @unique
+  name       String
+  payload    Json
+}
+
+// LNGC fleet catalog (data_lngc_2022.json) used for jetty matching and vessel spec enrichment
+model Layer1LngcCatalog {
+  seq        Int    @id
+  name       String @unique
+  capacityM3 Float
+  payload    Json
+}
+
+// Jetty site-sensitivity matrices (LNGC and FSRU): site conditions, vessel catalog and fleet mapping
+model Layer1JettyCatalogRow {
+  id         Int     @id @default(autoincrement())
+  dataset    String // 'lngc' | 'fsru'
+  section    String // 'siteConditions' | 'vessels' | 'fleet'
+  seq        Int
+  name       String?
+  capacityM3 Float?
+  payload    Json
+
+  @@unique([dataset, section, seq])
+}
+
+// FSRU fleet (22 units)
+model Layer1FsruVessel {
+  seq        Int    @id
+  fsruName   String @unique
+  storageM3  Float?
+  payload    Json
+}
+
+// FSU / FSRU conversion candidates (17 donor LNGC)
+model Layer1FsuCandidate {
+  seq           Int    @id
+  candidateName String @unique
+  capacityM3    Float?
+  payload       Json
+}
+
+// Trestle + pipeline capex scenarios (18,900 rows)
+model Layer1TrestleScenario {
+  seq                              Int     @id
+  level                            String
+  siteCondition                    String
+  depthM                           Float
+  trestleLengthM                   Float
+  engineScenario                   String
+  slopeAngleDeg                    Float?
+  trestleFunction                  String
+  pileType                         String
+  pipelineFunction                 String
+  diameterPipelineInch             Float
+  upperCapexUSD                    Float?
+  pilingCapexUSD                   Float?
+  substructureCapexUSD             Float?
+  totalTrestleCapexUSD             Float?
+  totalPipelineCapexUSD            Float?
+  totalTrestlePlusPipelineUSD      Float?
+  pilePenetrationM                 Float?
+  installedPileM                   Float?
+  upperCapexIDR2022                Float?
+  pilingCapexIDR2022               Float?
+  substructureCapexIDR2022         Float?
+  totalTrestleCapexIDR2022         Float?
+  totalPipelineCapexIDR2022        Float?
+  totalTrestlePlusPipelineIDR2022  Float?
+
+  @@index([trestleLengthM, depthM])
+}
+
+// Copernicus 0.2° grid (39,891 cells): all-time and monthly worst-case Hs / wind per cell
+model Layer1WeatherGridCell {
+  idx         Int     @id
+  latitude    Float
+  longitude   Float
+  maxHs       Float?
+  maxHsDate   String?
+  maxWind     Float?
+  maxWindDate String?
+  monthlyHs   Json // 12 values (Jan..Dec)
+  monthlyWind Json // 12 values (Jan..Dec)
+}
+
+// Copernicus regional monthly extremes (544 sea regions) — forecast (>= 2026-05) and history (2007-01..)
+model Layer1WeatherRegionExtreme {
+  id               Int     @id @default(autoincrement())
+  kind             String // 'forecast' | 'history'
+  region           String
+  latitude         Float
+  longitude        Float
+  months           Json
+  allTimeMaxWave   Float?
+  allTimeMaxWind   Float?
+  worstWaveMonth   String?
+  worstWindMonth   String?
+
+  @@unique([kind, region])
+}
+
+// LNG composition / density per source terminal (used by BBM Engine V2 and UI)
+model LngProperty {
+  id             Int      @id @default(autoincrement())
+  terminalName   String   @unique
+  origin         String
+  nitrogenN2     Float // %
+  methaneC1      Float // %
+  ethaneC2       Float // %
+  propaneC3      Float // %
+  c4Plus         Float // %
+  lngDensityKgM3 Float // kg/m3 (a)
+  gasDensityKgM3 Float // kg/m3(n) (b)
+  gasGcvBMjM3    Float // MJ/m3(n) (b)
+  gasGcvCMjM3    Float // MJ/m3(s) (c)
+  gasNcvMjKg     Float // MJ/kg
+  wobbeIndexB    Float // MJ/m3(n) (b)
+  wobbeIndexC    Float // MJ/m3(s) (c)
+  methaneNumberD Float // (d)
+  methaneNumberE Float // (e)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 }
