@@ -8,3 +8,4 @@ grid_dump
 .prisma
 .node_modules
 .weather-grid-cutover.json
+grid_export/
