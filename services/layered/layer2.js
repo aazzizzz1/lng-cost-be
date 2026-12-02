@@ -392,7 +392,7 @@ async function runLayer2(ctx) {
   const routeStore = new Map();
   cands.forEach((cand, ci) => plan[ci].forEach((cl, cj) => cl.forEach((lg, li) => lg.segs.forEach((sg, si) => routeStore.set(`${cand.primaryVessel}|${cj}|${li}|${si}`, sg.route)))));
   const out = {
-    layer: 2, candidates: results, scenarios: SCENARIOS, subEngineDropped: layer1.shortlistDropped || [],
+    layer: 2, candidates: results, scenarios: SCENARIOS, subEngineDropped: layer1.shortlistDropped || [], vesselRestriction: layer1.vesselRestriction || null,
     operationalReadiness: {
       status: 'UNKNOWN',
       reasons: [

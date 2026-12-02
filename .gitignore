@@ -9,3 +9,6 @@ grid_dump
 .node_modules
 .weather-grid-cutover.json
 grid_export/
+deploy_out/
+scripts/deploy/deploy.config.ps1
+*.dump

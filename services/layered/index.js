@@ -74,16 +74,32 @@ async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
   if (layer >= 3 && rec.l1.shortlist.some((candidate) => candidate.matrixSelection)) {
     throw Object.assign(new Error('Handoff matriks hybrid belum mendukung Layer 3'), { statusCode: 422 });
   }
-  // Layer 2/3 only evaluate vessels that passed the Layer 1 engine re-run (capacity, draft, utilisation, weather window);
+  // Layer 2/3 prefer the vessels that passed the Layer 1 engine re-run (capacity, draft, utilisation, weather window);
   // the sub-engine Layer 1 is recomputed once for that vessel set so every layer ranks the same ships.
+  // The sub-engine has its own screening (delivery interval vs demand), so when no engine-approved vessel passes it,
+  // fall back to the original shortlist vessels instead of failing, and record why.
   if (layer >= 2 && Array.isArray(body.restrictVessels) && body.restrictVessels.length && !rec.l1.shortlist.some((candidate) => candidate.matrixSelection)) {
     const allowed = new Set(body.restrictVessels);
     const key = [...allowed].sort().join('|');
     if (rec.restrictKey !== key) {
+      const original = ctx.vessels;
+      const originalL1 = rec.l1;
       const picked = (await loadVessels()).filter((v) => allowed.has(v.name));
-      if (!picked.length) throw Object.assign(new Error('Tidak ada kapal engine Layer 1 yang tersedia di data kapal Layer 2/3'), { statusCode: 422 });
-      ctx.vessels = picked;
-      rec.l1 = await runLayer1(ctx);
+      let restriction = null;
+      if (!picked.length) {
+        restriction = { applied: false, reason: 'tidak ada kapal lolos engine yang tersedia di data kapal Layer 2/3' };
+      } else {
+        ctx.vessels = picked;
+        try {
+          rec.l1 = await runLayer1(ctx);
+          restriction = { applied: true, vessels: picked.map((v) => v.name) };
+        } catch (e) {
+          if (e.statusCode !== 422) throw e;
+          restriction = { applied: false, reason: `kapal lolos engine (${picked.map((v) => v.name).join(', ')}) tidak memenuhi screening sub-engine: ${e.message}` };
+        }
+      }
+      if (!restriction.applied) { ctx.vessels = original; rec.l1 = originalL1; }
+      rec.l1.vesselRestriction = restriction;
       rec.restrictKey = key;
       rec.l2 = null; rec.l3 = null;
     }
