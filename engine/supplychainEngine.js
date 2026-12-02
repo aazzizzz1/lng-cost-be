@@ -2519,7 +2519,8 @@ async function runSupplyChainModelRisk(input) {
           combinedWaypoints.push(...legWaypoints);
         }
 
-        const legH = getLegHours(legHoursCache_risk, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
+        const baseLegH = getLegHours(legHoursCache_risk, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
+        const legH = baseLegH * (1 + (im_s || 0));
         const isBallast = isP2P ? (i % 2 === 1) : (i === fullRoute.length - 2);
         const tripIndex = isP2P ? Math.floor(i / 2) + 1 : 1;
         const tripTarget = isP2P ? (i % 2 === 0 ? dest : origin) : 'Multi-Drop';
@@ -2533,7 +2534,7 @@ async function runSupplyChainModelRisk(input) {
           dest,
           dist: parseFloat(dist.toFixed(2)),
           hours: parseFloat(legH.toFixed(2)),
-          speedKts: parseFloat((dist / (legH > 0 ? legH : 1)).toFixed(1)),
+          speedKts: parseFloat((dist / (baseLegH > 0 ? baseLegH : 1)).toFixed(1)),
           isBallast,
           status: isBallast ? 'Pulang (Ballast)' : 'Pergi (Laden)',
           waypoints: legWaypoints,
@@ -2551,6 +2552,7 @@ async function runSupplyChainModelRisk(input) {
         sailingTime += leg.hours;
       }
 
+      const baseSailingTime = sailingTime / (1 + (im_s || 0));
       const demand_m3_day = route.reduce((acc, l) => acc + ((demandBBTUD[l] / 24.04) * 1000), 0);
       // Evaluasi Laju Pompa Kapal (Q_ship) dengan Capping Resmi (Kecil: actual, Menengah: <=5000, Besar: <=10000 m3/h)
       const termMaster = resolveTerminalData(terminal);
@@ -2679,7 +2681,7 @@ async function runSupplyChainModelRisk(input) {
           fuelMethodDesc: (vessel.fuelType === 'MDO' || vessel.fuelType === 'HFO') ? 'Pure BBM (MDO/HFO)' : 'Dual-Fuel (LNG+Pilot MDO)',
           capacityM3: kapasitas_kapal,
           draftM: vessel.draft,
-          speedKnot: sailingTime > 0 ? parseFloat((totalDistance / sailingTime).toFixed(1)) : vessel.speedKnot,
+          speedKnot: baseSailingTime > 0 ? parseFloat((totalDistance / baseSailingTime).toFixed(1)) : vessel.speedKnot,
           route: fullRoute.join(' - '),
           rtdDays: parseFloat(RTD.toFixed(2)),
 
@@ -2734,7 +2736,7 @@ async function runSupplyChainModelRisk(input) {
           fuelMethodDesc: (vessel.fuelType === 'MDO' || vessel.fuelType === 'HFO') ? 'Pure BBM (MDO/HFO)' : 'Dual-Fuel (LNG+Pilot MDO)',
           capacityM3: kapasitas_kapal,
           draftM: vessel.draft,
-          speedKnot: sailingTime > 0 ? parseFloat((totalDistance / sailingTime).toFixed(1)) : vessel.speedKnot,
+          speedKnot: baseSailingTime > 0 ? parseFloat((totalDistance / baseSailingTime).toFixed(1)) : vessel.speedKnot,
           route: fullRoute.join(' - '),
           rtdDays: parseFloat(RTD.toFixed(2)),
 
@@ -3251,7 +3253,7 @@ async function runSupplyChainModelRisk(input) {
         fuelMethodDesc,
         capacityM3: kapasitas_kapal,
         draftM: vessel.draft,
-        speedKnot: sailingTime > 0 ? parseFloat((totalDistance / sailingTime).toFixed(1)) : vessel.speedKnot,
+        speedKnot: baseSailingTime > 0 ? parseFloat((totalDistance / baseSailingTime).toFixed(1)) : vessel.speedKnot,
         route: fullRoute.join(' - '),
         rtdDays: parseFloat(RTD.toFixed(2)),
 
@@ -3325,7 +3327,7 @@ async function runSupplyChainModelRisk(input) {
         'Demand LNG/day (m3)': demand_m3_day,
         'Nominal Capacity (m3)': nominal_capacity,
         'Kapasitas Kapal (m3)': kapasitas_kapal,
-        'Speed (knot)': sailingTime > 0 ? totalDistance / sailingTime : vessel.speedKnot,
+        'Speed (knot)': baseSailingTime > 0 ? totalDistance / baseSailingTime : vessel.speedKnot,
         'buffer day': buffer_day,
         'days_stock': days_stock,
         'voyages_year': voyages_year,
