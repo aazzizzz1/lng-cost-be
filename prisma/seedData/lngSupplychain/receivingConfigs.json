@@ -1,0 +1,6 @@
+[
+{"code":"RC-1","name":"Jetty - Trestle - LNG Tank Darat - Regas - ORF - Pipeline Darat","regas":"onshore","access":"trestle","hasTank":true,"receiver":"LNGC","sortOrder":1,"components":["jetty","trestle","onshore_lng_tank","onshore_regas_pump","orf","onshore_pipeline"]},
+{"code":"RC-2","name":"FSU - Jetty - Regas - ORF - Pipeline Darat","regas":"onshore","access":"jetty","hasTank":false,"receiver":"FSU","sortOrder":2,"components":["fsu","jetty","onshore_regas_pump","orf","onshore_pipeline"]},
+{"code":"RC-3","name":"FSRU - Jetty - Trestle - ORF - Pipeline Darat","regas":"fsru","access":"trestle","hasTank":false,"receiver":"FSRU","sortOrder":3,"components":["fsru","jetty","trestle","orf","onshore_pipeline"]},
+{"code":"RC-4","name":"FSRU - Jetty - Offshore Pipeline - ORF - Pipeline Darat","regas":"fsru","access":"offshore","hasTank":false,"receiver":"FSRU","sortOrder":4,"components":["fsru","jetty","offshore_pipeline","orf","onshore_pipeline"]}
+]

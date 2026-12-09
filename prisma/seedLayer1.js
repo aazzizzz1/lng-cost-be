@@ -1,12 +1,12 @@
 /**
- * Seed: Layer 1 (Code Layer 1) reference data -> PostgreSQL.
+ * Seed: data Layer 1 (sumber kebenaran katalog & hasil Layer 1) -> PostgreSQL.
  *
- * Moves every hardcoded dataset of the Code Layer 1 reference implementation
- * (backend/prisma/data_*.json, backend/data/weather_*.json, seedSupplyChain.js,
- * reseedVessels.js, seedLngProperties.js, seedRiskMatrix.js) into Prisma tables so the
- * Layer 1 engine produces identical results while reading from the database.
+ * Seluruh dataset Layer 1 (backend/prisma/data_*.json, backend/data/weather_*.json, seedSupplyChain.js,
+ * reseedVessels.js, seedLngProperties.js, seedRiskMatrix.js) dipindahkan ke tabel Prisma sehingga engine Layer 1
+ * menghasilkan keluaran identik sambil membaca dari database.
  *
- * Source files live in prisma/seedData/layer1/ (seed input only; never read at runtime).
+ * File sumber ada di prisma/seedData/layer1/ (hanya input seed; tidak pernah dibaca saat runtime).
+ * Urutan seed penuh: seedLayer1.js -> seedLngSupplychain.js (memanggil seedLayer2). Kapal Layer 1 tidak ditimpa oleh seed berikutnya.
  *
  * Run:   node prisma/seedLayer1.js            (idempotent)
  *        node prisma/seedLayer1.js --skip-weather   (skip the 39,891-cell weather grid)

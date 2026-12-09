@@ -26,11 +26,6 @@ const notificationRoutes = require('./routes/notification.routes'); // NEW: In-a
 const gasCompositionLngRoutes = require('./routes/gasCompositionLng.routes');
 const dataExportRoutes = require('./routes/dataExport.routes');
 
-// Pre-warm IHO shapefile in the background so it's ready for the first request
-// (loading the 149 MB shapefile takes ~2 min; this avoids blocking route calls)
-const ihoService = require('./services/ihoService');
-ihoService.warmUp();
-
 const app = express();
 // Trust 1 proxy hop (load balancer / Nginx). Using numeric value avoids the
 // express-rate-limit ERR_ERL_PERMISSIVE_TRUST_PROXY error thrown when set to `true`.

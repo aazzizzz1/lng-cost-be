@@ -1,0 +1,5 @@
+[
+{"module":"C1A","gensetKw":80,"basisYear":2025,"gensetKva":100,"pumpMaxM3h":6,"pumpMinM3h":0.5,"pumpPowerKw":3.95,"regasCapexIdr":96993420541.339,"meteringCapacity":"0.01 - 0.09 / 283.3 - 2550 sm3/hr","meteringCapexIdr":19068852965.94381,"meteringGensetKw":80,"vaporizerCapacity":"1 Train x 2 Unit x 2500 NM3/HR"},
+{"module":"C1B","gensetKw":108,"basisYear":2025,"gensetKva":135,"pumpMaxM3h":12,"pumpMinM3h":0.8,"pumpPowerKw":8.09,"regasCapexIdr":119084245874.5474,"meteringCapacity":"0.0171 - 0.25 / 484.4 - 7082.2 sm3/hr","meteringCapexIdr":22965295662.25637,"meteringGensetKw":108,"vaporizerCapacity":"2 Train x 2 Unit x 3700 NM3/HR"},
+{"module":"C2","gensetKw":128,"basisYear":2025,"gensetKva":160,"pumpMaxM3h":19,"pumpMinM3h":0.9,"pumpPowerKw":13.96,"regasCapexIdr":160750191687.3299,"meteringCapacity":"0.03 - 0.17 / 849.9 - 4815.9 sm3/hr","meteringCapexIdr":25757484364.84711,"meteringGensetKw":128,"vaporizerCapacity":"2 Train x 3 Unit x 3700 NM3/HR"}
+]

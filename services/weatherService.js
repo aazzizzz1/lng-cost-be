@@ -212,14 +212,57 @@ async function getAllZones(month, year, mode = 'max') {
 }
 
 /**
- * Holtrop & Mennen speed-loss model.
- * (SUDAH SAMA PERSIS DENGAN PYTHON COLAB)
+ * Menghitung forward bearing / heading kapal antar 2 koordinat (derajat 0..360, 0 = Utara).
  */
-function calcSpeedLoss(vessel, waveH, windKt) {
-  const Vs_knot = vessel.speedKnot || vessel.Kecepatan || 14;
-  if (waveH === 0 && windKt === 0) return Vs_knot;
+function bearingDeg(lat1, lon1, lat2, lon2) {
+  const rad = Math.PI / 180;
+  const f1 = lat1 * rad;
+  const f2 = lat2 * rad;
+  const dL = (lon2 - lon1) * rad;
+  const y = Math.sin(dL) * Math.cos(f2);
+  const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dL);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
 
-  const Vs   = Vs_knot * 0.5144;      
+/**
+ * Faktor arah pertemuan gelombang (Kwon, 2008 / ISO 15016:2015) berdasarkan sudut relatif |heading - envDir|.
+ */
+function waveEncounterFactor(relAngleDeg) {
+  const a = Math.abs((((relAngleDeg % 360) + 540) % 360) - 180);
+  if (a <= 30) return 1.00;   // Head seas
+  if (a <= 60) return 0.85;   // Bow quartering
+  if (a <= 120) return 0.55;  // Beam seas
+  if (a <= 150) return 0.35;  // Stern quartering
+  return 0.25;                // Following seas
+}
+
+/**
+ * Holtrop & Mennen speed-loss model + VWRM-H directional/period/current extensions.
+ * Backward-compatible: `calcSpeedLoss(vessel, waveH, windKt)` returns scalar speed (knot).
+ * Pass `options` (`headingDeg`, `waveDirDeg`, `windDirDeg`, `tpSec`, `currentKt`, `currentDirDeg`, `returnDetails`)
+ * for full Layer 2 VWRM-H/M telemetry.
+ */
+function calcSpeedLoss(vessel, waveH, windKt, options = {}) {
+  const Vs_knot = vessel.speedKnot || vessel.Kecepatan || 14;
+  const hasCurrent = Number.isFinite(options.currentKt) && options.currentKt !== 0;
+  if (waveH === 0 && windKt === 0 && !hasCurrent) {
+    if (options.returnDetails) {
+      return {
+        speedStwKt: Vs_knot,
+        speedSogKt: Vs_knot,
+        speedLossPct: 0,
+        rCalmKn: 0,
+        rWaveKn: 0,
+        rWindKn: 0,
+        fwFactor: 1.0,
+        encounterAngleWaveDeg: 0,
+        encounterAngleWindDeg: 0,
+      };
+    }
+    return Vs_knot;
+  }
+
+  const Vs   = Vs_knot * 0.5144;
   const LPP  = vessel.lpp   || vessel.LPP  || 120;
   const B    = vessel.breadth || vessel.B  || 22;
   const T    = vessel.draft  || vessel.T   || 7;
@@ -227,12 +270,16 @@ function calcSpeedLoss(vessel, waveH, windKt) {
   const withBulb = vessel.withBulb !== undefined ? vessel.withBulb : true;
 
   const g           = 9.81;
-  const rho_sea_ton = 1.025;    
-  const rho_sea_kg  = 1025.0;   
-  const rho_air     = 1.225;    
-  const nu          = 1.18831e-6; 
+  const rho_sea_ton = 1.025;
+  const rho_sea_kg  = 1025.0;
+  const rho_air     = 1.225;
+  const nu          = 1.18831e-6;
 
-  if (Vs <= 0.1) return Vs_knot;
+  if (Vs <= 0.1) {
+    return options.returnDetails
+      ? { speedStwKt: Vs_knot, speedSogKt: Vs_knot, speedLossPct: 0, rCalmKn: 0, rWaveKn: 0, rWindKn: 0, fwFactor: 1.0, encounterAngleWaveDeg: 0, encounterAngleWindDeg: 0 }
+      : Vs_knot;
+  }
 
   const LWL = 1.04 * LPP;
   const Fn  = Vs / Math.sqrt(g * LWL);
@@ -264,11 +311,92 @@ function calcSpeedLoss(vessel, waveH, windKt) {
 
   const Rw_W = Math.max(0.0, C11 * C12 * C13 * Math.exp(m1 * Math.pow(Fn, -0.9) + (-1.69385 * 0.4 * Math.exp(-0.034 * Math.pow(Fn, -3.29)) * Math.cos((1.446 * Cp - 0.03 * (LPP / B)) * Math.pow(Fn, -2)))));
   const R_calm_kN = Math.max(0.1, 0.5 * rho_sea_ton * Vs ** 2 * S_tot * (Cf0 * k1_base + (0.006 * Math.pow(LWL + 100, -0.16) - 0.00205)) + Rw_W * (rho_sea_ton * g * Vol_Disp));
-  const R_wave_kN = (0.64 * waveH ** 2 * B ** 2 * Cb * rho_sea_kg * g / LPP) / 1000.0;
-  const R_wind_kN = (0.5 * rho_air * (LPP * (D - T) + 0.6 * LPP * B) * 0.9 * (windKt * 0.5144) ** 2) / 1000.0;
+
+  // Relative encounter angle (Kwon / ISO 15016) — defaults to head-on (0 deg) when direction not supplied
+  const hasWaveDir = Number.isFinite(options.headingDeg) && Number.isFinite(options.waveDirDeg);
+  const hasWindDir = Number.isFinite(options.headingDeg) && Number.isFinite(options.windDirDeg);
+  const relWaveDeg = hasWaveDir ? Math.abs((((options.headingDeg - options.waveDirDeg + 180) % 360) + 360) % 360 - 180) : 0;
+  const relWindDeg = hasWindDir ? Math.abs((((options.headingDeg - options.windDirDeg + 180) % 360) + 360) % 360 - 180) : 0;
+  const muWave = hasWaveDir ? waveEncounterFactor(relWaveDeg) : 1.0;
+  const relWindRad = (relWindDeg * Math.PI) / 180;
+  const cAirDir = hasWindDir ? (0.9 * Math.abs(Math.cos(relWindRad)) + 0.35 * Math.abs(Math.sin(relWindRad))) : 0.9;
+
+  // Peak wave period Tp tuning (if provided, captures pitch/heave resonance; default 1.0 when omitted)
+  let tpTuning = 1.0;
+  if (Number.isFinite(options.tpSec) && options.tpSec > 0 && waveH > 0) {
+    const tNatPitch = 0.55 * Math.sqrt(LPP);
+    tpTuning = Math.max(0.75, Math.min(1.25, 1.0 + 0.12 * (tNatPitch / options.tpSec - 1)));
+  }
+
+  const R_wave_kN = ((0.64 * waveH ** 2 * B ** 2 * Cb * rho_sea_kg * g / LPP) / 1000.0) * muWave * tpTuning;
+  const R_wind_kN = (0.5 * rho_air * (LPP * (D - T) + 0.6 * LPP * B) * cAirDir * (windKt * 0.5144) ** 2) / 1000.0;
 
   const speed_loss_pct = 1 - Math.pow(1 / (1 + (R_wave_kN + R_wind_kN) / R_calm_kN), 1 / 3);
-  return Math.max(0.1, Vs_knot - Vs_knot * speed_loss_pct);
+  const speedStwKt = Math.max(0.1, Vs_knot - Vs_knot * speed_loss_pct);
+
+  // Current correction: V_SOG = V_STW + V_current * cos(heading - currentDir)
+  let speedSogKt = speedStwKt;
+  if (hasCurrent) {
+    const relCurRad = (Number.isFinite(options.headingDeg) && Number.isFinite(options.currentDirDeg))
+      ? ((options.headingDeg - options.currentDirDeg) * Math.PI) / 180
+      : 0;
+    speedSogKt = Math.max(0.5, speedStwKt + options.currentKt * Math.cos(relCurRad));
+  }
+
+  if (options.returnDetails) {
+    return {
+      speedStwKt,
+      speedSogKt,
+      speedLossPct: +(speed_loss_pct * 100).toFixed(2),
+      rCalmKn: +R_calm_kN.toFixed(2),
+      rWaveKn: +R_wave_kN.toFixed(2),
+      rWindKn: +R_wind_kN.toFixed(2),
+      fwFactor: +(speedStwKt / Vs_knot).toFixed(4),
+      encounterAngleWaveDeg: +relWaveDeg.toFixed(1),
+      encounterAngleWindDeg: +relWindDeg.toFixed(1),
+    };
+  }
+  return speedSogKt;
+}
+
+/**
+ * VWRM-M: Machinery & Propulsion Response (engine load %, IMO 4th GHG Study parabolic SFOC, fuel factor, BOG sloshing uplift).
+ */
+function calcVwrmTelemetry(vessel, env = {}, options = {}) {
+  const waveH = Number(env.wave) || 0;
+  const windKt = Number(env.windKt) || 0;
+  const detail = calcSpeedLoss(vessel, waveH, windKt, {
+    ...options,
+    currentKt: env.currentKt ?? options.currentKt ?? 0,
+    currentDirDeg: env.currentDirDeg ?? options.currentDirDeg,
+    waveDirDeg: env.waveDirDeg ?? options.waveDirDeg,
+    windDirDeg: env.windDirDeg ?? options.windDirDeg,
+    tpSec: env.tpSec ?? options.tpSec,
+    returnDetails: true,
+  });
+  const Vs = vessel.speedKnot || 14;
+  const resRatio = detail.rCalmKn > 0 ? (detail.rCalmKn + detail.rWaveKn + detail.rWindKn) / detail.rCalmKn : 1;
+  const vRatio = detail.speedStwKt / Math.max(0.1, Vs);
+  const powerRatio = Math.max(0.15, Math.min(1.15, resRatio * Math.pow(vRatio, 2)));
+  const engineLoadPct = Math.max(15, Math.min(100, 75 * powerRatio));
+  const L = engineLoadPct / 100;
+  // IMO 4th GHG Study Table 19 parabolic SFOC multiplier normalized to L=0.75 (~1.003)
+  const sfocMult = Math.max(0.92, Math.min(1.30, 0.455 * L * L - 0.710 * L + 1.280));
+  const isOil = vessel.operatingData?.fuelType === 'MDO' || vessel.operatingData?.fuelType === 'HFO';
+  const baseSfocGkwh = isOil ? 190 : 165;
+  const sfocGkwh = +(baseSfocGkwh * sfocMult).toFixed(1);
+  // Fuel multiplier reflects power ratio x SFOC curve adjustment relative to calm MCR 75%
+  const fuelBurnFactor = +(Math.max(0.5, Math.min(1.5, powerRatio * sfocMult))).toFixed(4);
+  // Dynamic BOG sloshing multiplier in rough seas
+  const bogSloshingFactor = waveH > 1.5 ? +(1 + 0.04 * (waveH - 1.5)).toFixed(4) : 1.0;
+
+  return {
+    ...detail,
+    engineLoadPct: +engineLoadPct.toFixed(1),
+    sfocGkwh,
+    fuelBurnFactor,
+    bogSloshingFactor,
+  };
 }
 
 module.exports = {
@@ -282,5 +410,7 @@ module.exports = {
   loadWeatherWindow,
   currentSlot,
   calcSpeedLoss,
+  calcVwrmTelemetry,
+  bearingDeg,
   FALLBACK,
 };

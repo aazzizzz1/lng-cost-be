@@ -1,19 +1,24 @@
 'use strict';
 // Seed tunggal data LNG supply chain -> PostgreSQL via Prisma. Idempotent, satu transaksi.
-//   node prisma/seedLngSupplychain.js --dry-run   (baca Excel + validasi, tanpa menulis DB)
+//   node prisma/seedLngSupplychain.js --dry-run   (baca JSON + ringkas, tanpa menulis DB)
 //   node prisma/seedLngSupplychain.js             (tulis ke DB; ulangi aman)
 //   node prisma/seedLngSupplychain.js --link-lngc-provenance (hanya metadata baris LNGC yang identik)
-// Sumber: workbook di LNG_SUPPLYCHAIN_DATA_DIR (default ../flowchart-dataproject). Kurs IDR->USD: env IDR_PER_USD (default 16000).
+// Sumber: prisma/seedData/lngSupplychain/*.json (ikut repositori; dibuat oleh scripts/exportLngSupplychainSnapshot.js).
+// Jalur opsional --from-workbooks membaca ulang workbook Excel di LNG_SUPPLYCHAIN_DATA_DIR; gabungkan dengan --export-json
+// untuk memperbarui file JSON dari Excel. Kurs IDR->USD (jalur Excel): env IDR_PER_USD (default 16000).
 require('dotenv').config();
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const ExcelJS = require('exceljs');
 const {
   modelParameters, siteTrestleScenario, trestleExtraPileM, siteNames, receivingConfigs,
 } = require('./seedData/modelParameters');
 
-const root = process.env.LNG_SUPPLYCHAIN_DATA_DIR || path.join(__dirname, '../../flowchart-dataproject');
+const SNAPSHOT_DIR = path.join(__dirname, 'seedData/lngSupplychain');
+const root = process.env.LNG_SUPPLYCHAIN_DATA_DIR
+  || [path.join(__dirname, '../../flowchart-dataproject'), path.join(__dirname, '../data')]
+    .find((dir) => fs.existsSync(path.join(dir, 'All Database Supply Chain.xlsx')))
+  || path.join(__dirname, '../../flowchart-dataproject');
 const FX = Number(process.env.IDR_PER_USD) || 16000;
 const F = {
   all: 'All Database Supply Chain.xlsx',
@@ -62,6 +67,7 @@ function countErrors(wb) {
 }
 
 async function openWorkbooks() {
+  const ExcelJS = require('exceljs'); // hanya dibutuhkan jalur --from-workbooks
   const books = {};
   const sources = [];
   for (const [key, file] of Object.entries(F)) {
@@ -367,7 +373,7 @@ function extractLegacy(wb) {
   return out;
 }
 
-async function extract() {
+async function extractFromWorkbooks() {
   const { books, sources } = await openWorkbooks();
   const sites = extractSites(books.jetty);
   const jetty = extractJettyCosts(books.jetty, books.trestleEngine);
@@ -382,7 +388,49 @@ async function extract() {
   return data;
 }
 
+// Membaca snapshot JSON repositori menjadi objek `data` yang sama dengan hasil ekstraksi workbook.
+async function extract(dir = SNAPSHOT_DIR) {
+  const load = (key) => {
+    const file = path.join(dir, `${key}.json`);
+    if (!fs.existsSync(file)) throw new Error(`Berkas seed tidak ditemukan: ${file}. Jalankan: node scripts/exportLngSupplychainSnapshot.js`);
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  };
+  const data = { legacy: {} };
+  for (const key of ['sources', 'parameters', 'siteConditions', 'trestleScenarioFactors', 'jettyLngcCostBands', 'fsruModuleCosts',
+    'siteSensitivity', 'fsruAssets', 'fsuCandidates', 'trestleScenarios', 'regasPump', 'receivingConfigs']) data[key] = load(key);
+  for (const key of ['curves', 'oruCapex', 'oruCombos', 'fsruConversion', 'regasModules', 'vessels', 'lngcParams']) data.legacy[key] = load(`legacy.${key}`);
+  return data;
+}
+
+function writeSnapshot(data, dir = SNAPSHOT_DIR) {
+  fs.mkdirSync(dir, { recursive: true });
+  const dump = (key, rows) => fs.writeFileSync(path.join(dir, `${key}.json`), `[\n${rows.map((r) => JSON.stringify(r)).join(',\n')}\n]\n`);
+  for (const [key, value] of Object.entries(data)) {
+    if (key === 'legacy') for (const [k, rows] of Object.entries(value)) dump(`legacy.${k}`, rows);
+    else if (Array.isArray(value)) dump(key, value);
+  }
+}
+
 const batches = (rows, size = 1000) => Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, (i + 1) * size));
+
+// Nama kapal yang hanya beda huruf besar/kecil dapat muncul ganda (seedLayer1 menonaktifkan baris lama, tidak menghapusnya).
+// Baris yang masih eligible untuk optimasi (baris Layer 1) dipilih sebagai baris kanonik.
+function canonicalVessels(rows) {
+  const byKey = new Map();
+  for (const vessel of rows) {
+    const key = vessel.name.trim().toLowerCase();
+    const current = byKey.get(key);
+    if (!current || (vessel.eligibleForOptimization && !current.eligibleForOptimization)) byKey.set(key, vessel);
+  }
+  return byKey;
+}
+
+// Kapal yang didefinisikan katalog Layer 1 (data_lngc_2022.json) dimiliki seedLayer1.js dan tidak ditimpa di sini.
+function layer1VesselKeys() {
+  const file = path.join(__dirname, 'seedData/layer1/data_lngc_2022.json');
+  if (!fs.existsSync(file)) return new Set();
+  return new Set(JSON.parse(fs.readFileSync(file, 'utf8')).map((v) => v.name.trim().toLowerCase()));
+}
 
 async function linkLngcProvenance(prisma, d) {
   return prisma.$transaction(async (tx) => {
@@ -391,13 +439,8 @@ async function linkLngcProvenance(prisma, d) {
     if (!source || !recorded || source.sha256 !== recorded.sha256) {
       throw new Error('Hash workbook LNGC berbeda atau belum tercatat; jalankan audit sebelum mengaitkan sumber');
     }
-    const vessels = await tx.vessel.findMany({ select: { id: true, name: true } });
-    const byName = new Map();
-    for (const vessel of vessels) {
-      const key = vessel.name.trim().toLowerCase();
-      if (byName.has(key)) throw new Error(`Nama kapal tidak unik setelah normalisasi: ${vessel.name}`);
-      byName.set(key, vessel);
-    }
+    const vessels = await tx.vessel.findMany({ select: { id: true, name: true, eligibleForOptimization: true } });
+    const byName = canonicalVessels(vessels);
     const existing = new Map((await tx.lngcOperatingParam.findMany()).map((p) => [p.vesselName, p]));
     let updated = 0;
     for (const row of d.legacy.lngcParams) {
@@ -461,14 +504,11 @@ async function write(prisma, d) {
     for (const { capacityMmscfd, ...rest } of L.oruCombos) await tx.oruModuleCombo.upsert({ where: { capacityMmscfd }, update: rest, create: { capacityMmscfd, ...rest } });
     for (const { capacityM3, ...rest } of L.fsruConversion) await tx.fsruConversionOption.upsert({ where: { capacityM3 }, update: rest, create: { capacityM3, ...rest } });
     for (const { module, ...rest } of L.regasModules) await tx.regasModuleSpec.upsert({ where: { module }, update: rest, create: { module, ...rest } });
-    const existing = new Map();
-    for (const vessel of await tx.vessel.findMany({ select: { id: true, name: true } })) {
-      const key = vessel.name.trim().toLowerCase();
-      if (existing.has(key)) throw new Error(`Nama kapal tidak unik setelah normalisasi: ${vessel.name}`);
-      existing.set(key, vessel);
-    }
+    const existing = canonicalVessels(await tx.vessel.findMany({ select: { id: true, name: true, eligibleForOptimization: true } }));
+    const layer1Owned = layer1VesselKeys();
     for (const v of L.vessels) {
       const key = v.name.trim().toLowerCase();
+      if (existing.has(key) && layer1Owned.has(key)) continue;
       const name = existing.get(key)?.name || v.name;
       const { name: _n, ...rest } = v;
       const saved = await tx.vessel.upsert({ where: { name }, update: rest, create: { name, ...rest }, select: { id: true, name: true } });
@@ -484,6 +524,8 @@ async function write(prisma, d) {
       await tx.lngcOperatingParam.upsert({ where: { vesselName }, update: data, create: { vesselName, ...data } });
     }
     counts.legacy = { capexCurvePoint: L.curves.length, oruCapex: L.oruCapex.length, oruModuleCombo: L.oruCombos.length, fsruConversionOption: L.fsruConversion.length, regasModuleSpec: L.regasModules.length, lngcOperatingParam: L.lngcParams.length, vessel: L.vessels.length };
+
+    counts.layer2 = await require('./seedLayer2').seedLayer2(tx);
 
     const note = `seed ${new Date().toISOString()}`;
     await tx.supplyChainDataVersion.upsert({ where: { id: 1 }, update: { version: { increment: 1 }, seededAt: new Date(), note }, create: { id: 1, version: 1, note } });
@@ -504,7 +546,13 @@ function summarize(d) {
 }
 
 async function main() {
-  const data = await extract();
+  const fromWorkbooks = process.argv.includes('--from-workbooks');
+  const data = fromWorkbooks ? await extractFromWorkbooks() : await extract();
+  if (process.argv.includes('--export-json')) {
+    if (!fromWorkbooks) throw new Error('--export-json membutuhkan --from-workbooks');
+    writeSnapshot(data);
+    console.log('Snapshot JSON diperbarui di', SNAPSHOT_DIR);
+  }
   console.log(JSON.stringify(summarize(data), null, 2));
   if (process.argv.includes('--dry-run')) { console.log('Dry run: tidak ada perubahan database.'); return; }
   const prisma = require('../config/db');
@@ -521,4 +569,4 @@ async function main() {
 
 if (require.main === module) main().catch((e) => { console.error('Seed LNG supply chain gagal:', e); process.exitCode = 1; });
 
-module.exports = { extract, summarize, parseLngcSite, parseFsruSite, write, linkLngcProvenance };
+module.exports = { extract, extractFromWorkbooks, summarize, parseLngcSite, parseFsruSite, write, linkLngcProvenance };

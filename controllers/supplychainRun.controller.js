@@ -863,10 +863,19 @@ async function runUnified(req, res) {
       }
     }
 
+    const useAlnsRouting = Boolean(req.body.useAlnsRouting || req.body.routingAlgorithm === 'alns' || params?.useAlnsRouting || params?.routingAlgorithm === 'alns');
+    const routingAlgorithm = useAlnsRouting ? 'alns' : 'permutation';
+    if (params) {
+      params.useAlnsRouting = useAlnsRouting;
+      params.routingAlgorithm = routingAlgorithm;
+    }
+
     const paramsWithMethod = {
       ...params,
       method,
       numVessels,
+      useAlnsRouting,
+      routingAlgorithm,
       risk: risk || undefined,
       riskSelections: risk?.selections || undefined,
       riskSelectedCodes: Array.isArray(risk?.selectedCodes) ? risk.selectedCodes : (Array.isArray(risk) ? risk : undefined),
@@ -1807,6 +1816,8 @@ async function runUnified(req, res) {
         mode: activeNumVessels > 1 ? 'multi-vessel' : 'single',
         input: {
           method,
+          routingAlgorithm,
+          useAlnsRouting,
           terminal: terminalLabel,
           terminals,
           locations,

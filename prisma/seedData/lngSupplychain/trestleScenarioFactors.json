@@ -1,0 +1,7 @@
+[
+{"code":"S0","source":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx#76_FSRU_SITE_RULES_V22!I5:J5; extraPileM = asumsi [A]","extraPileM":0,"opexFactor":1,"capexFactor":1},
+{"code":"S1","source":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx#76_FSRU_SITE_RULES_V22!I6:J6; extraPileM = asumsi [A]","extraPileM":5,"opexFactor":1.02,"capexFactor":1.025},
+{"code":"S2","source":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx#76_FSRU_SITE_RULES_V22!I7:J7; extraPileM = asumsi [A]","extraPileM":10,"opexFactor":1.08,"capexFactor":1.1},
+{"code":"S3","source":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx#76_FSRU_SITE_RULES_V22!I8:J8; extraPileM = asumsi [A]","extraPileM":15,"opexFactor":1.16,"capexFactor":1.2},
+{"code":"S4","source":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx#76_FSRU_SITE_RULES_V22!I9:J9; extraPileM = asumsi [A]","extraPileM":20,"opexFactor":1.2,"capexFactor":1.3}
+]

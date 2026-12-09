@@ -13,6 +13,8 @@ test('full seed links source name to canonical vessel id', async () => {
     },
     lngcOperatingParam: { upsert: async (args) => saved.push(args.create) },
     supplyChainDataVersion: { upsert: async () => {} },
+    layer2VesselOperabilityLimit: { upsert: async () => {} },
+    layer2TransferEnvelope: { upsert: async () => {} },
   };
   for (const name of ['supplyChainSourceFile', 'modelParameter', 'siteCondition', 'trestleScenarioFactor',
     'jettyLngcCostBand', 'fsruModuleCost', 'fsruAsset', 'fsuCandidate', 'trestleScenarioCapex',

@@ -141,6 +141,10 @@ function validateSupplyChainInput(req, res, next) {
     )].sort();
   }
 
+  // normalize routingAlgorithm ('permutation' default | 'alns' Destroy & Repair)
+  const useAlnsRouting = Boolean(b.useAlnsRouting || b.routingAlgorithm === 'alns' || b.params?.useAlnsRouting || b.params?.routingAlgorithm === 'alns');
+  const routingAlgorithm = useAlnsRouting ? 'alns' : 'permutation';
+
   // canonical body for hashing
   const canonical = stableStringify({
     terminals: [...terminals].sort(),
@@ -151,6 +155,8 @@ function validateSupplyChainInput(req, res, next) {
     base_year: b.base_year ?? 2022,
     method: rawMethod,
     numVessels,
+    routingAlgorithm,
+    engineRevision: 'l1-perm-lookahead3p8-v4',
     vesselConfig: b.vesselConfig ? {
       enforceSameVessel: !!b.vesselConfig.enforceSameVessel,
       vesselNames: Array.isArray(b.vesselConfig.vesselNames)
@@ -187,6 +193,8 @@ function validateSupplyChainInput(req, res, next) {
 
   // attach normalized fields
   req.body.method = rawMethod;
+  req.body.useAlnsRouting = useAlnsRouting;
+  req.body.routingAlgorithm = routingAlgorithm;
   req.body.terminals = terminals;
   req.body.terminal = primaryTerminal;
   req.body.locations = normLocations;

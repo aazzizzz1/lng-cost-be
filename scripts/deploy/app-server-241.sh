@@ -15,8 +15,11 @@ echo "== 2. Migration + Prisma client"
 npx prisma migrate deploy
 npx prisma generate
 
-echo "== 3. Seed data Layer 1 (idempotent)"
+echo "== 3. Seed data Layer 1 (idempotent; sumber: prisma/seedData/layer1/*.json)"
 node prisma/seedLayer1.js
+
+echo "== 3b. Seed supply chain + Layer 2 (idempotent; sumber: prisma/seedData/lngSupplychain/*.json, tanpa Excel)"
+node prisma/seedLngSupplychain.js
 
 echo "== 4. Parameter operasi kapal (LngcOperatingParam, dipetakan lewat nama kapal)"
 if [ -f "$HOME/deploy/lngc_operating_param.json" ]; then

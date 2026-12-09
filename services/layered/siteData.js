@@ -30,4 +30,6 @@ module.exports = {
   get FSRU_ASSETS() { return currentConfig().FSRU_ASSETS; },
   get FSU_CANDIDATES() { return currentConfig().FSU_CANDIDATES; },
   get RC_DEFS() { return currentConfig().RC_DEFS; },
+  get LAYER2_VESSEL_LIMITS() { return currentConfig().LAYER2_VESSEL_LIMITS; },
+  get LAYER2_TRANSFER_ENVELOPES() { return currentConfig().LAYER2_TRANSFER_ENVELOPES; },
 };

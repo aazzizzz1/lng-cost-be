@@ -17,7 +17,7 @@ function params(over = {}) {
 }
 
 // totalM3: annual LNG volume carried; cycleSeaDays: sea days of one full round trip; calls: port calls per cycle.
-function shipCostCore({ vessel, totalM3, cycleSeaDays, seaDaysByPhase = null, calls, p, extraDays = 0 }) {
+function shipCostCore({ vessel, totalM3, cycleSeaDays, seaDaysByPhase = null, calls, p, extraDays = 0, seaFuelFactor = 1 }) {
   for (const key of ['voyageTonPerDay', 'ballastTonPerDay', 'berthTonPerDay']) {
     if (!Number.isFinite(vessel[key]) || vessel[key] < 0) throw new Error(`Data konsumsi kapal ${vessel.name}: ${key} tidak valid`);
   }
@@ -36,10 +36,11 @@ function shipCostCore({ vessel, totalM3, cycleSeaDays, seaDaysByPhase = null, ca
   const cycleDays = cycleSeaDays + portDays;
   const vesselDays = cycles * cycleDays;
   const fleet = Math.max(1, Math.ceil(vesselDays / p.operatingDays));
-  const ladenFuel = seaDaysByPhase ? seaDaysByPhase.laden * vessel.voyageTonPerDay : null;
-  const ballastFuel = seaDaysByPhase ? seaDaysByPhase.ballast * vessel.ballastTonPerDay : null;
+  // seaFuelFactor = VWRM-M fuel-burn index vs calm water (added resistance, SFOC curve); 1 when weather is not modelled.
+  const ladenFuel = seaDaysByPhase ? seaDaysByPhase.laden * vessel.voyageTonPerDay * seaFuelFactor : null;
+  const ballastFuel = seaDaysByPhase ? seaDaysByPhase.ballast * vessel.ballastTonPerDay * seaFuelFactor : null;
   const berthFuel = portDays * vessel.berthTonPerDay;
-  const seaFuel = seaDaysByPhase ? ladenFuel + ballastFuel : cycleSeaDays * (vessel.voyageTonPerDay + vessel.ballastTonPerDay) / 2;
+  const seaFuel = seaDaysByPhase ? ladenFuel + ballastFuel : cycleSeaDays * (vessel.voyageTonPerDay + vessel.ballastTonPerDay) / 2 * seaFuelFactor;
   const fuelT = cycles * (seaFuel + berthFuel);
   const fuelUsd = fuelT * p.fuelUsdPerTon;
   const portUsd = cycles * calls * p.portCallUsd;
@@ -53,9 +54,9 @@ function shipCostCore({ vessel, totalM3, cycleSeaDays, seaDaysByPhase = null, ca
   return {
     fleet, cycles, cycleDays, cycleSeaDays, vesselDays, fuelT, fuelUsd, portUsd, capexUsd, fixedUsd,
     fuelBreakdown: seaDaysByPhase ? {
-      source: 'Vessel', pricing: 'single assumed fuel price', priceUsdPerTon: p.fuelUsdPerTon, cyclesPerYear: cycles,
-      laden: { daysPerCycle: seaDaysByPhase.laden, rateTonPerDay: vessel.voyageTonPerDay, tonPerCycle: ladenFuel, tonPerYear: ladenFuel * cycles },
-      ballast: { daysPerCycle: seaDaysByPhase.ballast, rateTonPerDay: vessel.ballastTonPerDay, tonPerCycle: ballastFuel, tonPerYear: ballastFuel * cycles },
+      source: 'Vessel', pricing: 'single assumed fuel price', priceUsdPerTon: p.fuelUsdPerTon, cyclesPerYear: cycles, weatherFuelFactor: seaFuelFactor,
+      laden: { daysPerCycle: seaDaysByPhase.laden, rateTonPerDay: vessel.voyageTonPerDay * seaFuelFactor, tonPerCycle: ladenFuel, tonPerYear: ladenFuel * cycles },
+      ballast: { daysPerCycle: seaDaysByPhase.ballast, rateTonPerDay: vessel.ballastTonPerDay * seaFuelFactor, tonPerCycle: ballastFuel, tonPerYear: ballastFuel * cycles },
       berth: { daysPerCycle: portDays, rateTonPerDay: vessel.berthTonPerDay, tonPerCycle: berthFuel, tonPerYear: berthFuel * cycles },
     } : null,
     annualUsd: fixedUsd + fuelUsd + portUsd,

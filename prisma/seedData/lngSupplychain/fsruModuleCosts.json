@@ -1,0 +1,6 @@
+[
+{"source":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx#51_FSRU_COST_CALIBRATION!A7:K7","capexUsd":34123406.625,"sizeClass":"L","confidence":"low-medium","maxStorageM3":170000,"minStorageM3":40000,"topologySignal":"Conventional fixed FSRU repeatedly ~3BD + 5–6MD","primaryBenchmark":"LNG Croatia 140k"},
+{"source":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx#51_FSRU_COST_CALIBRATION!A6:K6","capexUsd":19797566.25,"sizeClass":"M","confidence":"low-medium","maxStorageM3":40000,"minStorageM3":10000,"topologySignal":"Geometry envelope validated; fixed-jetty detail limited","primaryBenchmark":"Karunia Dewata 26k / Eemshaven barge"},
+{"source":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx#51_FSRU_COST_CALIBRATION!A5:K5","capexUsd":14201649,"sizeClass":"S","confidence":"low","maxStorageM3":10000,"minStorageM3":2500,"topologySignal":"No actual <=10k fixed-jetty topology/cost","primaryBenchmark":"Hua Xiang 14k upper proxy"},
+{"source":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx#51_FSRU_COST_CALIBRATION!A8:K8","capexUsd":53153908.50000001,"sizeClass":"XL","confidence":"low-medium","maxStorageM3":266000,"minStorageM3":170000,"topologySignal":"Topology strongly architecture/site dependent","primaryBenchmark":"Klaipeda / Hong Kong / Ravenna / Pakistan"}
+]

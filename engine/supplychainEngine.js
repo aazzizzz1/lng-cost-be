@@ -6,6 +6,7 @@
 
 // Holtrop & Mennen speed-loss model (imported from weatherService)
 const { calcSpeedLoss } = require('../services/weatherService');
+const { solveAlnsRoutes } = require('./alnsRoutingService');
 // Spatial route service: dynamic per-segment voyage hours (bathymetry-aware)
 const { computeDynamicVoyageHours, computeRoute, makeRouteKey } = require('../services/spatialRouteService');
 // Port Operations Service (Berth, Unberth, Pre-Cargo, Cargo Transfer, Post-Cargo for RC1-RC4)
@@ -147,13 +148,51 @@ function permutations(arr) {
   return res;
 }
 
+// Batas enumerasi brute-force: 8! = 40.320 urutan per kapal. Di atas batas ini N! tidak lagi dapat
+// dievaluasi penuh (9! = 362.880, 10! = 3,6 juta), sehingga solver otomatis beralih ke ALNS.
+const MAX_BRUTE_FORCE_LOCATIONS = 8;
+// Jumlah urutan yang dievaluasi penuh per kapal (= 4!, setara perilaku Code Layer 1 untuk <= 4 lokasi).
+const FULL_EVAL_ROUTES_DEFAULT = 24;
+
 /**
- * Menemukan kandidat permutasi rute optimal secara matematis eksak untuk satu kapal:
- * - Point-to-Point (isP2P): jarak/waktu selalu simetris terhadap urutan kunjungan -> cukup 1 urutan.
- * - Milk-Run <= 4 lokasi: enumerasi penuh permutations() (maks 24 urutan).
- * - Milk-Run >= 5 lokasi (hingga 14 lokasi): Held-Karp Exact Bitmask Dynamic Programming
- *   yang menjamin menemukan rute terpendek global setara memeriksa seluruh N! permutasi
- *   untuk setiap kemungkinan titik akhir (mengakomodasi perbedaan rate Laden vs Ballast).
+ * Menyusun matriks jam pelayaran H dan jarak D (NM) untuk [terminal, ...selectedLocations].
+ * Indeks 0 = terminal pemuat, 1..m = lokasi tujuan. Dipakai oleh ALNS (Destroy & Repair).
+ */
+async function buildLegMatrices({
+  terminal, selectedLocations, vessel, vesselLegMemory, savedSwKeys, legHoursCache,
+  weatherCacheByZone, geoMap, swMap, distanceMap, sdMap, maxJettyM, params,
+  isSiteWeatherActive, isWeatherActive, analysisYear, isRisk,
+}) {
+  const nodes = [terminal, ...selectedLocations];
+  const n = nodes.length;
+  const H = Array.from({ length: n }, () => new Float64Array(n).fill(Infinity));
+  const D = Array.from({ length: n }, () => new Float64Array(n).fill(Infinity));
+  const dummyBerth = {};
+  for (let u = 0; u < n; u++) {
+    for (let v = 0; v < n; v++) {
+      if (u === v) continue;
+      const { dist } = await resolveRouteLegGeometry({
+        origin: nodes[u], dest: nodes[v], vessel, vesselLegMemory, savedSwKeys,
+        weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
+        maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear,
+        berthData: dummyBerth, isRisk,
+      });
+      if (dist != null && dist > 0) {
+        D[u][v] = dist;
+        H[u][v] = getLegHours(legHoursCache, vessel.name, nodes[u], nodes[v], dist, vessel, weatherCacheByZone);
+      }
+    }
+  }
+  return { H, D };
+}
+
+/**
+ * Pencarian urutan kunjungan (rute kapal) untuk satu kapal:
+ * - Point-to-Point (isP2P): jarak/durasi simetris terhadap urutan kunjungan -> cukup 1 urutan.
+ * - Milk-Run, ALNS nonaktif (default): enumerasi SELURUH m! permutasi (brute force), tiap urutan dievaluasi penuh.
+ * - Milk-Run, ALNS aktif (params.useAlnsRouting): Adaptive Large Neighborhood Search (Destroy & Repair)
+ *   atas matriks jam pelayaran asimetris (laden vs ballast); mengembalikan beberapa kandidat teratas.
+ * Array hasil membawa properti non-enumerable `telemetry` untuk audit/log.
  */
 async function solveExactOptimalRoutesForVessel({
   terminal,
@@ -174,115 +213,65 @@ async function solveExactOptimalRoutesForVessel({
   isWeatherActive,
   analysisYear,
   isRisk = false,
+  demandBBTUD = {},
 }) {
+  const withTelemetry = (routes, telemetry) => {
+    Object.defineProperty(routes, 'telemetry', { value: telemetry, enumerable: false });
+    return routes;
+  };
   if (!Array.isArray(selectedLocations) || selectedLocations.length <= 1 || isP2P) {
-    return [selectedLocations];
+    return withTelemetry([selectedLocations], { algorithm: isP2P ? 'single-order (P2P simetris)' : 'single-order', evaluatedRoutes: 1 });
   }
   const m = selectedLocations.length;
-  if (m <= 4) {
-    return permutations(selectedLocations);
-  }
-  if (m > 14) {
-    // Pengaman batas bitmask memori (>16.384 state): tetap pakai permutations bila dipaksa? Tidak mungkin OOM, jaga fallback urut
-    return [selectedLocations];
-  }
+  const wantsAlns = Boolean(params?.useAlnsRouting) || params?.routingAlgorithm === 'alns';
+  const bruteForceFeasible = m <= MAX_BRUTE_FORCE_LOCATIONS;
 
-  // Pre-compute semua pasang leg [terminal, ...selectedLocations] sekali ke vesselLegMemory
-  const nodes = [terminal, ...selectedLocations];
-  const nodeCount = nodes.length; // m + 1
-  const H = Array.from({ length: nodeCount }, () => new Float64Array(nodeCount).fill(Infinity));
-  const dummyBerth = {};
-
-  for (let u = 0; u < nodeCount; u++) {
-    for (let v = 0; v < nodeCount; v++) {
-      if (u === v) continue;
-      const origin = nodes[u];
-      const dest = nodes[v];
-      const { dist } = await resolveRouteLegGeometry({
-        origin, dest, vessel, vesselLegMemory, savedSwKeys,
-        weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
-        maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear,
-        berthData: dummyBerth, isRisk,
-      });
-      if (dist != null && dist > 0) {
-        H[u][v] = getLegHours(legHoursCache, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
-      }
+  if (!wantsAlns && bruteForceFeasible) {
+    const all = permutations(selectedLocations);
+    const fullEvalLimit = Number(params?.fullEvalRoutes) > 0 ? Math.floor(Number(params.fullEvalRoutes)) : FULL_EVAL_ROUTES_DEFAULT;
+    if (all.length <= fullEvalLimit) {
+      return withTelemetry(all, { algorithm: 'permutation (brute force)', enumeratedRoutes: all.length, evaluatedRoutes: all.length, locations: m });
     }
-  }
-
-  // Held-Karp Bitmask DP untuk rute dari terminal (node 0) melalui subset bitmask di 1..m berakhir di (last + 1)
-  const N = 1 << m;
-  const dp = new Float64Array(N * m).fill(Infinity);
-  const parent = new Int8Array(N * m).fill(-1);
-
-  for (let i = 0; i < m; i++) {
-    const h0 = H[0][i + 1];
-    if (Number.isFinite(h0)) {
-      dp[(1 << i) * m + i] = h0;
-    }
-  }
-
-  for (let mask = 1; mask < N; mask++) {
-    const base = mask * m;
-    for (let last = 0; last < m; last++) {
-      if (!(mask & (1 << last))) continue;
-      const cur = dp[base + last];
-      if (!Number.isFinite(cur)) continue;
-      const fromNode = last + 1;
-      for (let nxt = 0; nxt < m; nxt++) {
-        if (mask & (1 << nxt)) continue;
-        const edge = H[fromNode][nxt + 1];
-        if (!Number.isFinite(edge)) continue;
-        const nMask = mask | (1 << nxt);
-        const idx = nMask * m + nxt;
-        const cand = cur + edge;
-        if (cand < dp[idx]) {
-          dp[idx] = cand;
-          parent[idx] = last;
-        }
-      }
-    }
-  }
-
-  const fullMask = N - 1;
-  const endpointCandidates = [];
-  for (let endIdx = 0; endIdx < m; endIdx++) {
-    const ladenH = dp[fullMask * m + endIdx];
-    const retH = H[endIdx + 1][0];
-    if (!Number.isFinite(ladenH) || !Number.isFinite(retH)) continue;
-
-    // Rekonstruksi permutasi eksak terpendek untuk titik akhir endIdx
-    const routeIndices = [];
-    let curIdx = endIdx;
-    let curMask = fullMask;
-    while (curIdx !== -1) {
-      routeIndices.push(curIdx);
-      const prevIdx = parent[curMask * m + curIdx];
-      curMask ^= (1 << curIdx);
-      curIdx = prevIdx;
-    }
-    routeIndices.reverse();
-    endpointCandidates.push({
-      totalHours: ladenH + retH,
-      route: routeIndices.map(idx => selectedLocations[idx]),
+    // Seluruh m! urutan tetap dienumerasi dan diberi skor murah (jam pelayaran dari matriks leg); evaluasi biaya penuh
+    // (kapasitas, tangki, CAPEX, strategi A/C) hanya untuk urutan dengan siklus pelayaran terpendek. Tanpa seleksi ini
+    // 7! = 5.040 dan 8! = 40.320 evaluasi penuh per kapal membuat satu run melebihi batas waktu.
+    const { H, D } = await buildLegMatrices({
+      terminal, selectedLocations, vessel, vesselLegMemory, savedSwKeys, legHoursCache,
+      weatherCacheByZone, geoMap, swMap, distanceMap, sdMap, maxJettyM, params,
+      isSiteWeatherActive, isWeatherActive, analysisYear, isRisk,
+    });
+    const index = new Map(selectedLocations.map((name, i) => [name, i + 1]));
+    const scored = all.map((order) => {
+      let hours = 0, dist = 0, prev = 0;
+      for (const name of order) { const k = index.get(name); hours += H[prev][k]; dist += D[prev][k]; prev = k; }
+      hours += H[prev][0]; dist += D[prev][0];
+      return { order, hours, dist };
+    });
+    scored.sort((a, b) => (a.hours - b.hours) || (a.dist - b.dist)
+      || ((demandBBTUD[b.order[0]] || 0) - (demandBBTUD[a.order[0]] || 0)));
+    const picked = scored.slice(0, fullEvalLimit).map((s) => s.order);
+    return withTelemetry(picked, {
+      algorithm: 'permutation (brute force, seleksi jam pelayaran)', enumeratedRoutes: all.length, evaluatedRoutes: picked.length, locations: m,
+      bestHours: Number.isFinite(scored[0].hours) ? +scored[0].hours.toFixed(2) : null,
     });
   }
 
-  if (endpointCandidates.length === 0) {
-    return [selectedLocations];
-  }
-
-  endpointCandidates.sort((a, b) => a.totalHours - b.totalHours);
-  const seenRoutes = new Set();
-  const optimalRoutes = [];
-  for (const ec of endpointCandidates) {
-    const rk = ec.route.join('|');
-    if (!seenRoutes.has(rk)) {
-      seenRoutes.add(rk);
-      optimalRoutes.push(ec.route);
-    }
-  }
-  return optimalRoutes;
+  const { H, D } = await buildLegMatrices({
+    terminal, selectedLocations, vessel, vesselLegMemory, savedSwKeys, legHoursCache,
+    weatherCacheByZone, geoMap, swMap, distanceMap, sdMap, maxJettyM, params,
+    isSiteWeatherActive, isWeatherActive, analysisYear, isRisk,
+  });
+  const alns = solveAlnsRoutes({
+    selectedLocations, H, D, demandBBTUD, vesselName: vessel.name,
+    maxCandidates: Number(params?.alnsMaxCandidates) > 0 ? Number(params.alnsMaxCandidates) : 5,
+  });
+  const forcedByLimit = !wantsAlns && !bruteForceFeasible;
+  return withTelemetry(alns.routes, {
+    ...alns.telemetry,
+    locations: m,
+    evaluatedRoutes: alns.routes.length,
+    ...(forcedByLimit ? { fallbackReason: `${m} lokasi > batas brute force ${MAX_BRUTE_FORCE_LOCATIONS} (${m}! urutan); otomatis memakai ALNS` } : {}),
+  });
 }
 
 /**
@@ -929,7 +918,18 @@ function getLegHours(legHoursCache, vesselName, origin, dest, distNm, vessel, we
 }
 
 
+function formatRoutingTelemetry(t) {
+  if (!t) return '';
+  const base = `${t.algorithm}, ${t.enumeratedRoutes != null ? `${t.enumeratedRoutes} urutan dienumerasi, ` : ''}${t.evaluatedRoutes ?? 0} urutan dievaluasi`;
+  if (t.iterations != null) {
+    return `${base}, ${t.iterations} iterasi, perbaikan ${t.improvementPct ?? 0}% vs tur awal${t.fallbackReason ? ` (${t.fallbackReason})` : ''}`;
+  }
+  return base;
+}
+
 const LOOKAHEAD_TARGET_FEASIBLE = 3;
+// "3 + 8": setelah 3 kapal layak ditemukan, armada masih ditelusuri sampai 8 kapal teratas berikutnya
+// (urut kapasitas) sebelum pencarian dihentikan.
 const LOOKAHEAD_MAX_INDEX_GAP = 8;
 
 function shouldStopLookAhead(
@@ -937,10 +937,13 @@ function shouldStopLookAhead(
   currentIndex,
   feasibleCount,
   targetFeasible = LOOKAHEAD_TARGET_FEASIBLE,
-  maxIndexGap = LOOKAHEAD_MAX_INDEX_GAP
+  extraTopVessels = LOOKAHEAD_MAX_INDEX_GAP,
+  targetReachedIndex = -1
 ) {
   if (firstFeasibleIndex === -1) return false;
-  return feasibleCount >= targetFeasible || currentIndex > firstFeasibleIndex + maxIndexGap;
+  // Pengaman keras: jangan menelusuri seluruh armada bila kapal layak sangat sedikit.
+  if (currentIndex > firstFeasibleIndex + targetFeasible + extraTopVessels) return true;
+  return feasibleCount >= targetFeasible && targetReachedIndex !== -1 && currentIndex > targetReachedIndex + extraTopVessels;
 }
 
 /**
@@ -1271,6 +1274,7 @@ async function runSupplyChainModel(input) {
 
   let firstFeasibleIndex = -1; // Penanda kapal pertama yang lolos uji kelayakan
   let feasibleVesselCount = 0;
+  let targetReachedIndex = -1; // Indeks kapal yang menggenapi target minimal kapal layak
 
   for (let i = 0; i < vesselAdj.length; i++) {
     const vessel = vesselAdj[i];
@@ -1307,9 +1311,9 @@ async function runSupplyChainModel(input) {
     }
 
     // MEKANISME EARLY STOPPING: Berhenti setelah minimal N kapal berbeda lolos syarat (atau batas pengaman)!
-    if (shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
+    if (shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap, targetReachedIndex)) {
       console.log(`[Engine] Stop di kapal ke-${i+1} (${vessel.name}): ${feasibleVesselCount} kapal layak sudah terkumpul.`);
-      addLog('Batas Optimasi', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i+1} (${vessel.name}) karena target minimal ${effectiveLookAheadTarget} kapal layak (atau batas pengaman +${effectiveLookAheadGap}) tercapai.`);
+      addLog('Batas Optimasi', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i+1} (${vessel.name}) karena ${effectiveLookAheadTarget} kapal layak sudah ditemukan dan ${effectiveLookAheadGap} kapal teratas berikutnya sudah ditelusuri (look-ahead ${effectiveLookAheadTarget}+${effectiveLookAheadGap}).`);
       break; 
     }
 
@@ -1319,8 +1323,9 @@ async function runSupplyChainModel(input) {
     const allRoutes = await solveExactOptimalRoutesForVessel({
       terminal, selectedLocations, isP2P, vessel, vesselLegMemory, savedSwKeys,
       legHoursCache, weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
-      maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear, isRisk: false,
+      maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear, isRisk: false, demandBBTUD,
     });
+    if (allRoutes.telemetry) addLog('Pencarian Rute', 'INFO', `Kapal ${vessel.name}: ${formatRoutingTelemetry(allRoutes.telemetry)}`);
 
     for (const route of allRoutes) {
       const fullRoute = isP2P
@@ -2286,6 +2291,7 @@ async function runSupplyChainModel(input) {
     if (vesselFeasible) {
       feasibleVesselCount += 1;
       if (firstFeasibleIndex === -1) firstFeasibleIndex = i;
+      if (feasibleVesselCount === effectiveLookAheadTarget) targetReachedIndex = i;
     }
   }
 
@@ -2435,6 +2441,7 @@ async function runSupplyChainModelRisk(input) {
 
   let firstFeasibleIndex = -1;
   let feasibleVesselCount = 0;
+  let targetReachedIndex = -1;
 
   for (let i = 0; i < vesselAdj.length; i++) {
     const vessel = vesselAdj[i];
@@ -2470,9 +2477,9 @@ async function runSupplyChainModelRisk(input) {
       continue;
     }
 
-    if (shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
+    if (shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap, targetReachedIndex)) {
       console.log(`[Engine Risk] Stop di kapal ke-${i+1} (${vessel.name}): ${feasibleVesselCount} kapal layak sudah terkumpul.`);
-      addLog('Batas Optimasi (Risk)', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i+1} (${vessel.name}) karena target minimal ${effectiveLookAheadTarget} kapal layak (atau batas pengaman +${effectiveLookAheadGap}) tercapai.`);
+      addLog('Batas Optimasi (Risk)', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i+1} (${vessel.name}) karena ${effectiveLookAheadTarget} kapal layak sudah ditemukan dan ${effectiveLookAheadGap} kapal teratas berikutnya sudah ditelusuri (look-ahead ${effectiveLookAheadTarget}+${effectiveLookAheadGap}).`);
       break; 
     }
 
@@ -2482,8 +2489,9 @@ async function runSupplyChainModelRisk(input) {
     const allRoutes = await solveExactOptimalRoutesForVessel({
       terminal, selectedLocations, isP2P, vessel, vesselLegMemory: vesselLegMemoryRisk, savedSwKeys,
       legHoursCache: legHoursCache_risk, weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
-      maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear, isRisk: true,
+      maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear, isRisk: true, demandBBTUD,
     });
+    if (allRoutes.telemetry) addLog('Pencarian Rute', 'INFO', `Kapal ${vessel.name}: ${formatRoutingTelemetry(allRoutes.telemetry)}`);
 
     for (const route of allRoutes) {
       const fullRoute = isP2P
@@ -3477,6 +3485,7 @@ async function runSupplyChainModelRisk(input) {
     if (vesselFeasible) {
       feasibleVesselCount += 1;
       if (firstFeasibleIndex === -1) firstFeasibleIndex = i;
+      if (feasibleVesselCount === effectiveLookAheadTarget) targetReachedIndex = i;
     }
   }
 
@@ -3626,7 +3635,7 @@ async function runTwoVesselProbabilityCore(input, { isRisk = false } = {}) {
 
       const lookAheadOpts = enforceSameVessel
         ? { lookAheadTarget: 6, lookAheadMaxGap: 12 }
-        : { lookAheadTarget: 4, lookAheadMaxGap: 10 };
+        : { lookAheadTarget: LOOKAHEAD_TARGET_FEASIBLE, lookAheadMaxGap: LOOKAHEAD_MAX_INDEX_GAP };
 
       const df1 = await singleRunner({
         vessels, routes, oru, terminal,
@@ -4240,7 +4249,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
   // Look-ahead diperluas untuk multi-kapal agar irisan enforceSameVessel tidak terpotong di rute terdekat.
   const lookAheadOpts = enforceSameVessel
     ? { lookAheadTarget: Math.max(6, numVessels * 2), lookAheadMaxGap: 12 }
-    : { lookAheadTarget: 4, lookAheadMaxGap: 10 };
+    : { lookAheadTarget: LOOKAHEAD_TARGET_FEASIBLE, lookAheadMaxGap: LOOKAHEAD_MAX_INDEX_GAP };
 
   const partitions = generatePartitions(selectedLocations, numVessels);
   const subsetCache = new Map();
@@ -4468,7 +4477,7 @@ async function runHubSpokeNVesselModelRisk(input) {
       params, inflationFactor, riskDB, geoMap,
       spatialDistances, weatherCacheByZone, spatialWaypointsMap,
       numVessels: 1, isFeeder: false, maxJettyM,
-      lookAheadTarget: 4, lookAheadMaxGap: 10,
+      lookAheadTarget: LOOKAHEAD_TARGET_FEASIBLE, lookAheadMaxGap: LOOKAHEAD_MAX_INDEX_GAP,
     });
     mergeHsEvals(motherRows?.vesselEvaluations, `Mother -> ${hub}`);
     mergeHsLogs(motherRows?.engineTerminalLogs, `Mother ${hub}`);
@@ -4480,7 +4489,7 @@ async function runHubSpokeNVesselModelRisk(input) {
     const feederSubsetCache = new Map();
     const feederLookAheadOpts = enforceSameVessel
       ? { lookAheadTarget: Math.max(6, numFeeders * 2), lookAheadMaxGap: 12 }
-      : { lookAheadTarget: 4, lookAheadMaxGap: 10 };
+      : { lookAheadTarget: LOOKAHEAD_TARGET_FEASIBLE, lookAheadMaxGap: LOOKAHEAD_MAX_INDEX_GAP };
     const topFeederN = numFeeders <= 3 ? 20 : 10;
 
     for (const partition of partitions) {
@@ -5087,6 +5096,12 @@ async function runSensitivityAnalysis(baseInput, testVars, variations) {
 
 module.exports = {
   runSupplyChainModel,
+  solveExactOptimalRoutesForVessel,
+  shouldStopLookAhead,
+  permutations,
+  MAX_BRUTE_FORCE_LOCATIONS,
+  LOOKAHEAD_TARGET_FEASIBLE,
+  LOOKAHEAD_MAX_INDEX_GAP,
   runTwoVesselProbabilityModel,
   normalizeRiskSelections,
   buildRiskDB,

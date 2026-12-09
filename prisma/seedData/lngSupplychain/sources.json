@@ -1,0 +1,8 @@
+[
+{"sha256":"3ba966eab627ea12419ad9ba3b2ec8d073de233783f84a7135f8a39ff7a685b5","fileName":"All Database Supply Chain.xlsx","importedAt":"2026-11-12T14:53:37.573Z","sheetCount":14,"excelErrorCells":54,"missingFormulaResults":94},
+{"sha256":"2c4e183d4907b449e1d3fff4a04c49eafde05d0e865af433236c028b7b37a8eb","fileName":"Database Trestle Pipeline Clean (1).xlsx","importedAt":"2026-11-12T14:53:37.573Z","sheetCount":4,"excelErrorCells":0,"missingFormulaResults":0},
+{"sha256":"4c357fbc86a7474fbb41de06bb32bd89bd2f9245659b498115e8c560391e9b4e","fileName":"FSRU_V2 (7).xlsx","importedAt":"2026-11-12T14:53:37.573Z","sheetCount":6,"excelErrorCells":0,"missingFormulaResults":0},
+{"sha256":"2ba1855dff1300bfc4c3eba5ff332d98b2a304f40ff5a024febdf06cb3f7aa0f","fileName":"Jetty_Mooring_LNGc_FSRU_Site_Sensitivity_Final01.xlsx","importedAt":"2026-11-12T14:53:37.573Z","sheetCount":81,"excelErrorCells":0,"missingFormulaResults":7605},
+{"sha256":"d025cc4f6c4d1e6f7907937ec6c9f92c47685ea6d47fe1d9016c64df31f183c5","fileName":"LNG_Maritime_Decision_Engine_v6_Live_Market_FSU_FSRU_Final01.xlsx","importedAt":"2026-11-12T14:53:37.573Z","sheetCount":41,"excelErrorCells":6,"missingFormulaResults":429},
+{"sha256":"e53aa0ada403eba9e39ea23df5847aed1455abdb6f031215cc27568934b4990c","fileName":"Trestle Engine with Site Condition.xlsx","importedAt":"2026-11-12T14:53:37.573Z","sheetCount":14,"excelErrorCells":0,"missingFormulaResults":0}
+]

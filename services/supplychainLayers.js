@@ -23,6 +23,7 @@ const { historicalExtremes } = require('./layered/weatherHistory');
 const { historicalSiteWeather } = require('./layered/historicalSiteWeather');
 const { validateHybridMatrixInput, buildLegacyHybridMatrix, matrixCandidateForLayer2 } = require('./layered/legacyHybridMatrix');
 const { evaluateScheduleLayer2 } = require('./layered/scheduleLayer2');
+const { persistLayer2Telemetry } = require('./layered/layer2Telemetry');
 
 const SECTIONS = ['II.1', 'II.2', 'II.3', 'II.4', 'II.5', 'II.6', 'II.7', 'II.8'];
 const WEATHER_RISK_CODE = 'R22'; // "Cuaca buruk"
@@ -349,10 +350,25 @@ async function layer1Inner(body, snap) {
     const bestByLevel = LV.map((lv) => feasibleM.filter((m) => m.level === lv.id && m.sc === (bestBySc[0]?.sc)).sort((a, b) => a.costUsdMmbtu - b.costUsdMmbtu)[0]).filter(Boolean);
     const flips = bestByLevel.filter((m, i) => i > 0 && m.rc !== bestByLevel[i - 1].rc).map((m) => ({ atLevel: m.level, newBestRc: m.rc }));
 
+    // Shortlist = kapal Top Skenario (skenario + topologi yang sama dengan engineView, biaya persis sama) lebih dulu,
+    // lalu kapal tambahan dari run lain dengan biaya termurahnya masing-masing (label SC/topologi dari run termurah itu).
+    const vesselNamesOf = (vessel) => String(vessel).split(/ -> | \+ /).map((n) => n.replace(/\s*\((?:M|F\d+)\)$/, '').trim()).filter(Boolean);
+    const primarySc = body.scenario || (scDefs.some((s) => s.id === 'SC-CUSTOM') ? 'SC-CUSTOM' : 'SC2');
+    const primaryBest = hybrid.find((h) => h.sc === primarySc) || hybrid.slice().sort((a, b) => a.costUsdMmbtu - b.costUsdMmbtu)[0];
+    const primaryRun = primaryBest && okRows.find((r) => r.sc === primaryBest.sc && r.topology === primaryBest.bestTopology);
     const shortlist = [];
     const seen = new Set();
-    for (const r of okRows) for (const t of r.top) for (const vn of String(t.vessel).split(/ -> | \+ /).map((n) => n.replace(/\s*\((?:M|F\d+)\)$/, '').trim())) if (vn && !seen.has(vn)) { seen.add(vn); shortlist.push({ vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology }); }
-    shortlist.sort((a, b) => a.bestCostUsdMmbtu - b.bestCostUsdMmbtu);
+    const push = (vessel, cost, sc, topology, primary) => { shortlist.push({ vessel, bestCostUsdMmbtu: cost, sc, topology, primary }); seen.add(vessel); };
+    for (const t of primaryRun?.top || []) {
+      for (const vn of vesselNamesOf(t.vessel)) if (!seen.has(vn)) push(vn, t.costUsdMmbtu, primaryRun.sc, primaryRun.topology, true);
+    }
+    const cheapest = new Map();
+    for (const r of okRows) for (const t of r.top) for (const vn of vesselNamesOf(t.vessel)) {
+      if (seen.has(vn)) continue;
+      const cur = cheapest.get(vn);
+      if (!cur || t.costUsdMmbtu < cur.bestCostUsdMmbtu) cheapest.set(vn, { vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology, primary: false });
+    }
+    shortlist.push(...[...cheapest.values()].sort((a, b) => a.bestCostUsdMmbtu - b.bestCostUsdMmbtu));
 
     // per-location infra choice (map selector): user choice via body.infraByLocation, otherwise detected level + cheapest feasible RC
     const infraPlan = sites.map((s) => {
@@ -428,7 +444,7 @@ async function engineView(body, l1, { weather, vessels, topN }) {
   const topo = best?.bestTopology || best?.topology;
   const method = TOPOLOGIES.includes(topo) ? topo : 'milk-run';
   const names = vessels || l1.shortlist.map((s) => s.vessel);
-  const run = { ...body, numVessels: 1, risk: risk || undefined, vessels: names.slice(0, topN || names.length) };
+  const run = { ...body, numVessels: body.numVessels ?? 1, risk: risk || undefined, vessels: names.slice(0, topN || names.length) };
   if (weather) run.weatherTimestamp = body.weatherTimestamp || W.currentSlot().toISOString();
   else { delete run.weatherTimestamp; delete run.weatherEnabled; }
   const { status, body: out } = await runEngine(run, method);
@@ -534,6 +550,7 @@ async function runLayers(upTo, body = {}) {
     if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 1 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
     rec.l2 = { engine, tomInventory: lay.layer2, metrics: lay.metrics };
+    await persistLayer2Telemetry({ runKey: `${rec.id}-L2`, layer2: lay.layer2, topologyMode: base.topologyMode, routingAlgorithm: base.useAlnsRouting ? 'alns' : 'permutation' });
     rec.l3 = null; done.push(2);
   }
   if (upTo >= 3) {

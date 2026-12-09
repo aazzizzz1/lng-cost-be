@@ -1,16 +1,21 @@
 'use strict';
 // Layer 2: weather response (VWRM), terminal operability (TOM-N/M/T) and dynamic inventory on top of Layer-1 shortlist.
 const S = require('./siteData');
-const { calcSpeedLoss } = require('../weatherService');
+const { calcSpeedLoss, calcVwrmTelemetry } = require('../weatherService');
 const { haversineNm, mulberry32 } = require('./geo');
 const { shipCostCore, params: shipParams } = require('./shipping');
 const { caches } = require('./infra');
 const F = require('./forecast');
+const G = require('./gridRouter');
+const OP = require('./layer2Operability');
 const { loadCoarseRaster, bboxOf, Router } = require('./routing');
 const { levelById } = require('./siteModel');
 
 const STEP_NM = 5;
 const SCENARIOS = 8;
+const MAX_HOLDS_PER_SEGMENT = 3;
+// Specific fuel-burn index of the calm reference (IMO 4th GHG Study parabola at 75% engine load).
+const CALM_SFOC_MULT = 0.455 * 0.75 * 0.75 - 0.710 * 0.75 + 1.280;
 
 function speedOf(vessel, draft, wave, wind) {
   const key = `${S.DATA_VERSION}|${vessel.name}|${draft.toFixed(1)}|${wave.toFixed(1)}|${Math.round(wind)}`;
@@ -20,6 +25,18 @@ function speedOf(vessel, draft, wave, wind) {
   const v = calcSpeedLoss({ ...vessel, draft }, Number(wave.toFixed(1)), Math.round(wind));
   caches.speed.set(key, v);
   return v;
+}
+
+// VWRM-H/M response: sea speed (V_STW) and fuel-burn index relative to calm water (power ratio x SFOC curve).
+function vwrmOf(vessel, draft, wave, wind) {
+  const key = `vwrm|${S.DATA_VERSION}|${vessel.name}|${draft.toFixed(1)}|${wave.toFixed(1)}|${Math.round(wind)}`;
+  const hit = caches.speed.get(key);
+  if (hit !== undefined) { caches.speed.stats.hit++; return hit; }
+  caches.speed.stats.miss++;
+  const d = calcVwrmTelemetry({ ...vessel, draft }, { wave: Number(wave.toFixed(1)), windKt: Math.round(wind) });
+  const out = { v: d.speedSogKt, fuelRel: d.fuelBurnFactor / CALM_SFOC_MULT, engineLoadPct: d.engineLoadPct, speedLossPct: d.speedLossPct };
+  caches.speed.set(key, out);
+  return out;
 }
 
 function expandPath(wps, fc) {
@@ -37,36 +54,82 @@ function expandPath(wps, fc) {
   return pts;
 }
 
-// Safe-passage limits for a transiting LNGC; a sub-step whose nearest forecast point exceeds them counts as storm exposure.
+// Safe-passage limits for a transiting LNGC when no size-class table is configured; a sub-step whose nearest forecast
+// point exceeds them counts as storm exposure. With `ops.limits` the vessel's own shelter-seek thresholds are used.
 const SAIL_LIMIT = { hs: 4.0, windKt: 40 };
 
-// Sails the sub-steps with forecast time advancing as the ship moves (weather at the ship's current position and time).
-function sail(pts, vessel, draft, fc, startIdx, capture, elapsedHours = 0) {
-  let hours = 0, nm = 0, minKt = Infinity, maxHs = 0, maxWind = 0, exceedNm = 0, worst = null;
+/**
+ * Sails the sub-steps with forecast time advancing as the ship moves (weather at the ship's current position and time).
+ * With `ops = { limits }` the VWRM operating states of the vessel size class apply:
+ *   NORMAL -> RESTRICT (speed capped to restrictSpeedFactor x nominal) -> SHELTER / HEAVE_TO (divert, hold until the
+ *   sea state is below the resume limits, minimum stay) and the VWRM-M fuel-burn index is accumulated per sub-step.
+ * Exposure statistics (maxHs, exceedNm) use the forecast at arrival time, before any hold, so they describe the route risk.
+ */
+function sail(pts, vessel, draft, fc, startIdx, capture, elapsedHours = 0, ops = null) {
+  const lim = ops?.limits || null;
+  const hsLimit = lim ? lim.shelterSeekHsM : SAIL_LIMIT.hs;
+  const windLimit = lim ? lim.shelterSeekWindKt : SAIL_LIMIT.windKt;
+  let hours = 0, sailHours = 0, holdHours = 0, nm = 0, minKt = Infinity, maxHs = 0, maxWind = 0, exceedNm = 0, worst = null;
+  let restrictedNm = 0, fuelWeighted = 0, holds = 0;
   let weatherMissing = !fc;
-  const speeds = [];
+  const speeds = [], events = [];
+  const sampleAt = (p, atHour) => {
+    if (!fc || p.zi < 0) return null;
+    const idx = startIdx + Math.floor(atHour / 3);
+    if (idx < 0 || idx >= fc.T) return null;
+    const wave = fc.wave[p.zi * fc.T + idx], wind = fc.wind[p.zi * fc.T + idx];
+    return Number.isFinite(wave) && Number.isFinite(wind) ? { wave, wind } : null;
+  };
   for (const p of pts) {
-    let wave = null, wind = null;
-    if (fc && p.zi >= 0) {
-      const idx = startIdx + Math.floor((elapsedHours + hours) / 3);
-      if (idx >= 0 && idx < fc.T) {
-        wave = fc.wave[p.zi * fc.T + idx]; wind = fc.wind[p.zi * fc.T + idx];
+    const arrival = sampleAt(p, elapsedHours + hours);
+    let wx = arrival;
+    let holdThisStep = 0;
+    if (lim && arrival) {
+      const action = OP.seaStateAction(lim, arrival.wave, arrival.wind);
+      if ((action === 'SHELTER' || action === 'HEAVE_TO') && holds < MAX_HOLDS_PER_SEGMENT) {
+        const k0 = startIdx + Math.floor((elapsedHours + hours) / 3);
+        const hold = OP.shelterHold({
+          limits: lim, startFrame: k0, frameCount: fc.T,
+          waveAt: (k) => fc.wave[p.zi * fc.T + k], windAt: (k) => fc.wind[p.zi * fc.T + k],
+        });
+        events.push({ type: action === 'HEAVE_TO' ? 'HEAVE_TO' : 'SHELTER_HOLD', atNm: +nm.toFixed(1), lat: +p.lat.toFixed(3), lon: +p.lon.toFixed(3),
+          hsM: +arrival.wave.toFixed(2), windKt: +arrival.wind.toFixed(1), holdHours: +hold.hours.toFixed(1), atHour: +(elapsedHours + hours).toFixed(1), forecastExhausted: hold.exhausted });
+        hours += hold.hours; holdHours += hold.hours; holdThisStep = hold.hours; holds++;
+        wx = sampleAt(p, elapsedHours + hours);
       }
     }
-    const available = Number.isFinite(wave) && Number.isFinite(wind);
+    const available = wx !== null;
     if (!available) weatherMissing = true;
-    const v = speedOf(vessel, draft, available ? wave : 0, available ? wind : 0);
-    if (available && wave > maxHs) { maxHs = wave; worst = { lat: +p.lat.toFixed(3), lon: +p.lon.toFixed(3), hs: +wave.toFixed(2), windKt: +wind.toFixed(1), atHour: +(elapsedHours + hours).toFixed(1) }; }
-    if (available && wind > maxWind) maxWind = wind;
-    if (available && (wave > SAIL_LIMIT.hs || wind > SAIL_LIMIT.windKt)) exceedNm += p.d;
-    hours += p.d / v; nm += p.d; speeds.push(v); if (v < minKt) minKt = v;
-    if (capture) capture.push({ lat: p.lat, lon: p.lon, nm: +nm.toFixed(2), hours: +hours.toFixed(3), speedKt: +v.toFixed(2), nominalKt: vessel.speedKnot, lossPct: available ? +((1 - v / vessel.speedKnot) * 100).toFixed(1) : null, hs: available ? +wave.toFixed(2) : null, windKt: available ? +wind.toFixed(1) : null, weatherMissing: !available, draftM: +draft.toFixed(2) });
+    let v, fuelRel = 1, restricted = false;
+    if (lim && available) {
+      const vw = vwrmOf(vessel, draft, wx.wave, wx.wind);
+      v = vw.v; fuelRel = vw.fuelRel;
+      if (OP.seaStateAction(lim, wx.wave, wx.wind) !== 'NORMAL') {
+        const capped = Math.min(v, vessel.speedKnot * lim.restrictSpeedFactor);
+        if (capped < v) {
+          fuelRel *= Math.pow(Math.max(0.3, capped / v), 3);
+          v = capped; restricted = true; restrictedNm += p.d;
+        }
+      }
+    } else {
+      v = speedOf(vessel, draft, available ? wx.wave : 0, available ? wx.wind : 0);
+    }
+    if (arrival && arrival.wave > maxHs) { maxHs = arrival.wave; worst = { lat: +p.lat.toFixed(3), lon: +p.lon.toFixed(3), hs: +arrival.wave.toFixed(2), windKt: +arrival.wind.toFixed(1), atHour: +(elapsedHours + hours - holdThisStep).toFixed(1) }; }
+    if (arrival && arrival.wind > maxWind) maxWind = arrival.wind;
+    if (arrival && (arrival.wave > hsLimit || arrival.wind > windLimit)) exceedNm += p.d;
+    const dt = p.d / v;
+    hours += dt; sailHours += dt; nm += p.d; speeds.push(v); if (v < minKt) minKt = v;
+    fuelWeighted += fuelRel * dt;
+    if (capture) capture.push({ lat: p.lat, lon: p.lon, nm: +nm.toFixed(2), hours: +hours.toFixed(3), speedKt: +v.toFixed(2), nominalKt: vessel.speedKnot, lossPct: available ? +((1 - v / vessel.speedKnot) * 100).toFixed(1) : null, hs: available ? +wx.wave.toFixed(2) : null, windKt: available ? +wx.wind.toFixed(1) : null, weatherMissing: !available, draftM: +draft.toFixed(2),
+      ...(lim ? { weatherAction: holdThisStep ? 'SHELTER' : restricted ? 'RESTRICT' : 'NORMAL', holdHours: +holdThisStep.toFixed(1) } : {}) });
   }
   speeds.sort((a, b) => a - b);
-  return { hours, nm, minKt, maxHs, maxWind, exceedNm, worst, weatherMissing, p10Kt: speeds.length ? speeds[Math.floor(0.1 * (speeds.length - 1))] : vessel.speedKnot };
+  return { hours, sailHours, holdHours, holds, restrictedNm, fuelRel: sailHours > 0 ? fuelWeighted / sailHours : 1, events,
+    nm, minKt, maxHs, maxWind, exceedNm, worst, weatherMissing, limitHsM: hsLimit, limitWindKt: windLimit,
+    p10Kt: speeds.length ? speeds[Math.floor(0.1 * (speeds.length - 1))] : vessel.speedKnot };
 }
 
-function simulateLegSegments({ segs, vessel, fc, nodes, circuity, ballastDraftFactor, portDaysByStop }) {
+function simulateLegSegments({ segs, vessel, fc, nodes, circuity, ballastDraftFactor, portDaysByStop, ops = null }) {
   const elapsed = new Array(SCENARIOS).fill(0);
   const completionHoursByStop = new Map();
   const results = segs.map((sg, index) => {
@@ -74,12 +137,12 @@ function simulateLegSegments({ segs, vessel, fc, nodes, circuity, ballastDraftFa
     if (!sg.route.ok) {
       const a = nodes.get(sg.a), b = nodes.get(sg.b);
       const nm = haversineNm(a.latitude, a.longitude, b.latitude, b.longitude) * circuity;
-      result = { sg, fallback: true, nm, hours: [nm / vessel.speedKnot], minKt: vessel.speedKnot, p10Kt: vessel.speedKnot };
+      result = { sg, fallback: true, nm, hours: [nm / vessel.speedKnot], sailHours: [nm / vessel.speedKnot], minKt: vessel.speedKnot, p10Kt: vessel.speedKnot };
     } else {
       const pts = expandPath(sg.route.waypoints, fc);
       const draft = sg.loaded ? vessel.draft : vessel.draft * ballastDraftFactor;
-      const runs = Array.from({ length: SCENARIOS }, (_, s) => sail(pts, vessel, draft, fc, fc ? Math.floor((s * fc.T) / SCENARIOS) : 0, null, elapsed[s]));
-      result = { sg, nm: runs[0].nm, hours: runs.map((r) => r.hours), minKt: Math.min(...runs.map((r) => r.minKt)), p10Kt: Math.min(...runs.map((r) => r.p10Kt)), runs };
+      const runs = Array.from({ length: SCENARIOS }, (_, s) => sail(pts, vessel, draft, fc, fc ? Math.floor((s * fc.T) / SCENARIOS) : 0, null, elapsed[s], ops));
+      result = { sg, nm: runs[0].nm, hours: runs.map((r) => r.hours), sailHours: runs.map((r) => r.sailHours), minKt: Math.min(...runs.map((r) => r.minKt)), p10Kt: Math.min(...runs.map((r) => r.p10Kt)), runs };
     }
     for (let s = 0; s < SCENARIOS; s++) elapsed[s] += result.hours[s] ?? result.hours[0];
     if (index < segs.length - 1) {
@@ -96,7 +159,7 @@ function simulateLegSegments({ segs, vessel, fc, nodes, circuity, ballastDraftFa
 function weatherRiskForSegments(segRes) {
   const allRuns = segRes.flatMap((r) => r.runs || []);
   const incomplete = segRes.some((r) => r.fallback || r.runs?.length !== SCENARIOS || r.runs.some((run) => run.weatherMissing));
-  const base = { limitHsM: SAIL_LIMIT.hs, limitWindKt: SAIL_LIMIT.windKt };
+  const base = { limitHsM: allRuns[0]?.limitHsM ?? SAIL_LIMIT.hs, limitWindKt: allRuns[0]?.limitWindKt ?? SAIL_LIMIT.windKt };
   if (incomplete || !allRuns.length) return { ...base, maxHsM: null, maxWindKt: null, exceedProbability: null, exceedNm: null, worstPoint: null, level: 'UNKNOWN' };
   const worstRun = allRuns.reduce((a, r) => (!a || r.maxHs > a.maxHs ? r : a), null);
   const exceedProb = Array.from({ length: SCENARIOS }, (_, s) => segRes.some((r) => r.runs[s].exceedNm > 0)).filter(Boolean).length / SCENARIOS;
@@ -106,14 +169,38 @@ function weatherRiskForSegments(segRes) {
     level: exceedProb > 0.5 ? 'HIGH' : exceedProb > 0 ? 'MEDIUM' : 'LOW' };
 }
 
+// Sea days per phase use the time actually under way (shelter/hold hours are idle time, costed as berth-rate fuel).
 function phaseSeaDays(segRes) {
   const hours = { laden: 0, ballast: 0 };
   for (const r of segRes) {
-    const meanHours = Array.from({ length: SCENARIOS }, (_, i) => r.hours[i] ?? r.hours[0]).reduce((a, b) => a + b, 0) / SCENARIOS;
+    const source = r.sailHours ?? r.hours;
+    const meanHours = Array.from({ length: SCENARIOS }, (_, i) => source[i] ?? source[0]).reduce((a, b) => a + b, 0) / SCENARIOS;
     if (!Number.isFinite(meanHours) || meanHours < 0) throw new Error('Durasi segmen untuk perhitungan BBM tidak valid');
     hours[r.sg.loaded ? 'laden' : 'ballast'] += meanHours;
   }
   return { laden: hours.laden / 24, ballast: hours.ballast / 24 };
+}
+
+// Weather summary of a simulated leg: hold/restriction/fuel index plus the distinct operating events.
+function weatherOpsSummary(segRes) {
+  const runs = segRes.flatMap((r) => r.runs || []);
+  if (!runs.length) return { shelterHoldHours: 0, holdEventsPerCycle: 0, restrictedNm: 0, fuelWeatherFactor: 1, events: [] };
+  const per = (f) => segRes.reduce((s, r) => s + (r.runs ? r.runs.reduce((a, x) => a + f(x), 0) / r.runs.length : 0), 0);
+  const sailH = per((x) => x.sailHours);
+  const events = [];
+  const seen = new Set();
+  segRes.forEach((r, i) => (r.runs || []).forEach((run) => run.events.forEach((e) => {
+    const k = `${i}|${e.lat}|${e.lon}|${e.type}`;
+    if (seen.has(k) || events.length >= 12) return;
+    seen.add(k); events.push({ segment: i + 1, from: r.sg.a, to: r.sg.b, ...e });
+  })));
+  return {
+    shelterHoldHours: per((x) => x.holdHours),
+    holdEventsPerCycle: per((x) => x.holds),
+    restrictedNm: per((x) => x.restrictedNm),
+    fuelWeatherFactor: sailH > 0 ? per((x) => x.fuelRel * x.sailHours) / sailH : 1,
+    events,
+  };
 }
 
 function validateForecastTimeline(fc, locationName) {
@@ -127,35 +214,75 @@ function validateForecastTimeline(fc, locationName) {
 }
 
 // TOM-N / TOM-M / TOM-T operability from the forecast series nearest to the terminal (joint, time-synchronous).
-function tomFor(stop, vessel, site, fc, dReq) {
+// With the size-class tables (Layer2VesselOperabilityLimit / Layer2TransferEnvelope) the limits depend on vessel size
+// and transfer mode (jetty MLA / hose / STS) and the waiting time comes from a staged port-call simulation
+// (berthing window -> mooring Wait/Abort/Depart -> connect -> transfer with ESD-1 suspend / ESD-2 disconnect -> unberth).
+// Without tables it falls back to the generic TOM_LIMITS model.
+function tomFor(stop, vessel, site, fc, dReq, opts = {}) {
   const TOM = S.TOM_LIMITS;
   const shelterFactors = S.OPERATIONS.shelterFactors;
+  const limitTable = S.LAYER2_VESSEL_LIMITS;
+  const sized = Array.isArray(limitTable) && limitTable.length > 0;
   const f = Math.min(1, Math.max(0.6, 0.6 + vessel.capacityM3 / 60000));
   const out = { stopId: stop.id, stop: stop.name, vessel: vessel.name, hsFactor: +f.toFixed(2) };
-  const ukcOk = (dReq + (site.tideM || 0) / 2) >= vessel.draft * TOM.N.ukcFactor;
+  const limits = sized ? OP.limitsFor(vessel, limitTable) : null;
+  const envelope = sized ? OP.envelopeFor(opts.mode || OP.transferModeFor({ receiver: opts.receiver, isHub: opts.isHub }), S.LAYER2_TRANSFER_ENVELOPES) : null;
+  const ukcFactor = limits ? limits.tomNUkcFactor : TOM.N.ukcFactor;
+  const ukcOk = (dReq + (site.tideM || 0) / 2) >= vessel.draft * ukcFactor;
   validateForecastTimeline(fc, stop.name);
   const zi = F.nearestZone(fc, stop.latitude, stop.longitude);
   // Open-sea Hs is transformed to the berth with an exposure-class shelter factor [A].
   const shelter = shelterFactors[levelById(site.level).E] ?? 0.35;
   out.shelter = shelter;
+  const hsSeries = new Float32Array(fc.T), windSeries = new Float32Array(fc.T);
   let n = 0, m = 0, t = 0, all = 0, cnt = 0;
   for (let k = 0; k < fc.T; k++) {
     const hs = fc.wave[zi * fc.T + k] * shelter, w = fc.wind[zi * fc.T + k];
     if (!Number.isFinite(hs) || !Number.isFinite(w)) {
       throw Object.assign(new Error(`Data cuaca untuk TOM ${stop.name} tidak lengkap pada indeks ${k}; operabilitas tidak dapat dihitung`), { statusCode: 422 });
     }
+    hsSeries[k] = hs; windSeries[k] = w;
     cnt++;
-    const okN = ukcOk && hs <= TOM.N.Hs * f && w <= TOM.N.windKt;
-    const okM = hs <= TOM.M.Hs * f && w <= TOM.M.windKt && (site.currentKt || 0) <= TOM.M.currentKt;
-    const okT = hs <= TOM.T.Hs * f && w <= TOM.T.windKt;
-    if (okN) n++; if (okM) m++; if (okT) t++; if (okN && okM && okT) all++;
+    if (!sized) {
+      const okN = ukcOk && hs <= TOM.N.Hs * f && w <= TOM.N.windKt;
+      const okM = hs <= TOM.M.Hs * f && w <= TOM.M.windKt && (site.currentKt || 0) <= TOM.M.currentKt;
+      const okT = hs <= TOM.T.Hs * f && w <= TOM.T.windKt;
+      if (okN) n++; if (okM) m++; if (okT) t++; if (okN && okM && okT) all++;
+    }
   }
-  const op = (x) => x / cnt;
-  const opAll = op(all);
-  if (opAll === 0) {
-    throw Object.assign(new Error(`Tidak ada frame TOM yang memenuhi batas model untuk ${stop.name} dan ${vessel.name}; waktu tunggu tidak dapat diperkirakan`), { statusCode: 422 });
+  const noFrameError = () => Object.assign(new Error(`Tidak ada frame TOM yang memenuhi batas model untuk ${stop.name} dan ${vessel.name}; waktu tunggu tidak dapat diperkirakan`), { statusCode: 422 });
+  if (!sized) {
+    const op = (x) => x / cnt;
+    const opAll = op(all);
+    if (opAll === 0) throw noFrameError();
+    return { ...out, opN: +op(n).toFixed(3), opM: +op(m).toFixed(3), opT: +op(t).toFixed(3), opAll: +opAll.toFixed(3), ukcOk, waitDaysPerCall: +(((1 - opAll) / opAll) * TOM.stormMeanDays).toFixed(3), zone: fc.zones[zi].region };
   }
-  return { ...out, opN: +op(n).toFixed(3), opM: +op(m).toFixed(3), opT: +op(t).toFixed(3), opAll: +opAll.toFixed(3), ukcOk, waitDaysPerCall: +(((1 - opAll) / opAll) * TOM.stormMeanDays).toFixed(3), zone: fc.zones[zi].region };
+  const nominalStayHours = Number.isFinite(opts.nominalStayHours) && opts.nominalStayHours > 0 ? opts.nominalStayHours : S.ASSUMPTIONS.portDaysPerCall * 24;
+  const stats = OP.portCallStats({ limits, envelope, series: { T: fc.T, hs: hsSeries, wind: windSeries }, currentKt: site.currentKt || 0, ukcOk, nominalStayHours });
+  if (stats.opAll === 0) throw noFrameError();
+  const result = {
+    ...out,
+    opN: +stats.opN.toFixed(3), opM: +stats.opM.toFixed(3), opT: +stats.opT.toFixed(3), opAll: +stats.opAll.toFixed(3), ukcOk,
+    waitDaysPerCall: +(stats.meanExtraHours / 24).toFixed(3), zone: fc.zones[zi].region,
+    sizeClass: limits.sizeClass, transferMode: envelope.mode, isSts: !!envelope.isSts,
+    limits: {
+      N: { hsM: limits.tomNHsM, windKt: limits.tomNWindKt, currentKt: limits.tomNCurrentKt, ukcFactor: limits.tomNUkcFactor },
+      M: { hsM: limits.tomMHsM, windKt: limits.tomMWindKt, currentKt: limits.tomMCurrentKt, loadIndex: limits.mooringRestraintIdx },
+      T: { hsM: limits.tomTHsM, windKt: limits.tomTWindKt, currentKt: limits.tomTCurrentKt, waveFactor: +OP.transferWaveFactor(limits, envelope).toFixed(3) },
+      suspend: { hsM: envelope.suspendHsM, windKt: envelope.suspendWindKt, currentKt: envelope.suspendCurrentKt },
+      disconnect: { hsM: envelope.disconnectHsM, windKt: envelope.disconnectWindKt, currentKt: envelope.disconnectCurrentKt },
+    },
+    berthing: { approachPilotHours: limits.approachPilotHours, tugAssistCount: limits.tugAssistCount, pilotTugQueueHours: limits.pilotTugQueueHours, mooringLineHours: limits.mooringLineHours, unberthPilotHours: limits.unberthPilotHours, connectHours: envelope.connectHours, normalDisconnectHours: envelope.normalDisconnectHours },
+    portCall: {
+      calmHours: +stats.calmTotalHours.toFixed(2), meanHours: +stats.meanTotalHours.toFixed(2), meanExtraHours: +stats.meanExtraHours.toFixed(2), p90ExtraHours: +stats.p90ExtraHours.toFixed(2),
+      meanBerthWaitHours: +stats.meanBerthWaitHours.toFixed(2), breakdownHours: stats.breakdown,
+      suspendEventsPerCall: +stats.meanSuspendEvents.toFixed(3), disconnectEventsPerCall: +stats.meanDisconnectEvents.toFixed(3), abortEventsPerCall: +stats.meanAbortEvents.toFixed(3),
+      suspendFrameShare: +stats.suspendFrameFraction.toFixed(3), disconnectFrameShare: +stats.disconnectFrameFraction.toFixed(3), blockedShare: +stats.blockedShare.toFixed(3),
+    },
+  };
+  // Per-start extra hours feed the inventory delivery-delay distribution; kept off the serialised response.
+  Object.defineProperty(result, '_extraHoursSamples', { value: stats.extraHoursSamples, enumerable: false });
+  return result;
 }
 
 function simulateInventory({ stop, tank, dailyM3, cargoM3, intervalDays, delaysDays, rng, bor = S.ASSUMPTIONS.tank.borPerDay }) {
@@ -209,6 +336,13 @@ function layer2Outputs(cand, ctxA) {
   const sailH = sum(legs, (l) => l.meanHours * perYear(l));
   const nomH = sum(legs, (l) => l.nominalHours * perYear(l));
   const waitH = sum(legs, (l) => l.waitDaysPerCycle * 24 * perYear(l));
+  const holdH = sum(legs, (l) => (l.shelterHoldHours || 0) * perYear(l));
+  const restrictedNmYr = sum(legs, (l) => (l.restrictedNm || 0) * perYear(l));
+  const portYr = (key) => sum(legs, (l) => (l.portOps?.[key] || 0) * perYear(l));
+  const rerouteNmYr = sum(legs, (l) => (l.reroute?.detourNmPerCycle || 0) * perYear(l));
+  const rerouteSavedHYr = sum(legs, (l) => (l.reroute?.hoursSavedPerCycle || 0) * perYear(l));
+  const sailHoursW = sum(legs, (l) => (l.meanSailHours || 0) * perYear(l));
+  const fuelFactor = sailHoursW > 0 ? sum(legs, (l) => (l.fuelWeatherFactor || 1) * (l.meanSailHours || 0) * perYear(l)) / sailHoursW : 1;
   const fuelT = sum(legs, (l) => l.fuelT);
   const deliveredM3 = sum(inv, (r) => r.deliveredM3);
   const unmetM3 = sum(inv, (r) => r.unmetM3);
@@ -227,6 +361,9 @@ function layer2Outputs(cand, ctxA) {
   if (legs.some((l) => l.weatherRisk.level === 'HIGH' || l.weatherRisk.level === 'MEDIUM')) notes.push('rute melewati titik forecast di atas batas Hs/angin model: pertimbangkan jadwal atau rute alternatif');
   return {
     actualSailingHoursYr: Math.round(sailH), nominalSailingHoursYr: Math.round(nomH), weatherDelayHoursYr: Math.round(sailH - nomH), portWaitingHoursYr: Math.round(waitH),
+    shelterHoldHoursYr: Math.round(holdH), speedRestrictedNmYr: Math.round(restrictedNmYr), rerouteDetourNmYr: Math.round(rerouteNmYr), rerouteSavedHoursYr: Math.round(rerouteSavedHYr),
+    berthWaitHoursYr: Math.round(portYr('berthWaitHoursPerCycle')), suspendHoursYr: Math.round(portYr('suspendHoursPerCycle')), disconnectAbortHoursYr: Math.round(portYr('disconnectAbortHoursPerCycle')),
+    weatherFuelFactor: +fuelFactor.toFixed(4),
     actualFuelT: Math.round(fuelT),
     terminalAvailability: tom.length ? +(sum(tom, (t) => t.opAll) / tom.length).toFixed(3) : 1,
     terminalUtilisation: inv.length ? +(sum(inv, (r) => r.utilisationAvg) / inv.length).toFixed(3) : 0,
@@ -239,6 +376,94 @@ function layer2Outputs(cand, ctxA) {
     recommendation: notes.length ? notes.join('; ') : 'hasil screening model berada dalam batas asumsi; keselamatan operasi belum diverifikasi',
     toLayer3: { primaryVessel: cand.primaryVessel, annualUsd: cand.annualUsd, capexUsd: cand.capexUsd, opexUsdYr: cand.opexUsdYr, fuelT: Math.round(fuelT), deliveredMmbtu: Math.round(deliveredM3 * ctxA.lngEnergyMmbtuPerM3), feasible: cand.feasible },
   };
+}
+
+// Per-zone weather exposure (P90 of Hs and wind over the whole forecast) used to steer weather re-routes.
+const exposureStore = new WeakMap();
+function exposureOf(fc) {
+  let e = exposureStore.get(fc);
+  if (e) return e;
+  const P = Math.floor(fc.wave.length / fc.T);
+  const hs = new Float32Array(P).fill(NaN), wd = new Float32Array(P).fill(NaN);
+  const q90 = (arr, zi) => {
+    const a = new Float32Array(fc.T);
+    for (let k = 0; k < fc.T; k++) a[k] = arr[zi * fc.T + k];
+    a.sort();
+    return a[Math.floor(0.9 * (fc.T - 1))];
+  };
+  e = {
+    blocked(lat, lon, lim) {
+      const zi = F.nearestZone(fc, lat, lon);
+      if (!(zi >= 0)) return false;
+      if (Number.isNaN(hs[zi])) { hs[zi] = q90(fc.wave, zi); wd[zi] = q90(fc.wind, zi); }
+      return hs[zi] > lim.weatherDetourHsM || wd[zi] > lim.shelterSeekWindKt;
+    },
+  };
+  exposureStore.set(fc, e);
+  return e;
+}
+
+const meanOf = (arr) => arr.reduce((s, x) => s + x, 0) / Math.max(1, arr.length);
+
+/**
+ * Weather re-route (Layer 2 "cari rute baru berdasarkan cuaca"): for every leg whose simulated sailing meets a shelter
+ * hold or an Hs above the vessel's detour limit, each exposed segment is re-routed with the cells whose forecast P90
+ * exceeds the detour limit blocked. The alternative replaces the nominal route only when the full leg simulation
+ * (including holds and restricted speed) is faster, so a re-route can never worsen the result.
+ */
+async function rerouteLegs({ plan, nodes, fc, router, p, ballastDraftFactor, circuity, opsOf }) {
+  const stats = { legsEvaluated: 0, legsFlagged: 0, segmentsRerouted: 0, detourNm: 0, hoursSaved: 0 };
+  if (!fc) return stats;
+  const exposure = exposureOf(fc);
+  for (const lg of plan.flat(2)) {
+    const ops = opsOf(lg.vessel);
+    lg.reroute = null;
+    if (!ops) continue;
+    const lim = ops.limits;
+    stats.legsEvaluated++;
+    const portDaysByStop = new Map(lg.leg.to.map((id) => [id, p.portDaysPerCall]));
+    const args = (segs) => ({ segs, vessel: lg.vessel, fc, nodes, circuity, ballastDraftFactor, portDaysByStop, ops });
+    let base = simulateLegSegments(args(lg.segs));
+    const flagged = base.results.map((r, i) => (r.runs && r.runs.some((x) => x.holds > 0 || x.maxHs > lim.weatherDetourHsM) ? i : -1)).filter((i) => i >= 0);
+    const info = { considered: flagged.length > 0, applied: false, detourHsM: lim.weatherDetourHsM, segments: [] };
+    lg.reroute = info;
+    if (!flagged.length) continue;
+    stats.legsFlagged++;
+    for (const i of flagged) {
+      const sg = lg.segs[i];
+      const a = nodes.get(sg.a), b = nodes.get(sg.b);
+      const draft = sg.loaded ? lg.vessel.draft : lg.vessel.draft * ballastDraftFactor;
+      const nominal = base.results[i];
+      const nomH = meanOf(nominal.hours);
+      const rec = {
+        from: sg.a, to: sg.b, loaded: sg.loaded, nominalNm: +nominal.nm.toFixed(1), nominalHours: +nomH.toFixed(1),
+        nominalMaxHsM: +Math.max(...nominal.runs.map((x) => x.maxHs)).toFixed(2), nominalHoldHours: +meanOf(nominal.runs.map((x) => x.holdHours)).toFixed(1),
+      };
+      let alt;
+      try {
+        alt = await router.routeAvoiding(a, b, draft, {
+          blockedAt: (lat, lon) => exposure.blocked(lat, lon, lim),
+          signature: `${fc.end || fc.T}|${fc.T}|hs${lim.weatherDetourHsM}|w${lim.shelterSeekWindKt}`,
+        });
+      } catch (e) { alt = { ok: false, reason: e.message }; }
+      if (!alt || !alt.ok) { info.segments.push({ ...rec, decision: 'KEEP', reason: alt?.reason || 'rute alternatif tidak tersedia' }); continue; }
+      const trial = lg.segs.slice();
+      trial[i] = { ...sg, route: { ...alt, source: 'weather-reroute' } };
+      const sim = simulateLegSegments(args(trial));
+      const altH = meanOf(sim.results[i].hours);
+      rec.alternativeNm = +alt.nm.toFixed(1); rec.alternativeHours = +altH.toFixed(1); rec.detourNm = +(alt.nm - nominal.nm).toFixed(1); rec.hoursSaved = +(nomH - altH).toFixed(1);
+      rec.alternativeMaxHsM = +Math.max(...sim.results[i].runs.map((x) => x.maxHs)).toFixed(2);
+      if (altH < nomH - 0.25) {
+        sg.nominalRoute = sg.route; sg.route = trial[i].route;
+        info.applied = true; base = sim;
+        stats.segmentsRerouted++; stats.detourNm += rec.detourNm; stats.hoursSaved += rec.hoursSaved;
+        info.segments.push({ ...rec, decision: 'REROUTE' });
+      } else {
+        info.segments.push({ ...rec, decision: 'KEEP', reason: 'rute alternatif tidak lebih cepat dari rute nominal + hold' });
+      }
+    }
+  }
+  return stats;
 }
 
 async function runLayer2(ctx) {
@@ -284,12 +509,20 @@ async function runLayer2(ctx) {
   profiler.set('forecastScenarios', SCENARIOS);
 
   const rng = mulberry32(seed);
+  const nominalStayHours = p.portDaysPerCall * 24;
+  const hasSizeTables = Array.isArray(S.LAYER2_VESSEL_LIMITS) && S.LAYER2_VESSEL_LIMITS.length > 0;
+  const opsOf = (vessel) => (hasSizeTables ? { limits: OP.limitsFor(vessel, S.LAYER2_VESSEL_LIMITS) } : null);
+  const rerouteStats = await profiler.time('l2.weatherReroute', () => rerouteLegs({
+    plan, nodes, fc, router, p, ballastDraftFactor: BALLAST_DRAFT_FACTOR, circuity: A.circuity, opsOf,
+  }));
+  profiler.set('weatherReroute', rerouteStats);
   const tomMemo = new Map();
-  const tomAt = (stop, vessel) => {
-    const k = `${stop.id}|${vessel.name}`;
+  const tomAt = (stop, vessel, tomOpts = {}) => {
+    const k = `${stop.id}|${vessel.name}|${tomOpts.rc || ''}|${tomOpts.isHub ? 'hub' : ''}`;
     if (!tomMemo.has(k)) {
       const site = layer1.sites.find((s) => s.stopId === stop.id);
-      tomMemo.set(k, tomFor(stop, vessel, { tideM: site.tideM, currentKt: site.currentKt, level: site.level }, fc, (vessel.draft || 7) + 2));
+      const receiver = (S.RC_DEFS || []).find((r) => r.id === tomOpts.rc)?.receiver;
+      tomMemo.set(k, tomFor(stop, vessel, { tideM: site.tideM, currentKt: site.currentKt, level: site.level }, fc, (vessel.draft || 7) + 2, { receiver, isHub: tomOpts.isHub, nominalStayHours }));
     }
     return tomMemo.get(k);
   };
@@ -306,20 +539,32 @@ async function runLayer2(ctx) {
       lgs.forEach((lg, li) => {
         const v = lg.vessel;
         const stopsInLeg = lg.leg.to.map((id) => stopById.get(id));
-        const tomsLeg = stopsInLeg.map((s) => tomAt(s, v));
+        const hubId = cl.mode === 'hub-and-spoke' ? stops.find((s) => s.name === cl.hub)?.id : null;
+        const tomsLeg = stopsInLeg.map((s) => tomAt(s, v, { rc: (cl.terminals || []).find((t) => t.stopId === s.id)?.rc, isHub: s.id === hubId }));
         tomRows.push(...tomsLeg);
         const waitDays = tomsLeg.reduce((s, t) => s + t.waitDaysPerCall, 0);
         const portDaysByStop = new Map(tomsLeg.map((t) => [t.stopId, p.portDaysPerCall + t.waitDaysPerCall]));
+        const opsLeg = opsOf(v);
         const { results: segRes, completionHoursByStop } = simulateLegSegments({
-          segs: lg.segs, vessel: v, fc, nodes, circuity: A.circuity, ballastDraftFactor: BALLAST_DRAFT_FACTOR, portDaysByStop,
+          segs: lg.segs, vessel: v, fc, nodes, circuity: A.circuity, ballastDraftFactor: BALLAST_DRAFT_FACTOR, portDaysByStop, ops: opsLeg,
         });
+        const wxOps = weatherOpsSummary(segRes);
         const nm = segRes.reduce((s, r) => s + r.nm, 0);
         const scenHours = Array.from({ length: SCENARIOS }, (_, s) => segRes.reduce((a, r) => a + (r.hours[s] ?? r.hours[0]), 0));
         const meanH = scenHours.reduce((a, b) => a + b, 0) / SCENARIOS;
         const sorted = [...scenHours].sort((a, b) => a - b), p90H = sorted[Math.floor(0.9 * (SCENARIOS - 1))];
         const nominalH = nm / v.speedKnot;
         const volume = annualOf(lg.leg.to) + (li === 0 && cl.mode === 'hub-and-spoke' ? annualOf(cl.stopIds.filter((id) => !lg.leg.to.includes(id))) : 0);
-        const ship = shipCostCore({ vessel: v, totalM3: volume, cycleSeaDays: meanH / 24, seaDaysByPhase: phaseSeaDays(segRes), calls: lg.leg.to.length + 1, p, extraDays: waitDays });
+        const scenSailHours = Array.from({ length: SCENARIOS }, (_, s) => segRes.reduce((a, r) => a + (r.sailHours[s] ?? r.sailHours[0]), 0));
+        const meanSailH = scenSailHours.reduce((a, b) => a + b, 0) / SCENARIOS;
+        const holdDays = Math.max(0, (meanH - meanSailH) / 24);
+        const ship = shipCostCore({ vessel: v, totalM3: volume, cycleSeaDays: meanSailH / 24, seaDaysByPhase: phaseSeaDays(segRes), calls: lg.leg.to.length + 1, p, extraDays: waitDays + holdDays, seaFuelFactor: wxOps.fuelWeatherFactor });
+        const portSum = (f) => tomsLeg.reduce((s, t) => s + (f(t.portCall || {}) || 0), 0);
+        const reroute = lg.reroute ? {
+          ...lg.reroute,
+          detourNmPerCycle: +lg.reroute.segments.filter((x) => x.decision === 'REROUTE').reduce((s, x) => s + x.detourNm, 0).toFixed(1),
+          hoursSavedPerCycle: +lg.reroute.segments.filter((x) => x.decision === 'REROUTE').reduce((s, x) => s + x.hoursSaved, 0).toFixed(1),
+        } : null;
         shipUsd += ship.annualUsd;
         if (cand.matrixSelection) {
           const nominalDays = segRes.reduce((days, r) => {
@@ -337,6 +582,20 @@ async function runLayer2(ctx) {
           delayHours: +(meanH - nominalH).toFixed(1), avgSpeedKt: +(nm / meanH).toFixed(2), nominalSpeedKt: v.speedKnot, p10SpeedKt: +Math.min(...segRes.map((r) => r.p10Kt)).toFixed(2), minSpeedKt: +Math.min(...segRes.map((r) => r.minKt)).toFixed(2),
           fallbackSegments: segRes.filter((r) => r.fallback).length, waitDaysPerCycle: +waitDays.toFixed(2), fleet: ship.fleet, cycleDays: +ship.cycleDays.toFixed(2), shippingUsd: ship.annualUsd, fuelT: ship.fuelT, fuelUsd: ship.fuelUsd, fuelBreakdown: ship.fuelBreakdown,
           operatingData: v.operatingData,
+          meanSailHours: +meanSailH.toFixed(1), avgSailSpeedKt: +(nm / Math.max(meanSailH, 1e-9)).toFixed(2),
+          vwrm: opsLeg ? {
+            sizeClass: opsLeg.limits.sizeClass, restrictSpeedHsM: opsLeg.limits.restrictSpeedHsM, restrictSpeedWindKt: opsLeg.limits.restrictSpeedWindKt, restrictSpeedFactor: opsLeg.limits.restrictSpeedFactor,
+            shelterSeekHsM: opsLeg.limits.shelterSeekHsM, shelterSeekWindKt: opsLeg.limits.shelterSeekWindKt, weatherDetourHsM: opsLeg.limits.weatherDetourHsM, stormAbortHsM: opsLeg.limits.stormAbortHsM,
+            shelterResumeHsM: opsLeg.limits.shelterResumeHsM, shelterResumeWindKt: opsLeg.limits.shelterResumeWindKt,
+          } : null,
+          shelterHoldHours: +(holdDays * 24).toFixed(1), shelterHoldEventsPerCycle: +wxOps.holdEventsPerCycle.toFixed(2), restrictedNm: +wxOps.restrictedNm.toFixed(1),
+          fuelWeatherFactor: +wxOps.fuelWeatherFactor.toFixed(4), weatherEvents: wxOps.events, reroute,
+          portOps: {
+            berthWaitHoursPerCycle: +portSum((c) => c.meanBerthWaitHours).toFixed(2),
+            suspendHoursPerCycle: +portSum((c) => c.breakdownHours?.suspend).toFixed(2),
+            disconnectAbortHoursPerCycle: +portSum((c) => c.breakdownHours?.disconnectAbort).toFixed(2),
+            extraHoursPerCycle: +portSum((c) => c.meanExtraHours).toFixed(2),
+          },
           cycles: +ship.cycles.toFixed(1), vesselDays: +ship.vesselDays.toFixed(0), fleetUtilisation: +ship.utilisation.toFixed(3), volumeM3: Math.round(volume),
           segments: segRes.map((r) => ({
             from: r.sg.a, to: r.sg.b, loaded: r.sg.loaded, nm: +r.nm.toFixed(1), fallback: !!r.fallback, routeSource: r.sg.route.source || 'grid',
@@ -352,7 +611,17 @@ async function runLayer2(ctx) {
           if (!hours) throw new Error(`Waktu penyelesaian pelabuhan tidak tersedia untuk ${t.stop}`);
           const mean = hours.reduce((a, b) => a + b, 0) / SCENARIOS;
           const devDays = hours.map((h) => (h - mean) / 24);
-          const storm = Array.from({ length: 6 }, () => (rng() < 1 - t.opAll ? -Math.log(1 - rng()) * TOM.stormMeanDays : 0));
+          // Empirical port-call delay (forecast-start sampling) when the size-class model is active; otherwise exponential storm delay.
+          const extra = t._extraHoursSamples;
+          let storm;
+          if (extra && extra.length) {
+            const stride = Math.max(1, Math.ceil(extra.length / 24));
+            const picked = Array.from(extra).filter((_, i) => i % stride === 0);
+            const m = picked.reduce((a, b) => a + b, 0) / picked.length;
+            storm = picked.map((h) => (h - m) / 24);
+          } else {
+            storm = Array.from({ length: 6 }, () => (rng() < 1 - t.opAll ? -Math.log(1 - rng()) * TOM.stormMeanDays : 0));
+          }
           deliveryDelaysByStop.set(t.stopId, devDays.flatMap((d) => storm.map((s) => d + s)));
         }
         lg._ship = ship; lg._cycleDays = ship.cycleDays;
@@ -396,13 +665,14 @@ async function runLayer2(ctx) {
     operationalReadiness: {
       status: 'UNKNOWN',
       reasons: [
-        'Jadwal loading, unloading, berthing dan unberthing per aktivitas belum dimodelkan.',
-        'Metode, kompatibilitas dan jadwal STS belum diverifikasi.',
-        'Batas operasi dan UKC per lokasi, kapal dan waktu belum diverifikasi.',
+        'Berthing (tunggu window TOM-N, sandar-pandu, tunda), mooring (Wait/Abort/Depart), connect, transfer (ESD-1 suspend, ESD-2 disconnect) dan unberthing dimodelkan dari deret cuaca 3 jam sebagai screening.',
+        'Arah gelombang/angin/arus dan periode Tp belum tersedia pada data forecast sehingga respons kapal memakai arah terburuk (head sea); STS memakai faktor ombak tambahan, bukan analisis mooring/fender dinamis.',
+        'Batas operasi per kelas ukuran kapal dan mode transfer berasal dari tabel PostgreSQL (referensi OCIMF/SIGTTO/PIANC) dan wajib divalidasi terhadap prosedur terminal sebelum dipakai untuk keputusan operasi.',
       ],
     },
-    method: { topologyMode: layer1.topologyMode, vwrm: 'weather advanced across segments and model port time; unavailable forecast uses nominal speed and UNKNOWN risk', tom: 'joint N/M/T operability on forecast series', inventory: 'daily balance 365 d, seeded stochastic delays', router: 'bidirectional A* on BATNAS coarse raster', weatherRisk: `exposure of sub-steps up to ${STEP_NM} NM to nearest forecast point vs Hs>${SAIL_LIMIT.hs} m or wind>${SAIL_LIMIT.windKt} kt, over all forecast start times`,
+    method: { topologyMode: layer1.topologyMode, vwrm: 'VWRM-H/M per kelas ukuran kapal: speed loss Holtrop-Mennen + added resistance, batas restrict speed, shelter/hold (berlindung sampai di bawah batas resume), storm heave-to, fuel-burn index SFOC; unavailable forecast uses nominal speed and UNKNOWN risk', weatherReroute: 'segmen terpapar cuaca dirutekan ulang (A* dengan sel P90 Hs/angin di atas batas detour diblokir) dan dipakai hanya bila total waktu + hold lebih cepat', tom: 'TOM-N/M/T per kelas ukuran kapal & mode transfer (MLA/hose/STS) dengan simulasi port call: window berthing, mooring Wait/Abort/Depart, ESD-1 suspend, ESD-2 disconnect, unberthing', inventory: 'daily balance 365 d, delay empiris dari simulasi port call (atau seeded stochastic bila tabel kelas tidak tersedia)', router: 'bidirectional A* on BATNAS coarse raster', weatherRisk: `exposure of sub-steps up to ${STEP_NM} NM to nearest forecast point vs shelter-seek Hs/wind limits of the vessel size class (fallback Hs>${SAIL_LIMIT.hs} m or wind>${SAIL_LIMIT.windKt} kt), over all forecast start times`,
       ...(cands.some((c) => c.matrixSelection) ? { costBasis: 'legacy matrix annual plus model ship cost change from nominal routing to weather/TOM plus inventory penalty; scenario weather risk may overlap' } : {}) },
+    weatherReroute: rerouteStats,
     routerStats: ctx.pool ? ctx.pool.report() : null,
   };
   Object.defineProperty(out, '_routes', { value: routeStore, enumerable: false });
@@ -433,7 +703,8 @@ async function buildPlayback({ cand, ctx, routes }) {
         if (fallback) for (const point of pts) point.d *= S.ASSUMPTIONS.circuity;
         const cap = [];
         const draft = loaded ? v.draft : v.draft * BALLAST_DRAFT_FACTOR;
-        const sailed = sail(pts, v, draft, fallback ? null : fc, startIdx, cap, hOff);
+        const ops = Array.isArray(S.LAYER2_VESSEL_LIMITS) && S.LAYER2_VESSEL_LIMITS.length ? { limits: OP.limitsFor(v, S.LAYER2_VESSEL_LIMITS) } : null;
+        const sailed = sail(pts, v, draft, fallback ? null : fc, startIdx, cap, hOff, ops);
         for (const s of cap) samples.push({ ...s, nm: +(s.nm + nmOff).toFixed(2), hours: +(s.hours + hOff).toFixed(3), loaded, toId: seq[i] });
         nmOff += sailed.nm; hOff += sailed.hours;
         if (i < seq.length - 1) {
@@ -448,7 +719,7 @@ async function buildPlayback({ cand, ctx, routes }) {
         from: lg.from, stops: lg.to, totalNm: +nmOff.toFixed(1), totalHours: +hOff.toFixed(1),
         weatherIncomplete: samples.some((sample) => sample.weatherMissing),
         routeFallback,
-        points: samples.filter((_, i) => i % step === 0 || i === samples.length - 1),
+        points: samples.filter((s, i) => i % step === 0 || i === samples.length - 1 || s.holdHours > 0),
       });
     }
   }

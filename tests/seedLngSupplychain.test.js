@@ -14,7 +14,7 @@ test('parser kondisi site membaca W/Hs/C/T/L/D/E/G dan faktor biaya', () => {
   assert.deepEqual([f.W, f.Hs, f.L, f.D], [35, 2.5, 900, 18]);
 });
 
-test('jumlah baris dan nilai kunci dari workbook', () => {
+test('jumlah baris dan nilai kunci dari snapshot JSON seed', () => {
   assert.equal(data.siteConditions.length, 7);
   assert.equal(data.receivingConfigs.length, 4);
   assert.equal(data.fsruAssets.length, 22);

@@ -74,55 +74,94 @@ class Router {
   }
 
   // Canonical key is direction independent, so A->B and B->A share one A* run (OD de-duplication).
+  _orient(a, b) {
+    const fwd = `${a.latitude.toFixed(4)},${a.longitude.toFixed(4)}` <= `${b.latitude.toFixed(4)},${b.longitude.toFixed(4)}`;
+    return { fwd, p: fwd ? a : b, q: fwd ? b : a };
+  }
+
   async route(a, b, draft, { reference = false } = {}) {
     const dKey = Math.ceil(draft * 2) / 2;
-    const fwd = `${a.latitude.toFixed(4)},${a.longitude.toFixed(4)}` <= `${b.latitude.toFixed(4)},${b.longitude.toFixed(4)}`;
-    const [p, q] = fwd ? [a, b] : [b, a];
+    const { fwd, p, q } = this._orient(a, b);
     const key = canonicalKey({ geometry: 'retain-turns-v1', r: this.raster.id, draft: dKey, ukc: this.ukc, p: [p.latitude, p.longitude], q: [q.latitude, q.longitude], reference });
-    const res = await caches.route.getOrCompute(key, async () => {
-      const t0 = Date.now();
-      const grid = await this.grid(dKey);
-      const inside = (location) => {
-        const row = (location.latitude - grid.latStart) / grid.latStep;
-        const col = (location.longitude - grid.lonStart) / grid.lonStep;
-        return Number.isFinite(row) && Number.isFinite(col) && row >= 0 && row < grid.height && col >= 0 && col < grid.width;
-      };
-      if (!inside(p) || !inside(q)) return { ok: false, reason: 'endpoint outside raster' };
-      const s = G.snapToWater(grid, G.latLonToCell(grid, p.latitude, p.longitude), 120, grid.lab), t = G.snapToWater(grid, G.latLonToCell(grid, q.latitude, q.longitude), 120, grid.lab);
-      if (!s || !t) return { ok: false, reason: 'endpoint cannot be snapped to navigable water' };
-      const lite = { width: grid.width, height: grid.height, mask: grid.mask, dxNm: grid.dxNm, dyNm: grid.dyNm };
-      const r = await this.pool.run(lite, s.idx, t.idx, { reference });
-      if (!Number.isFinite(r.cost)) return { ok: false, reason: 'no navigable path' };
-      const path = Array.from(r.path);
-      if (!path.length || path[0] !== s.idx || path[path.length - 1] !== t.idx) throw new Error('Invalid raster path returned by routing worker');
-      let minimumDepthM = Infinity;
-      for (let i = 0; i < path.length; i++) {
-        const cell = path[i];
-        if (!Number.isInteger(cell) || cell < 0 || cell >= grid.mask.length || !grid.mask[cell]) throw new Error('Invalid raster cell returned by routing worker');
-        if (i) {
-          const previous = path[i - 1], row = Math.floor(cell / grid.width), col = cell % grid.width;
-          const prevRow = Math.floor(previous / grid.width), prevCol = previous % grid.width;
-          const dr = row - prevRow, dc = col - prevCol;
-          if (Math.abs(dr) > 1 || Math.abs(dc) > 1 || (!dr && !dc) ||
-              (dr && dc && (!grid.mask[prevRow * grid.width + col] || !grid.mask[row * grid.width + prevCol]))) {
-            throw new Error('Invalid raster step returned by routing worker');
-          }
-        }
-        minimumDepthM = Math.min(minimumDepthM, -this.raster.data[cell]);
-      }
-      const connector = (location, snapped) => {
-        const [latitude, longitude] = G.cellToLatLon(grid, snapped.idx);
-        return { latitude, longitude, distanceNm: haversineNm(location.latitude, location.longitude, latitude, longitude), snappedCells: snapped.ringCells, withinNavigableGridCell: snapped.ringCells === 0 };
-      };
-      const waypoints = [[p.latitude, p.longitude], ...G.simplifyPath(grid, path, 4), [q.latitude, q.longitude]];
-      let nm = 0;
-      for (let i = 1; i < waypoints.length; i++) nm += haversineNm(waypoints[i - 1][0], waypoints[i - 1][1], waypoints[i][0], waypoints[i][1]);
-      return { ok: true, nm, gridNm: r.cost, waypoints, startConnector: connector(p, s), endConnector: connector(q, t),
-        depthScreening: { minimumDepthM, draftBucketM: dKey, marginM: minimumDepthM - dKey - this.ukc, minimumClearanceM: this.ukc },
-        expanded: r.expanded, ms: Date.now() - t0, grid: { w: grid.width, h: grid.height } };
-    });
+    const res = await caches.route.getOrCompute(key, () => this._solve(p, q, dKey, { reference }));
     if (!res.ok) return res;
     return fwd ? res : { ...res, waypoints: [...res.waypoints].reverse(), startConnector: res.endConnector, endConnector: res.startConnector };
+  }
+
+  /**
+   * Weather re-route: A* on the same navigable grid but with cells blocked where `blockedAt(lat, lon)` is true
+   * (forecast exposure above the vessel's detour limit). The two endpoints stay open (radius `openRadiusCells`).
+   * `signature` identifies the exposure field so the result can be cached/de-duplicated.
+   */
+  async routeAvoiding(a, b, draft, { blockedAt, signature, openRadiusCells = 6 }) {
+    const dKey = Math.ceil(draft * 2) / 2;
+    const { fwd, p, q } = this._orient(a, b);
+    const key = canonicalKey({ geometry: 'weather-avoid-v1', r: this.raster.id, draft: dKey, ukc: this.ukc, p: [p.latitude, p.longitude], q: [q.latitude, q.longitude], avoid: signature });
+    const res = await caches.route.getOrCompute(key, () => this._solve(p, q, dKey, { blockedAt, openRadiusCells }));
+    if (!res.ok) return res;
+    return fwd ? res : { ...res, waypoints: [...res.waypoints].reverse(), startConnector: res.endConnector, endConnector: res.startConnector };
+  }
+
+  async _solve(p, q, dKey, { reference = false, blockedAt = null, openRadiusCells = 6 } = {}) {
+    const t0 = Date.now();
+    const grid = await this.grid(dKey);
+    const inside = (location) => {
+      const row = (location.latitude - grid.latStart) / grid.latStep;
+      const col = (location.longitude - grid.lonStart) / grid.lonStep;
+      return Number.isFinite(row) && Number.isFinite(col) && row >= 0 && row < grid.height && col >= 0 && col < grid.width;
+    };
+    if (!inside(p) || !inside(q)) return { ok: false, reason: 'endpoint outside raster' };
+    const s = G.snapToWater(grid, G.latLonToCell(grid, p.latitude, p.longitude), 120, grid.lab), t = G.snapToWater(grid, G.latLonToCell(grid, q.latitude, q.longitude), 120, grid.lab);
+    if (!s || !t) return { ok: false, reason: 'endpoint cannot be snapped to navigable water' };
+    let mask = grid.mask;
+    let blockedCells = 0;
+    if (typeof blockedAt === 'function') {
+      mask = new Uint8Array(grid.mask);
+      for (let i = 0; i < mask.length; i++) {
+        if (!mask[i]) continue;
+        const [lat, lon] = G.cellToLatLon(grid, i);
+        if (blockedAt(lat, lon)) { mask[i] = 0; blockedCells++; }
+      }
+      for (const cell of [s.idx, t.idx]) {
+        const r0 = (cell / grid.width) | 0, c0 = cell - r0 * grid.width;
+        for (let dr = -openRadiusCells; dr <= openRadiusCells; dr++) {
+          for (let dc = -openRadiusCells; dc <= openRadiusCells; dc++) {
+            const r = r0 + dr, c = c0 + dc;
+            if (r >= 0 && c >= 0 && r < grid.height && c < grid.width) mask[r * grid.width + c] = grid.mask[r * grid.width + c];
+          }
+        }
+      }
+    }
+    const lite = { width: grid.width, height: grid.height, mask, dxNm: grid.dxNm, dyNm: grid.dyNm };
+    const r = await this.pool.run(lite, s.idx, t.idx, { reference });
+    if (!Number.isFinite(r.cost)) return { ok: false, reason: blockedAt ? 'no navigable path avoiding weather exposure' : 'no navigable path', blockedCells };
+    const path = Array.from(r.path);
+    if (!path.length || path[0] !== s.idx || path[path.length - 1] !== t.idx) throw new Error('Invalid raster path returned by routing worker');
+    let minimumDepthM = Infinity;
+    for (let i = 0; i < path.length; i++) {
+      const cell = path[i];
+      if (!Number.isInteger(cell) || cell < 0 || cell >= mask.length || !mask[cell]) throw new Error('Invalid raster cell returned by routing worker');
+      if (i) {
+        const previous = path[i - 1], row = Math.floor(cell / grid.width), col = cell % grid.width;
+        const prevRow = Math.floor(previous / grid.width), prevCol = previous % grid.width;
+        const dr = row - prevRow, dc = col - prevCol;
+        if (Math.abs(dr) > 1 || Math.abs(dc) > 1 || (!dr && !dc) ||
+            (dr && dc && (!mask[prevRow * grid.width + col] || !mask[row * grid.width + prevCol]))) {
+          throw new Error('Invalid raster step returned by routing worker');
+        }
+      }
+      minimumDepthM = Math.min(minimumDepthM, -this.raster.data[cell]);
+    }
+    const connector = (location, snapped) => {
+      const [latitude, longitude] = G.cellToLatLon(grid, snapped.idx);
+      return { latitude, longitude, distanceNm: haversineNm(location.latitude, location.longitude, latitude, longitude), snappedCells: snapped.ringCells, withinNavigableGridCell: snapped.ringCells === 0 };
+    };
+    const waypoints = [[p.latitude, p.longitude], ...G.simplifyPath(grid, path, 4), [q.latitude, q.longitude]];
+    let nm = 0;
+    for (let i = 1; i < waypoints.length; i++) nm += haversineNm(waypoints[i - 1][0], waypoints[i - 1][1], waypoints[i][0], waypoints[i][1]);
+    return { ok: true, nm, gridNm: r.cost, waypoints, startConnector: connector(p, s), endConnector: connector(q, t),
+      depthScreening: { minimumDepthM, draftBucketM: dKey, marginM: minimumDepthM - dKey - this.ukc, minimumClearanceM: this.ukc },
+      expanded: r.expanded, ms: Date.now() - t0, grid: { w: grid.width, h: grid.height }, ...(blockedAt ? { blockedCells } : {}) };
   }
 }
 

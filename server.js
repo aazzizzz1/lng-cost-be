@@ -1,13 +1,12 @@
 const app = require('./app');
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
   // Pre-load Layer 1 reference data (catalogs + Copernicus grid) from PostgreSQL; requests also await it.
   require('./services/layer1/referenceData').ensureLoaded().catch((e) => {
     console.error('[Startup] Layer 1 reference data failed to load (run: node prisma/seedLayer1.js):', e.message);
   });
-  require('./services/layer1/ihoZones').warmUp();
   require('./services/weatherGridService').ensureGrid().catch(() => {});
   const { getGebco, getBatnas } = require('./services/bathymetryService');
   // Pre-warm GEBCO reader (first load extracts ZIP + builds Float32Array cache)
@@ -19,3 +18,7 @@ app.listen(PORT, () => {
     if (w) console.log(`[Startup] BATNAS ready: ${w.width}×${w.height} px`);
   }).catch(() => {});
 });
+
+// Perhitungan supply chain bisa berjalan lama; server tidak memutus koneksi (0 = tanpa batas waktu).
+server.setTimeout(0);
+server.requestTimeout = 0;

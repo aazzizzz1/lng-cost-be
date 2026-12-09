@@ -1451,3 +1451,98 @@ model LngProperty {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 }
+
+// =====================================================================================
+// Layer 2 Supply Chain Modeling DB Modules (VWRM, TOM N/M/T, MRM/SRM, Transfer/ESD)
+// =====================================================================================
+
+// VesselLimit_DB + VWRM_H_DB + TerminalOperability_DB by vessel size class (kecil <30k, menengah 30k-100k, besar >100k m3)
+model Layer2VesselOperabilityLimit {
+  id                    Int      @id @default(autoincrement())
+  sizeClass             String   @unique // 'kecil' | 'menengah' | 'besar'
+  label                 String
+  minCapacityM3         Float
+  maxCapacityM3         Float
+  // Seagoing VWRM operational limits (Normal -> Restricted -> Shelter/Hold -> Reroute)
+  restrictSpeedHsM      Float
+  restrictSpeedWindKt   Float
+  restrictSpeedFactor   Float    @default(0.72)
+  shelterSeekHsM        Float
+  shelterSeekWindKt     Float
+  weatherDetourHsM      Float
+  stormAbortHsM         Float
+  shelterResumeHsM      Float
+  shelterResumeWindKt   Float
+  shelterStayHoursBase  Float    @default(6.0)
+  shelterTransitHours   Float    @default(1.5) // satu arah: menyimpang ke area terlindung (dan kembali ke rute)
+  // TOM-N: Approach, Pilotage (Sandar Pandu), Tug & UKC thresholds
+  tomNHsM               Float
+  tomNWindKt            Float
+  tomNCurrentKt         Float
+  tomNUkcFactor         Float    @default(1.10)
+  approachPilotHours    Float
+  tugAssistCount        Int      @default(2)
+  pilotTugQueueHours    Float    @default(1.5)
+  unberthPilotHours     Float    @default(1.0)
+  // TOM-M: Mooring / Station Keeping limits (MRM/SRM)
+  tomMHsM               Float
+  tomMWindKt            Float
+  tomMCurrentKt         Float
+  mooringRestraintIdx   Float    @default(1.0)
+  mooringLineHours      Float    @default(1.0) // pekerjaan tali tambat / fender setelah kapal di posisi
+  mooringAbortWaitHours Float    @default(6.0) // tunggu maksimum di posisi sebelum Abort & Depart
+  // TOM-T: LNG Transfer limits (Jetty / STS)
+  tomTHsM               Float
+  tomTWindKt            Float
+  tomTCurrentKt         Float
+  stsWaveAmplification  Float    @default(1.25)
+  standardRef           String?
+  updatedAt             DateTime @updatedAt
+}
+
+// TransferSystem_DB + SRM_DB + MRM_DB staged weather envelope for LNG Cargo Transfer & STS (ESD-1 / ESD-2)
+model Layer2TransferEnvelope {
+  id                      Int      @id @default(autoincrement())
+  mode                    String   @unique // 'JETTY_MLA' | 'JETTY_HOSE' | 'STS_FSU_FSRU'
+  description             String
+  isSts                   Boolean  @default(false)
+  stsAddedWaveFactor      Float    @default(1.0)
+  normalMaxHsM            Float
+  normalMaxWindKt         Float
+  normalMaxCurrentKt      Float
+  connectHours            Float    @default(1.0)  // connect arm/hose + cooldown + leak test (tahap connect)
+  normalDisconnectHours   Float    @default(0.75) // purge + disconnect normal setelah transfer selesai
+  // Stage 1: Stop / Suspend Loading & Unloading (ESD-1)
+  suspendHsM              Float
+  suspendWindKt           Float
+  suspendCurrentKt        Float
+  suspendOverheadHours    Float    @default(0.75)
+  // Stage 2: Emergency Disconnect / Unmoor & Depart (ESD-2)
+  disconnectHsM           Float
+  disconnectWindKt        Float
+  disconnectCurrentKt     Float
+  disconnectOverheadHours Float    @default(4.5)
+  standardRef             String?
+  updatedAt               DateTime @updatedAt
+}
+
+// Simulation_Config_DB & Telemetry snapshot per Layer 2 run
+model Layer2SimulationTelemetry {
+  id                     Int      @id @default(autoincrement())
+  runKey                 String   @unique
+  primaryVessel          String
+  topologyMode           String
+  routingAlgorithm       String   @default("permutation")
+  actualSailingHoursYr   Float
+  weatherDelayHoursYr    Float
+  shelterHoldHoursYr     Float    @default(0)
+  rerouteDetourNmYr      Float    @default(0)
+  berthWaitHoursYr       Float    @default(0)
+  suspendHoursYr         Float    @default(0)
+  disconnectAbortHoursYr Float    @default(0)
+  serviceLevelMin        Float
+  deliveryReliability    Float    @default(1.0)
+  feasible               Boolean
+  payload                Json?
+  createdAt              DateTime @default(now())
+}

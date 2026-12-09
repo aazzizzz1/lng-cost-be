@@ -7,21 +7,18 @@
  *   POST /api/spatial-routing/jetty          – compute berth-point for a location
  *   GET  /api/spatial-routing/route/:key     – get cached route
  *   GET  /api/spatial-routing/weather        – get weather forecast for zones
- *   GET  /api/spatial-routing/iho-zones      – return IHO zone GeoJSON
  *   GET  /api/spatial-routing/berth-reports  – list all cached jetty reports
  *   DELETE /api/spatial-routing/cache        – clear all cached routes (admin)
  *
  * Leaflet frontend only needs:
  *   • waypoints  → L.polyline(waypoints)
- *   • iho-zones  → L.geoJSON(ihoZoneGeoJSON)
- *   • weather    → overlay per zone
+ *   • weather    → overlay grid Copernicus
  */
 
 const prisma        = require('../config/db');
 const spatialSvc    = require('../services/spatialRouteService');
 const weatherSvc    = require('../services/weatherService');
 const gridSvc       = require('../services/weatherGridService');
-const ihoSvc        = require('../services/ihoService');
 const weatherCoverageSvc = require('../services/weatherCoverage');
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -293,18 +290,6 @@ exports.getWeather = async (req, res) => {
 exports.getWeatherGeometry = async (req, res) => {
   // Polygons for the forecast points are no longer shipped to the frontend.
   res.json({ regions: {}, coverage: null });
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// GET /iho-zones  – returns GeoJSON for Leaflet overlay
-// ─────────────────────────────────────────────────────────────────────────────
-exports.getIhoZones = async (req, res) => {
-  try {
-    const geoJSON = await ihoSvc.getZoneGeoJSON();
-    res.json(geoJSON);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

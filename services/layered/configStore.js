@@ -2,6 +2,7 @@
 // Merakit konfigurasi model dari tabel PostgreSQL (Prisma). Tidak ada JSON/konfigurasi tersimpan; ubah data lewat seed
 // (`node prisma/seedLngSupplychain.js`) lalu versi data (SupplyChainDataVersion) naik dan cache otomatis tidak terpakai.
 const prisma = require('../../config/db');
+const { VESSEL_OPERABILITY_LIMITS, TRANSFER_ENVELOPES } = require('./layer2Defaults');
 
 const ARRAY_KEYS = { CLASSIFICATION: ['weights', 'featureScale'], OPERATIONS: ['depthTargetsM'] };
 const configError = (message, statusCode = 503) => Object.assign(new Error(message), { statusCode });
@@ -25,7 +26,7 @@ function parameterGroups(rows) {
   return groups;
 }
 
-function assemble({ levels, scenarios, bands, modules, assets, fsus, rcs, curves, params, regasPump = [] }) {
+function assemble({ levels, scenarios, bands, modules, assets, fsus, rcs, curves, params, regasPump = [], vesselLimits = [], transferEnvelopes = [] }) {
   const g = parameterGroups(params);
   for (const group of ['ASSUMPTIONS', 'TOM_LIMITS', 'EMISSION', 'CLASSIFICATION', 'OPERATIONS', 'TRESTLE']) {
     if (!g[group]) throw configError(`ModelParameter grup ${group} kosong. ${SEED_HINT}`);
@@ -68,6 +69,8 @@ function assemble({ levels, scenarios, bands, modules, assets, fsus, rcs, curves
       scheduleGate: f.scheduleGate, segment: f.segment,
     })),
     RC_DEFS: rcs.map((r) => ({ id: r.code, name: r.name, receiver: r.receiver, access: r.access, tank: r.hasTank, regas: r.regas, components: r.components })),
+    LAYER2_VESSEL_LIMITS: (vesselLimits.length ? vesselLimits : VESSEL_OPERABILITY_LIMITS),
+    LAYER2_TRANSFER_ENVELOPES: (transferEnvelopes.length ? transferEnvelopes : TRANSFER_ENVELOPES),
   };
 }
 
@@ -90,7 +93,7 @@ async function getConfigSnapshot(db = prisma) {
   const ver = await db.supplyChainDataVersion.findUnique({ where: { id: 1 } });
   if (!ver) throw configError(`Data supply chain belum di-seed. ${SEED_HINT}`);
   if (cached && cached.version === ver.version && db === prisma) return { config: structuredClone(cached.config), version: ver.version, updatedAt: ver.seededAt };
-  const [levels, scenarios, bands, modules, assets, fsus, rcs, curves, params, regasPump] = await Promise.all([
+  const [levels, scenarios, bands, modules, assets, fsus, rcs, curves, params, regasPump, vesselLimits, transferEnvelopes] = await Promise.all([
     db.siteCondition.findMany({ orderBy: { code: 'asc' } }),
     db.trestleScenarioFactor.findMany({ orderBy: { code: 'asc' } }),
     db.jettyLngcCostBand.findMany({ orderBy: { type: 'asc' } }),
@@ -101,8 +104,10 @@ async function getConfigSnapshot(db = prisma) {
     db.capexCurvePoint.findMany({ where: { dataset: { in: ['OFFSHORE_PIPE', 'ONSHORE_PIPE'] }, series: 'primary' } }),
     db.modelParameter.findMany(),
     db.regasPumpCapex.findMany(),
+    db.layer2VesselOperabilityLimit?.findMany ? db.layer2VesselOperabilityLimit.findMany({ orderBy: { minCapacityM3: 'asc' } }).catch(() => []) : Promise.resolve([]),
+    db.layer2TransferEnvelope?.findMany ? db.layer2TransferEnvelope.findMany({ orderBy: { mode: 'asc' } }).catch(() => []) : Promise.resolve([]),
   ]);
-  const config = assemble({ levels, scenarios, bands, modules, assets, fsus, rcs, curves, params, regasPump });
+  const config = assemble({ levels, scenarios, bands, modules, assets, fsus, rcs, curves, params, regasPump, vesselLimits, transferEnvelopes });
   validateConfig(config);
   if (db === prisma) cached = { version: ver.version, config };
   return { config: structuredClone(config), version: ver.version, updatedAt: ver.seededAt };
