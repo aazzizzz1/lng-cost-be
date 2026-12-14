@@ -30,14 +30,15 @@ const fsuData = ref.fsu;
 const jettyFsruData = ref.jettyFsru;
 const trestleData = ref.trestle;
 const kursData = ref.kurs;
-const inflasiData = ref.inflasi;
 
 /**
- * Menghitung faktor pengali inflasi kumulatif antar-tahun menggunakan data resmi BPS/BI.
+ * Menghitung faktor pengali inflasi kumulatif antar-tahun menggunakan data resmi BPS/BI
+ * (data_inflasi_tahunan.json, ref.inflasiReference) persis seperti Code Layer 1.
  * Untuk tahun > 2025, menggunakan asumsi proyeksi tahunan yang diberikan pengguna.
  */
 function getInflationMultiplier(fromYear, toYear, futureInflationPct = 2.5) {
   if (fromYear === toYear) return 1.0;
+  const inflasiData = ref.inflasiReference;
   let mult = 1.0;
   const fRate = typeof futureInflationPct === 'number' ? futureInflationPct / 100 : 0.025;
 

@@ -5,7 +5,6 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "nodemon server.js",
-    "validate:spatial-routes": "node scripts/validateSpatialRoutes.js",
     "import:weather-forecast": "node scripts/importWeatherForecast.js",
     "import:weather-history": "node scripts/importWeatherHistory.js",
     "import:weather-grid": "node scripts/importWeatherGrid.js",

@@ -12,3 +12,6 @@ grid_export/
 deploy_out/
 scripts/deploy/deploy.config.ps1
 *.dump
+
+# Layer 1 parity harness output (generated manually)
+scripts/parity/out/

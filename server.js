@@ -1,6 +1,14 @@
 const app = require('./app');
 const PORT = process.env.PORT || 5000;
 
+// Perhitungan supply chain berjalan lama; kegagalan tak terduga dicatat tanpa mematikan proses sehingga job lain tetap hidup.
+process.on('uncaughtException', (err) => {
+  console.error('[UNCAUGHT EXCEPTION]', err);
+});
+process.on('unhandledRejection', (err) => {
+  console.error('[UNHANDLED REJECTION]', err);
+});
+
 const server = app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
   // Pre-load Layer 1 reference data (catalogs + Copernicus grid) from PostgreSQL; requests also await it.
@@ -19,6 +27,9 @@ const server = app.listen(PORT, () => {
   }).catch(() => {});
 });
 
-// Perhitungan supply chain bisa berjalan lama; server tidak memutus koneksi (0 = tanpa batas waktu).
+// Tanpa batas waktu request/socket; hasil perhitungan berat diambil lewat polling job (/api/supplychain/jobs/:jobId).
 server.setTimeout(0);
 server.requestTimeout = 0;
+server.timeout = 0;
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;

@@ -27,6 +27,8 @@ const fsu = {};
 const trestle = {};
 const kurs = {};
 const inflasi = {};
+// Same shape as `inflasi` but built ONLY from Layer1InflationRate (= data_inflasi_tahunan.json, BPS) like Code Layer 1.
+const inflasiReference = {};
 const weatherGrid39k = {};
 const weatherForecastExtremes = {};
 const weatherHistoryExtremes = {};
@@ -54,8 +56,8 @@ async function loadMeta() {
 }
 
 async function loadCatalogs(meta) {
-  // Inflation is owned by the "Inflasi" table (CRUD at /api/inflasi, percent). Layer1InflationRate only fills years
-  // that "Inflasi" does not contain.
+  // inflasi (served at /supplychain/inflasi): the "Inflasi" table (CRUD at /api/inflasi, percent) overrides
+  // Layer1InflationRate for the years it contains. The Layer 1 engine itself uses `inflasiReference` only.
   const inflasiDbRows = await readTable('Inflasi', 't."year"');
   const [inflationRows, kursRows, orfRows, regasRows, offRows, onRows, termRows, lngcRows, fsruRows, fsuRows, jettyRows, trestleRows] = await Promise.all([
     readTable('Layer1InflationRate', 't."year"'),
@@ -75,6 +77,8 @@ async function loadCatalogs(meta) {
   replaceObject(tank, meta.tank_storage_2021 || {});
 
   const inflation = Object.fromEntries(inflationRows.map((r) => [String(r.year), { year: r.year, rate: r.rate, percentage: r.percentage, period: r.period }]));
+  // Used by the Layer 1 engine: untouched by the "Inflasi" table so Layer 1 reproduces Code Layer 1.
+  replaceObject(inflasiReference, { metadata: meta['inflasi.metadata'] || {}, inflation: structuredClone(inflation) });
   for (const r of inflasiDbRows) {
     inflation[String(r.year)] = { year: r.year, rate: r.rate / 100, percentage: `${r.rate}%`, period: `Desember ${r.year}`, source: 'Inflasi' };
   }
@@ -223,6 +227,6 @@ module.exports = {
   reload,
   isLoaded: () => state.loaded,
   tank, orf, regasPump, offshorePipe, onshorePipe, lngc, terminalMaster,
-  jettyLngc, jettyFsru, fsru, fsu, trestle, kurs, inflasi,
+  jettyLngc, jettyFsru, fsru, fsu, trestle, kurs, inflasi, inflasiReference,
   weatherGrid39k, weatherForecastExtremes, weatherHistoryExtremes,
 };

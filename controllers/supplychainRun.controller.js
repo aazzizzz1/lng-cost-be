@@ -1,5 +1,178 @@
 const prisma = require('../config/db');
 const {
+  createJob,
+  findRunningJobByRunKey,
+  runWithProgressJob,
+  updateJobProgress,
+  completeJob,
+  failJob,
+  getJobSnapshot,
+} = require('../services/runProgressService');
+const { saveByRunKey, withPrismaRetry } = require('../utils/prismaSaveHelper');
+const { buildScenarioRecordFromBody } = require('./supplychainScenario.controller');
+const {
+  compactResultsForStorage,
+  compactVesselEvaluationsList,
+  compactReportForStorage,
+  compactCheckpointPayloadForDb,
+  hydrateCheckpointPayloadFromDb,
+  hydrateResultsForResponse,
+} = require('../utils/resultCompaction');
+
+async function loadResumeCheckpoint(runKey, expectedMethod, expectedNumVessels) {
+  if (!runKey || !prisma.supplyChainJobCheckpoint) return null;
+  try {
+    const cp = await prisma.supplyChainJobCheckpoint.findUnique({ where: { runKey } });
+    if (!cp || cp.status !== 'running' || !cp.checkpointPayload) return null;
+    if (cp.method !== expectedMethod || cp.numVessels !== expectedNumVessels) return null;
+    const processed = BigInt(cp.processedPartitions || '0');
+    const total = BigInt(cp.totalPartitions || '0');
+    if (processed <= 0n || (total > 0n && processed >= total)) return null;
+    const hydratedPayload = hydrateCheckpointPayloadFromDb(cp.checkpointPayload);
+    return {
+      processedPartitions: cp.processedPartitions,
+      totalPartitions: cp.totalPartitions,
+      ...(typeof hydratedPayload === 'object' ? hydratedPayload : {}),
+    };
+  } catch (err) {
+    console.warn('[Checkpoint] Warning membaca checkpoint:', err?.message);
+    return null;
+  }
+}
+
+async function persistCheckpoint(runKey, data) {
+  if (!runKey || !prisma.supplyChainJobCheckpoint) return;
+  try {
+    const compactedPayload = data.checkpointPayload
+      ? compactCheckpointPayloadForDb(data.checkpointPayload)
+      : null;
+    await saveByRunKey(prisma.supplyChainJobCheckpoint, runKey, {
+      method: data.method || 'milk-run',
+      numVessels: Number(data.numVessels || 1),
+      status: 'running',
+      stage: data.stage || 'optimizing_fleet',
+      percent: Math.max(0, Math.min(99, Math.round(Number(data.percent || 0)))),
+      message: data.message || null,
+      detail: data.detail || null,
+      totalPartitions: String(data.totalPartitions || '0'),
+      processedPartitions: String(data.processedPartitions || '0'),
+      checkpointPayload: compactedPayload,
+      errorDetail: null,
+    });
+  } catch (err) {
+    console.warn('[Checkpoint] Warning menyimpan checkpoint:', err?.message);
+  }
+}
+
+async function markCheckpointCompleted(runKey) {
+  if (!runKey || !prisma.supplyChainJobCheckpoint) return;
+  try {
+    const existing = await prisma.supplyChainJobCheckpoint.findUnique({
+      where: { runKey },
+      select: { totalPartitions: true, processedPartitions: true },
+    });
+    const totStr = existing?.totalPartitions && existing.totalPartitions !== '0'
+      ? existing.totalPartitions
+      : (existing?.processedPartitions && existing.processedPartitions !== '0' ? existing.processedPartitions : '1');
+    const doneDetail = existing?.totalPartitions && existing.totalPartitions !== '0'
+      ? `Simulasi selesai: partisi ${totStr}/${totStr}`
+      : 'Simulasi selesai (100%)';
+
+    await prisma.supplyChainJobCheckpoint.updateMany({
+      where: { runKey },
+      data: {
+        status: 'completed',
+        stage: 'done',
+        percent: 100,
+        processedPartitions: totStr,
+        detail: doneDetail,
+        message: 'Simulasi selesai dan tersimpan ke SupplyChainRun.',
+        checkpointPayload: null,
+        errorDetail: null,
+      },
+    });
+  } catch (err) {
+    console.warn('[Checkpoint] Warning finalisasi checkpoint:', err?.message);
+  }
+}
+
+async function markCheckpointFailed(runKey, err) {
+  if (!runKey || !prisma.supplyChainJobCheckpoint) return;
+  try {
+    const existing = await prisma.supplyChainJobCheckpoint.findUnique({
+      where: { runKey },
+      select: { id: true, method: true, numVessels: true, totalPartitions: true, processedPartitions: true },
+    });
+    const detail = `${err?.message || 'Unknown error'}\n${err?.stack || ''}`.slice(0, 8000);
+    if (existing) {
+      await prisma.supplyChainJobCheckpoint.update({
+        where: { runKey },
+        data: {
+          status: 'failed',
+          stage: 'error',
+          message: err?.message || 'Engine error',
+          errorDetail: detail,
+        },
+      });
+    } else {
+      await prisma.supplyChainJobCheckpoint.create({
+        data: {
+          runKey,
+          method: 'unknown',
+          numVessels: 1,
+          status: 'failed',
+          stage: 'error',
+          percent: 0,
+          message: err?.message || 'Engine error',
+          errorDetail: detail,
+        },
+      });
+    }
+  } catch (_) {
+    // Non-fatal
+  }
+}
+
+/**
+ * Resolve horizon days consistently from demandTimeSeries date bounds, timeHorizon {startDate, endDate},
+ * numeric horizonDays/charter_days, or fallback 365.
+ */
+function resolveHorizonDaysFromRequest(body = {}, params = {}) {
+  const ts = body?.demandTimeSeries || params?.demandTimeSeries;
+  if (Array.isArray(ts) && ts.length > 0) {
+    const rawDates = ts
+      .map(r => r?.date || r?.['Tanggal'] || (r?.['Timestamp'] ? String(r['Timestamp']).split(' ')[0] : null))
+      .filter(d => d && typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d))
+      .sort();
+    if (rawDates.length > 0) {
+      const minD = new Date(rawDates[0]);
+      const maxD = new Date(rawDates[rawDates.length - 1]);
+      if (!isNaN(minD.getTime()) && !isNaN(maxD.getTime()) && maxD >= minD) {
+        const diffDays = Math.round((maxD.getTime() - minD.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+        if (diffDays > 0) return diffDays;
+      }
+    }
+  }
+  const th = body?.timeHorizon || params?.timeHorizon;
+  if (th && typeof th === 'object' && th.startDate && th.endDate) {
+    const sDate = new Date(th.startDate);
+    const eDate = new Date(th.endDate);
+    if (!isNaN(sDate.getTime()) && !isNaN(eDate.getTime()) && eDate >= sDate) {
+      return Math.max(1, Math.round((eDate.getTime() - sDate.getTime()) / (1000 * 60 * 60 * 24)) + 1);
+    }
+  }
+  const numCandidate = Number(
+    (typeof th === 'number' || typeof th === 'string' ? th : null) ??
+    params?.charter_days ??
+    params?.time_horizon ??
+    body?.horizonDays ??
+    params?.horizonDays ??
+    365
+  );
+  return Number.isFinite(numCandidate) && numCandidate > 0 ? numCandidate : 365;
+}
+
+const {
   runSupplyChainModel,
   runTwoVesselProbabilityModel,
   buildRiskDB,
@@ -29,14 +202,14 @@ const {
 const ref = require('../services/layer1/referenceData');
 const lngcDatabase = ref.lngc;
 
-// Candidate fleet = the Layer 1 LNGC catalog (39 vessels) in catalog order. The shared Vessel table may hold
-// additional rows from other modules; they must not enter the Layer 1 optimisation.
+// Kapal kandidat = katalog LNGC Layer 1 (39 kapal) sesuai urutan katalog. Tabel Vessel bersama dapat berisi baris
+// modul lain; baris itu tidak boleh ikut optimasi Layer 1.
 async function findLayer1Vessels() {
   await ref.ensureLoaded();
   const names = ref.lngc.map((v) => v.name);
   const rows = await prisma.vessel.findMany({ where: { name: { in: names } } });
   const order = new Map(names.map((n, i) => [n, i]));
-  // `eligibleForOptimization` is a shared-table flag of the layered catalog; Layer 1 vessel specs do not carry it.
+  // `eligibleForOptimization` adalah flag modul layered; spesifikasi kapal Layer 1 tidak memakainya.
   return rows
     .sort((a, b) => order.get(a.name) - order.get(b.name))
     .map(({ eligibleForOptimization, ...vessel }) => vessel);
@@ -46,6 +219,7 @@ const {
   getDynamicOruCapex,
   computeWeatherLegReport,
   makeRouteKey,
+  makeLegacyRouteKey,
   calculatePiancUKC,
   analyzeRouteCorridor,
 } = require('../services/spatialRouteService');
@@ -69,6 +243,7 @@ async function run(req, res) {
         spatial: cached.spatial,
         report: cached.report,
         vesselEvaluations: cached.report?.vesselEvaluations || [],
+        fleetChampions: cached.report?.fleetChampions || [],
         engineTerminalLogs: cached.report?.engineTerminalLogs || [],
       });
     }
@@ -111,10 +286,16 @@ async function run(req, res) {
     const sorted = [...results].sort((a, b) => a['Total Cost USD/MMBTU'] - b['Total Cost USD/MMBTU']);
     const topResult = sorted[0] || null;
 
-    await prisma.supplyChainRun.upsert({
-      where: { runKey },
-      update: { terminal, locations, params, demand, results, topResult },
-      create: { runKey, terminal, locations, params, demand, results, topResult },
+    const { dbResults, dbTopResult } = compactResultsForStorage(results, topResult);
+    await saveByRunKey(prisma.supplyChainRun, runKey, {
+      terminal,
+      locations,
+      params,
+      demand,
+      results: dbResults,
+      topResult: dbTopResult,
+    }, {
+      requiredJsonFallbacks: { locations: [], params: {}, results: [] },
     });
 
     return res.json({ runKey, cached: false, results, topResult });
@@ -129,8 +310,43 @@ async function getByKey(req, res) {
     const runKey = req.params.runKey;
     let cached = await prisma.supplyChainRun.findUnique({ where: { runKey } });
     if (!cached) {
-      // ⚡ Fallback Integrasi: Jika hasil run belum ada, cek apakah ada draft di SupplyChainScenario
-      const scenario = await prisma.supplyChainScenario.findUnique({ where: { runKey } });
+      // ⚡ Fallback Integrasi: Jika hasil run belum ada, cek apakah ada draft di SupplyChainScenario & Checkpoint
+      const [scenario, checkpoint] = await Promise.all([
+        prisma.supplyChainScenario.findUnique({ where: { runKey } }),
+        prisma.supplyChainJobCheckpoint.findUnique({
+          where: { runKey },
+          select: {
+            status: true, stage: true, percent: true,
+            processedPartitions: true, totalPartitions: true, detail: true, updatedAt: true,
+          },
+        }).catch(() => null),
+      ]);
+
+      if (scenario && req.query?.mode === 'load') {
+        const scMethod = scenario.params?.method || 'milk-run';
+        const scNumVessels = scenario.params?.numVessels ?? 1;
+        return res.json({
+          incompleteScenario: true,
+          runKey,
+          method: scMethod,
+          numVessels: scNumVessels,
+          input: {
+            terminal: scenario.terminal,
+            locations: scenario.locations,
+            demand: scenario.demand,
+            params: scenario.params,
+            method: scMethod,
+            numVessels: scNumVessels,
+            timeHorizon: scenario.params?.timeHorizon,
+            demandTimeSeries: scenario.params?.demandTimeSeries,
+            lngProperties: scenario.params?.lngProperties,
+            base_year: scenario.params?.base_year ?? 2022,
+            geo: scenario.params?.geo,
+          },
+          checkpoint: checkpoint || null,
+        });
+      }
+
       if (scenario) {
         console.log(`[getByKey] Skenario ${runKey} ditemukan di SupplyChainScenario. Menjalankan optimasi otomatis...`);
         const fakeReq = {
@@ -174,7 +390,7 @@ async function getByKey(req, res) {
 
     const cachedMethod = cached.params?.method || 'milk-run';
     const cachedNumVessels = cached.params?.numVessels ?? 1;
-    const cachedResults = cached.results;
+    const cachedResults = hydrateResultsForResponse(cached.results);
 
     const { tables } = normalizeResultsForResponse({
       method: cachedMethod,
@@ -190,13 +406,14 @@ async function getByKey(req, res) {
       method: cachedMethod,
       numVessels: cachedNumVessels,
       mode: cachedNumVessels > 1 ? 'multi-vessel' : 'single',
-      results: cached.results,
+      results: cachedResults,
       topResult: cached.topResult,
       spatial: cached.spatial,
       report: cached.report,
       tables,
       riskSummary: cachedRiskSummary,
       vesselEvaluations: cached.report?.vesselEvaluations || [],
+      fleetChampions: cached.report?.fleetChampions || [],
       engineTerminalLogs: cached.report?.engineTerminalLogs || [],
       input: {
         terminal: cached.terminal,
@@ -257,10 +474,16 @@ async function runTwin(req, res) {
 
     const topResult = total[0] || null;
 
-    await prisma.supplyChainRun.upsert({
-      where: { runKey },
-      update: { terminal, locations, params, demand, results: { kapal_1, kapal_2, total }, topResult },
-      create: { runKey, terminal, locations, params, demand, results: { kapal_1, kapal_2, total }, topResult },
+    const { dbResults: dbTwinResults, dbTopResult: dbTwinTopResult } = compactResultsForStorage({ kapal_1, kapal_2, total }, topResult);
+    await saveByRunKey(prisma.supplyChainRun, runKey, {
+      terminal,
+      locations,
+      params,
+      demand,
+      results: dbTwinResults,
+      topResult: dbTwinTopResult,
+    }, {
+      requiredJsonFallbacks: { locations: [], params: {}, results: [] },
     });
 
     return res.json({ runKey, cached: false, twin: true, results: { kapal_1, kapal_2, total }, topResult });
@@ -399,7 +622,8 @@ function enrichRowWithVesselSpecs(row, lngcDatabase) {
 }
 
 // NEW: normalisasi hasil menjadi tabel-tabel untuk response
-function normalizeResultsForResponse({ method, numVessels, results }) {
+function normalizeResultsForResponse({ method, numVessels, results: rawResults }) {
+  const results = hydrateResultsForResponse(rawResults);
   const addScenarioIndex = (rows) =>
     (Array.isArray(rows) ? rows : []).map((r, i) => {
       const enriched = enrichRowWithVesselSpecs(r, lngcDatabase);
@@ -574,7 +798,7 @@ function normalizeResultsForResponse({ method, numVessels, results }) {
  * - Field "twin.enforceSameVessel" bersifat generik untuk N-kapal (bukan hanya 2 kapal),
  *   sama seperti "Twin Constraint (y/n)" pada STEP 6 di Colab.
  */
-async function runUnified(req, res) {
+async function executeRunUnified(req, res) {
   try {
     const runKey = req.runKey;
     const { locations, params, demand, vesselConfig, risk, timeHorizon, demandTimeSeries, lngProperties } = req.body;
@@ -590,8 +814,6 @@ async function runUnified(req, res) {
     if (!terminals.length) {
       return res.status(400).json({ error: 'terminal (string atau array) wajib diisi' });
     }
-
-    await ref.ensureLoaded();
 
     console.log(`\n${'─'.repeat(80)}`);
     console.log(`[SupplyChain Engine] 🚀 Menerima Permintaan Run Skenario:`);
@@ -622,7 +844,9 @@ async function runUnified(req, res) {
     // 1. Cek CACHE
     // ======================
     const isForceRerun = Boolean(req?.body?.forceRerun || req?.body?.refresh || req?.query?.fresh);
-    const cached = isForceRerun ? null : await prisma.supplyChainRun.findUnique({ where: { runKey } });
+    const cached = isForceRerun
+      ? null
+      : await withPrismaRetry(() => prisma.supplyChainRun.findUnique({ where: { runKey } }), { label: 'supplyChainRun.findUnique' });
     const hasCompleteSeaPassage = Boolean(cached?.report?.seaPassage && Array.isArray(cached.report.seaPassage) && cached.report.seaPassage.length > 0);
     const isTrestleSynced = Boolean(
       cached?.report?.jetty &&
@@ -642,7 +866,14 @@ async function runUnified(req, res) {
 
       const cachedMethod = cached.params?.method || method || 'milk-run';
       const cachedNumVessels = cached.params?.numVessels ?? 1;
-      const cachedResults = cached.results;
+      const cachedResults = hydrateResultsForResponse(cached.results);
+
+      updateJobProgress({
+        stage: 'cache_hit',
+        percent: 95,
+        message: 'Cache ditemukan di PostgreSQL! Memuat hasil...',
+        detail: `RunKey: ${runKey}`,
+      });
 
       const { tables } = normalizeResultsForResponse({
         method: cachedMethod,
@@ -677,9 +908,10 @@ async function runUnified(req, res) {
         riskSummary: cachedRiskSummary,
         topResult: cached.topResult,
         report: cached.report,
-        results: cached.results,
+        results: cachedResults,
         auditTrail: cached.topResult?.auditTrail || [],
         vesselEvaluations: cached.report?.vesselEvaluations || [],
+        fleetChampions: cached.report?.fleetChampions || [],
         engineTerminalLogs: cached.report?.engineTerminalLogs || [],
       });
     }
@@ -689,17 +921,22 @@ async function runUnified(req, res) {
     // ======================
     // 2. Load master data
     // ======================
-    const [rawVessels, routes, oruRaw, locRows, riskRows] = await Promise.all([
-      findLayer1Vessels(),
-      prisma.distanceRoute.findMany(),
-      prisma.oruCapex.findMany(),
-      prisma.location.findMany({
+    // Sequential retried master loading avoids bursting 5 cold DB sockets at once (prevents P1001 blips)
+    const loadedMaster = [];
+    for (const [label, queryFn] of [
+      ['vessel.findMany', () => findLayer1Vessels()],
+      ['distanceRoute.findMany', () => prisma.distanceRoute.findMany()],
+      ['oruCapex.findMany', () => prisma.oruCapex.findMany()],
+      ['location.findMany', () => prisma.location.findMany({
         where: {
           name: { in: [...terminals, ...(Array.isArray(locations) ? locations : [])] },
         },
-      }),
-      prisma.riskMatrix.findMany(), // NEW: load risk matrix for buildRiskDB
-    ]);
+      })],
+      ['riskMatrix.findMany', () => prisma.riskMatrix.findMany()],
+    ]) {
+      loadedMaster.push(await withPrismaRetry(queryFn, { label }));
+    }
+    const [rawVessels, routes, oruRaw, locRows, riskRows] = loadedMaster;
 
     // Filter vessels jika ada req.body.vessels
     let vessels = rawVessels;
@@ -778,6 +1015,16 @@ async function runUnified(req, res) {
     params.bottomTypeInner = req.body.bottomTypeInner || 'mud';
     params.bottomTypeOuter = req.body.bottomTypeOuter || 'mud';
     if (req.body.bottomTypeByLoc !== undefined) params.bottomTypeByLoc = req.body.bottomTypeByLoc;
+    params.bathyEngine = req.body.bathyEngine || params.bathyEngine || 'gebco';
+    params.maxJettyM = req.body.maxJettyM !== undefined ? (parseFloat(req.body.maxJettyM) || 0) : (params.maxJettyM ?? 0);
+    if (req.body.vesselConfig || vesselConfig) params.vesselConfig = req.body.vesselConfig || vesselConfig;
+    if (req.body.bulan !== undefined) params.bulan = req.body.bulan;
+    if (req.body.weatherMode !== undefined) params.weatherMode = req.body.weatherMode;
+    params.trestleFunction = req.body.trestleFunction || params.trestleFunction || 'auto';
+    params.pileType = req.body.pileType || params.pileType || 'auto';
+    if (req.body.trestleByLoc !== undefined) params.trestleByLoc = req.body.trestleByLoc;
+    params.base_year = baseYear;
+    if (rawGeo) params.geo = rawGeo;
     params.timeHorizon = timeHorizon || req.body.timeHorizon || params.timeHorizon || undefined;
 
     // Resolusi Cuaca Pesisir Maritim Dinamis (Nearest Point & Worst-Case Time Horizon)
@@ -833,7 +1080,7 @@ async function runUnified(req, res) {
           return res.status(404).json({ error: 'No 3-hour forecast found for weatherTimestamp.' });
         }
         // Compact aggregate for legacy callers; the window itself is attached non-enumerably so voyage hours use the
-        // nearest forecast point per position and elapsed time (same mechanism as the pre-integration BE engine).
+        // nearest forecast point per position and elapsed time.
         weatherCacheByZone = { __mean: { wave: win.meanWave0, wind: win.meanWind0 } };
         Object.defineProperty(weatherCacheByZone, 'field', { value: win, enumerable: false });
       } catch (error) {
@@ -863,7 +1110,7 @@ async function runUnified(req, res) {
       }
     }
 
-    const useAlnsRouting = Boolean(req.body.useAlnsRouting || req.body.routingAlgorithm === 'alns' || params?.useAlnsRouting || params?.routingAlgorithm === 'alns');
+    const useAlnsRouting = Boolean(req.body.useAlnsRouting || req.body.routingAlgorithm === 'alns' || params?.useAlnsRouting);
     const routingAlgorithm = useAlnsRouting ? 'alns' : 'permutation';
     if (params) {
       params.useAlnsRouting = useAlnsRouting;
@@ -874,8 +1121,6 @@ async function runUnified(req, res) {
       ...params,
       method,
       numVessels,
-      useAlnsRouting,
-      routingAlgorithm,
       risk: risk || undefined,
       riskSelections: risk?.selections || undefined,
       riskSelectedCodes: Array.isArray(risk?.selectedCodes) ? risk.selectedCodes : (Array.isArray(risk) ? risk : undefined),
@@ -931,7 +1176,7 @@ async function runUnified(req, res) {
         } else {
           const dailyLngM3 = (mmscfd * heatingValue) / 24.04;
           const rtdVal = Number(topResult?.RTD || 4.5);
-          const localHorizon = Number(req.body.timeHorizon || params?.timeHorizon || params?.time_horizon || 365) || 365;
+          const localHorizon = resolveHorizonDaysFromRequest(req.body, params);
           const bufVal = ((params.maintenance_days !== undefined ? Number(params.maintenance_days) : 15) / localHorizon) * rtdVal;
           const grossPct = Number(params.gross_storage_pct) || 1.1;
           storageM3 = Math.max(500, Math.ceil(((dailyLngM3 * rtdVal + bufVal * dailyLngM3) * grossPct) / 500) * 500);
@@ -1177,6 +1422,9 @@ async function runUnified(req, res) {
           clearancePx: req.body.clearancePx != null ? Number(req.body.clearancePx) : 0,
           landCostPerM: req.body.landCostPerM != null ? Number(req.body.landCostPerM) : 1,
           jettyCostPerM: req.body.jettyCostPerM != null ? Number(req.body.jettyCostPerM) : 1,
+          speedKts: topResult?.['Kecepatan (knot)'] || topResult?.speedKnot,
+          bottomTypeInner: req.body.bottomTypeInner || req.body.params?.bottomTypeInner,
+          bottomTypeOuter: req.body.bottomTypeOuter || req.body.params?.bottomTypeOuter,
         };
 
         for (const leg of activeSeaPassageRoutes) {
@@ -1185,7 +1433,10 @@ async function runUnified(req, res) {
           try {
             const vName = topResult?.['Nama Kapal'] || topResult?.vesselName || 'Unknown';
             const cacheKey = makeRouteKey(origin, destination, topDraft, vName, runExtra);
-            let cached = await prisma.spatialRouteCache.findUnique({ where: { routeKey: cacheKey } });
+            const legacyCacheKey = makeLegacyRouteKey(origin, destination, topDraft, vName, runExtra);
+            let cached = await prisma.spatialRouteCache.findFirst({
+              where: { routeKey: { in: [cacheKey, legacyCacheKey] } },
+            });
             if (!cached && topDraft != null) {
               const numDraft = parseFloat(topDraft);
               cached = await prisma.spatialRouteCache.findFirst({
@@ -1259,7 +1510,7 @@ async function runUnified(req, res) {
           let legGoverning = leg.governingSegment || null;
           let legFullCells = leg.fullWeatherCells || null;
           let legTotalReal = leg.totalRealSegments || null;
-          if (!legCorridor && Array.isArray(leg.waypoints) && leg.waypoints.length >= 2) {
+          if ((!legCorridor || !legFullCells) && Array.isArray(leg.waypoints) && leg.waypoints.length >= 2) {
             try {
               const ca = analyzeRouteCorridor(leg.waypoints, topDraft, topSpeed, {
                 originName: origin,
@@ -1371,17 +1622,7 @@ async function runUnified(req, res) {
       const futKurs = params.futureKurs || params.kurs || 16500;
       const futInf = typeof params.futureInflationPct === 'number' ? params.futureInflationPct : (params.inflation_rate ? params.inflation_rate * 100 : 2.5);
 
-      let horizonDays = 365;
-      const th = timeHorizon || req.body.timeHorizon || params.timeHorizon;
-      if (th?.startDate && th?.endDate) {
-        const sDate = new Date(th.startDate);
-        const eDate = new Date(th.endDate);
-        if (!isNaN(sDate.getTime()) && !isNaN(eDate.getTime()) && eDate >= sDate) {
-          horizonDays = Math.max(1, Math.round((eDate.getTime() - sDate.getTime()) / (1000 * 60 * 60 * 24)) + 1);
-        }
-      } else if (params.charter_days) {
-        horizonDays = Number(params.charter_days) || 365;
-      }
+      const horizonDays = resolveHorizonDaysFromRequest({ ...req.body, timeHorizon: timeHorizon || req.body.timeHorizon }, params);
 
       const activeVesselName = vesselSpecs?.name || (topResult ? (topResult['Nama Kapal'] || topResult.vesselName) : 'Shinju Maru No. 2');
       const activeVesselCap = vesselSpecs?.capacityM3 || (topResult ? Number(topResult['Kapasitas Kapal (m3)'] || topResult['Kapasitas (m3)'] || 2536) : 2536);
@@ -1634,10 +1875,10 @@ async function runUnified(req, res) {
         console.log(`   • Sewa Kapal (Charter): $${v.rentPerDayUSD ? Math.round(v.rentPerDayUSD).toLocaleString() : '-'} USD/hari (Nilai Aset: $${v.capexUSD ? (v.capexUSD / 1e6).toFixed(2) + 'M USD' : '-'})`);
         console.log(`   • Total Cost Rantai   : $${Number(topResult['Total Cost USD/MMBTU'] || topResult['Total Cost (USD/MMBTU)'] || 0).toFixed(4)} / MMBTU`);
         console.log(`   • Total CAPEX Rantai  : $${Number(topResult['Total CAPEX (USD)'] || 0).toLocaleString()} USD`);
-        console.log(`   • Total OPEX Rantai   : $${Number(topResult['Total OPEX (USD/year)'] || 0).toLocaleString()} USD/tahun`);
+        console.log(`   • Total OPEX Rantai   : $${Number(topResult['Total OPEX (USD/year)'] || 0).toLocaleString()} USD/${horizonDays >= 365 ? 'tahun' : `${horizonDays} hari`}`);
         const utilFactor = Number(topResult['Utilitasi_Factor_LNGC'] || 0);
         const maxUtilFactor = Number(topResult['Batas_Maksimum_Utilisasi_LNGC'] || ((1 - (Number(params?.maintenance_days) || 10) / horizonDays) * 100));
-        console.log(`   • Pola & Jadwal Rute  : ${topResult['Rute'] || terminalLabel + ' ➔ ' + demandLocs.join(', ')} (RTD: ${Number(topResult['RTD'] || 0).toFixed(2)} hari, ${Math.round(topResult['voyages_year'] || 0)} voyages/thn)`);
+        console.log(`   • Pola & Jadwal Rute  : ${topResult['Rute'] || terminalLabel + ' ➔ ' + demandLocs.join(', ')} (RTD: ${Number(topResult['RTD'] || 0).toFixed(2)} hari, ${Math.round(topResult['voyages_year'] || 0)} voyages/${horizonDays >= 365 ? 'thn' : `${horizonDays}h`})`);
         console.log(`   • Utilisasi Kapal     : ${utilFactor.toFixed(1)}% (Batas Maksimum: ${maxUtilFactor.toFixed(1)}% | Status: ${utilFactor <= maxUtilFactor ? '✓ Aman' : '⚠️ Over-utilisasi'})`);
 
         if (topResult.fuelAnalysis) {
@@ -1746,9 +1987,15 @@ async function runUnified(req, res) {
       }
       console.log('═'.repeat(110) + '\n');
       // ── End Report ──────────────────────────────────────────────────────────
-      const vesselEvaluations = resultsObj?.vesselEvaluations || [];
-      const engineTerminalLogs = resultsObj?.engineTerminalLogs || [];
+      const vesselEvaluations = compactVesselEvaluationsList(resultsObj?.vesselEvaluations || [], { maxEntries: 600 });
+      const engineTerminalLogs = Array.isArray(resultsObj?.engineTerminalLogs)
+        ? resultsObj.engineTerminalLogs.slice(0, 300)
+        : [];
+      const fleetChampions = Array.isArray(resultsObj?.fleetChampions)
+        ? resultsObj.fleetChampions.slice(0, 80)
+        : [];
       report.vesselEvaluations = vesselEvaluations;
+      report.fleetChampions = fleetChampions;
       report.engineTerminalLogs = engineTerminalLogs;
 
       const reportObj = Object.keys(report).length ? report : null;
@@ -1758,55 +2005,67 @@ async function runUnified(req, res) {
         numVessels: activeNumVessels,
       };
 
-      await prisma.supplyChainRun.upsert({
-        where: { runKey },
-        update: {
-          terminal: terminalLabel,
-          locations,
-          params: runParams,
-          demand,
-          results: resultsObj,
-          topResult,
-          report: reportObj,
-        },
-        create: {
-          runKey,
-          terminal: terminalLabel,
-          locations,
-          params: runParams,
-          demand,
-          results: resultsObj,
-          topResult,
-          report: reportObj,
-        },
+      updateJobProgress({
+        stage: 'compacting',
+        percent: 84,
+        message: 'Meringkas & menduplikasi katalog rute...',
+        detail: 'Mempersiapkan penyimpanan PostgreSQL',
       });
+      const { dbResults, dbTopResult, stats } = compactResultsForStorage(resultsObj, topResult, {
+        omitTopLevelReportDuplicates: true,
+      });
+      const dbStartMs = Date.now();
+      console.log(`[DB Save] 💾 Menyimpan hasil skenario ke PostgreSQL (runKey: ${runKey}, ukuran JSONB: ${stats.afterMb} MB, ${stats.uniqueLegs} leg unik)...`);
+      updateJobProgress({
+        stage: 'saving_db',
+        percent: 90,
+        message: 'Menyimpan hasil skenario ke PostgreSQL...',
+        detail: `Payload ${stats.afterMb} MB (${stats.uniqueLegs} leg rute unik)`,
+      });
+
+      const safeReportObj = compactReportForStorage(reportObj);
+      await saveByRunKey(prisma.supplyChainRun, runKey, {
+        terminal: terminalLabel,
+        locations,
+        params: runParams,
+        demand,
+        results: dbResults,
+        topResult: dbTopResult,
+        report: safeReportObj,
+      }, {
+        requiredJsonFallbacks: { locations: [], params: {}, results: [] },
+      });
+      const dbElapsedSec = ((Date.now() - dbStartMs) / 1000).toFixed(2);
+      console.log(`[DB Save] ✅ Hasil tersimpan di SupplyChainRun (${dbElapsedSec}s). Sinkronisasi SupplyChainScenario...`);
 
       // ⚡ Auto-sync ke SupplyChainScenario agar konsisten saat di-reload via runKey
       try {
-        await prisma.supplyChainScenario.upsert({
-          where: { runKey },
-          update: {
-            terminal: terminalLabel,
-            locations,
-            params: runParams,
-            demand,
-          },
-          create: {
-            runKey,
-            terminal: terminalLabel,
-            locations,
-            params: runParams,
-            demand,
-          },
+        await saveByRunKey(prisma.supplyChainScenario, runKey, {
+          terminal: terminalLabel,
+          locations,
+          params: runParams,
+          demand,
+        }, {
+          requiredJsonFallbacks: { locations: [], params: {}, demand: {} },
         });
       } catch (scenarioSyncErr) {
         console.warn(`[SupplyChain Engine] Warning saat auto-sync scenario (${runKey}):`, scenarioSyncErr?.message);
       }
 
+      await markCheckpointCompleted(runKey);
+
+      updateJobProgress({
+        stage: 'building_response',
+        percent: 97,
+        message: 'Menyusun tabel & grafik untuk UI...',
+        detail: `Tersimpan ke DB (${stats.afterMb} MB dalam ${dbElapsedSec}s)`,
+      });
+      console.log(`[DB Save] 📤 Selesai tersimpan. Mengirim tabel & laporan ke UI...`);
+
       const { tables } = normalizeResultsForResponse({
         method,
         numVessels: activeNumVessels,
-        results: resultsObj,
+        results: dbResults,
       });
       return res.json({
         runKey,
@@ -1843,6 +2102,7 @@ async function runUnified(req, res) {
         topResult,
         auditTrail: topResult?.auditTrail || [],
         vesselEvaluations,
+        fleetChampions,
         engineTerminalLogs,
       });
     }
@@ -1856,11 +2116,27 @@ async function runUnified(req, res) {
     };
 
     const userNumVessels = Number(req.body.numVessels) || 0; // 0 = Auto / AI Smart Engine
-    const horizonDays = Number(req.body.timeHorizon || params?.timeHorizon || params?.time_horizon || 365) || 365;
+    const horizonDays = resolveHorizonDaysFromRequest(req.body, params);
     const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
     const dynamicAvailability = Math.max(0.1, Math.min(1.0, 1 - (maintDays / horizonDays)));
     if (params) params.vessel_availability = dynamicAvailability;
     const healthyThreshold = dynamicAvailability * 100;
+
+    const makeEngineCheckpointOpts = async (targetMethod, targetK) => {
+      const resumeState = req.body.forceRecompute === true
+        ? null
+        : await loadResumeCheckpoint(runKey, targetMethod, targetK);
+      return {
+        resumeState,
+        onCheckpoint: (cpData) => persistCheckpoint(runKey, {
+          method: targetMethod,
+          numVessels: targetK,
+          stage: targetMethod === 'hub-spoke' ? 'optimizing_hub_spoke' : 'optimizing_fleet',
+          message: `Menyimpan checkpoint (${targetMethod}, ${targetK} kapal)...`,
+          ...cpData,
+        }),
+      };
+    };
 
     const resolveScenarioMetrics = (resObj) => {
       if (!resObj) return { topResult: null, cost: Infinity, util: 100 };
@@ -1928,13 +2204,14 @@ async function runUnified(req, res) {
           });
         const topResult = results.rankings?.[0] || results.system?.[0] || null;
         if (topResult) topResult.method = 'hub-spoke';
-        return saveAndRespond({ resultsObj: results, topResult, mode: 'single', finalNumVessels: 1 });
+        return await saveAndRespond({ resultsObj: results, topResult, mode: 'single', finalNumVessels: 1 });
       }
 
       // CASE B: User secara eksplisit menentukan multi-feeder (>= 2)
       if (userNumVessels >= 2) {
         const targetFeeders = Math.min(maxPossibleFeeders, userNumVessels);
         console.log(`[Hub-Spoke Multi-Feeder] Menjalankan ${targetFeeders} feeder atas pilihan user...`);
+        const cpOptsHs = await makeEngineCheckpointOpts('hub-spoke', targetFeeders);
         const results = hasRisk
           ? await runHubSpokeNVesselModelRisk({
             vessels, routes, oru, terminal,
@@ -1943,6 +2220,7 @@ async function runUnified(req, res) {
             weatherCacheByZone, spatialWaypointsMap,
             numFeeders: targetFeeders,
             ...engineConfig,
+            ...cpOptsHs,
           })
           : await runHubSpokeNVesselModel({
             vessels, routes, oru, terminal,
@@ -1951,10 +2229,11 @@ async function runUnified(req, res) {
             weatherCacheByZone, spatialWaypointsMap,
             numFeeders: targetFeeders,
             ...engineConfig,
+            ...cpOptsHs,
           });
         const topResult = results.rankings?.[0] || results.system?.[0] || null;
         if (topResult) topResult.method = 'hub-spoke';
-        return saveAndRespond({ resultsObj: results, topResult, mode: 'multi-vessel', finalNumVessels: targetFeeders });
+        return await saveAndRespond({ resultsObj: results, topResult, mode: 'multi-vessel', finalNumVessels: targetFeeders });
       }
 
       // CASE C: Mode Otomatis (AI Smart U-Curve Hub-Spoke)
@@ -1965,8 +2244,9 @@ async function runUnified(req, res) {
         minK: 1,
         maxK: aiMaxFeeders,
         evaluateK: async (k) => {
-          const r = (k === 1)
-            ? (hasRisk
+          let r;
+          if (k === 1) {
+            r = hasRisk
               ? await runHubSpokeSingleModelRisk({
                 vessels, routes, oru, terminal,
                 selectedLocations: locations, demandBBTUD: demandBbtud,
@@ -1978,8 +2258,10 @@ async function runUnified(req, res) {
                 selectedLocations: locations, demandBBTUD: demandBbtud,
                 params, inflationFactor, geoMap,
                 weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
-              }))
-            : (hasRisk
+              });
+          } else {
+            const cpOptsUcHs = await makeEngineCheckpointOpts('hub-spoke', k);
+            r = hasRisk
               ? await runHubSpokeNVesselModelRisk({
                 vessels, routes, oru, terminal,
                 selectedLocations: locations, demandBBTUD: demandBbtud,
@@ -1987,6 +2269,7 @@ async function runUnified(req, res) {
                 weatherCacheByZone, spatialWaypointsMap,
                 numFeeders: k,
                 ...engineConfig,
+                ...cpOptsUcHs,
               })
               : await runHubSpokeNVesselModel({
                 vessels, routes, oru, terminal,
@@ -1995,7 +2278,9 @@ async function runUnified(req, res) {
                 weatherCacheByZone, spatialWaypointsMap,
                 numFeeders: k,
                 ...engineConfig,
-              }));
+                ...cpOptsUcHs,
+              });
+          }
           const top = r?.rankings?.[0] || r?.system?.[0] || null;
           if (top) top.method = 'hub-spoke';
           return r;
@@ -2004,7 +2289,7 @@ async function runUnified(req, res) {
 
       if (best) {
         console.log(`[AI Optimizer Hub-Spoke] 🏆 Terpilih: ${best.k} Feeder ($${best.cost.toFixed(4)}/MMBTU).`);
-        return saveAndRespond({
+        return await saveAndRespond({
           resultsObj: best.resultsObj,
           topResult: best.topResult,
           mode: best.k > 1 ? 'multi-vessel' : 'single',
@@ -2012,7 +2297,7 @@ async function runUnified(req, res) {
         });
       }
       const fallback = trials[0]?.resultsObj || {};
-      return saveAndRespond({ resultsObj: fallback, topResult: null, mode: 'single', finalNumVessels: 1 });
+      return await saveAndRespond({ resultsObj: fallback, topResult: null, mode: 'single', finalNumVessels: 1 });
     }
 
     // ======================
@@ -2040,9 +2325,10 @@ async function runUnified(req, res) {
             method,
           });
         const topResult = results[0] || null;
-        return saveAndRespond({ resultsObj: results, topResult, mode: 'single', finalNumVessels: 1 });
+        return await saveAndRespond({ resultsObj: results, topResult, mode: 'single', finalNumVessels: 1 });
       } else {
         // >= 2 titik demand = N kapal terdedikasi (1 kapal melayani 1 spoke secara langsung)
+        const cpOptsP2P = await makeEngineCheckpointOpts(method, targetVessels);
         const multiResults = hasRisk
           ? await runNVesselProbabilityModelRisk({
             vessels, routes, oru, terminal,
@@ -2052,6 +2338,7 @@ async function runUnified(req, res) {
             numVessels: targetVessels,
             method,
             ...engineConfig,
+            ...cpOptsP2P,
           })
           : await runNVesselProbabilityModel({
             vessels, routes, oru, terminal,
@@ -2061,9 +2348,10 @@ async function runUnified(req, res) {
             numVessels: targetVessels,
             method,
             ...engineConfig,
+            ...cpOptsP2P,
           });
         const bestMulti = multiResults?.rankings?.[0] || multiResults?.system?.[0] || multiResults?.total?.[0] || null;
-        return saveAndRespond({ resultsObj: multiResults, topResult: bestMulti, mode: 'multi-vessel', finalNumVessels: targetVessels });
+        return await saveAndRespond({ resultsObj: multiResults, topResult: bestMulti, mode: 'multi-vessel', finalNumVessels: targetVessels });
       }
     }
 
@@ -2089,13 +2377,14 @@ async function runUnified(req, res) {
           method,
         });
       const topResult = results[0] || null;
-      return saveAndRespond({ resultsObj: results, topResult, mode: 'single', finalNumVessels: 1 });
+      return await saveAndRespond({ resultsObj: results, topResult, mode: 'single', finalNumVessels: 1 });
     }
 
     // CASE B: User secara eksplisit menentukan multi-kapal (>= 2)
     if (userNumVessels >= 2) {
       const targetVessels = Math.min(locations.length, userNumVessels);
       console.log(`[Milk-Run Multi-Vessel] Menjalankan ${targetVessels} kapal atas pilihan user...`);
+      const cpOptsMR = await makeEngineCheckpointOpts(method, targetVessels);
       const results = hasRisk
         ? await runNVesselProbabilityModelRisk({
           vessels, routes, oru, terminal,
@@ -2105,6 +2394,7 @@ async function runUnified(req, res) {
           numVessels: targetVessels,
           method,
           ...engineConfig,
+          ...cpOptsMR,
         })
         : await runNVesselProbabilityModel({
           vessels, routes, oru, terminal,
@@ -2114,9 +2404,10 @@ async function runUnified(req, res) {
           numVessels: targetVessels,
           method,
           ...engineConfig,
+          ...cpOptsMR,
         });
       const topResult = results.system?.[0] || results.total?.[0] || null;
-      return saveAndRespond({ resultsObj: results, topResult, mode: 'multi-vessel', finalNumVessels: targetVessels });
+      return await saveAndRespond({ resultsObj: results, topResult, mode: 'multi-vessel', finalNumVessels: targetVessels });
     }
 
     // CASE C: Mode Otomatis (AI Smart U-Curve Milk-Run)
@@ -2143,41 +2434,47 @@ async function runUnified(req, res) {
               weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
               method,
             }))
-          : (hasRisk
-            ? await runNVesselProbabilityModelRisk({
-              vessels, routes, oru, terminal,
-              selectedLocations: locations, demandBBTUD: demandBbtud,
-              params, inflationFactor, riskDB, geoMap,
-              weatherCacheByZone, spatialWaypointsMap,
-              numVessels: k,
-              method,
-              ...engineConfig,
-            })
-            : await runNVesselProbabilityModel({
-              vessels, routes, oru, terminal,
-              selectedLocations: locations, demandBBTUD: demandBbtud,
-              params, inflationFactor, geoMap,
-              weatherCacheByZone, spatialWaypointsMap,
-              numVessels: k,
-              method,
-              ...engineConfig,
-            }))
+          : await (async () => {
+            const cpOptsUcMR = await makeEngineCheckpointOpts(method, k);
+            return hasRisk
+              ? runNVesselProbabilityModelRisk({
+                vessels, routes, oru, terminal,
+                selectedLocations: locations, demandBBTUD: demandBbtud,
+                params, inflationFactor, riskDB, geoMap,
+                weatherCacheByZone, spatialWaypointsMap,
+                numVessels: k,
+                method,
+                ...engineConfig,
+                ...cpOptsUcMR,
+              })
+              : runNVesselProbabilityModel({
+                vessels, routes, oru, terminal,
+                selectedLocations: locations, demandBBTUD: demandBbtud,
+                params, inflationFactor, geoMap,
+                weatherCacheByZone, spatialWaypointsMap,
+                numVessels: k,
+                method,
+                ...engineConfig,
+                ...cpOptsUcMR,
+              });
+          })()
       ),
     });
 
     if (bestMR) {
       console.log(`[AI Optimizer Milk-Run] 🏆 Terpilih: ${bestMR.k} Kapal ($${bestMR.cost.toFixed(4)}/MMBTU).`);
-      return saveAndRespond({
+      return await saveAndRespond({
         resultsObj: bestMR.resultsObj,
         topResult: bestMR.topResult,
         mode: bestMR.k > 1 ? 'multi-vessel' : 'single',
         finalNumVessels: bestMR.k,
       });
     }
-    return saveAndRespond({ resultsObj: trialsMR[0]?.resultsObj || [], topResult: null, mode: 'single', finalNumVessels: 1 });
+    return await saveAndRespond({ resultsObj: trialsMR[0]?.resultsObj || [], topResult: null, mode: 'single', finalNumVessels: 1 });
 
   } catch (e) {
     console.error('runUnified error:', e);
+    await markCheckpointFailed(req.runKey, e);
     return res.status(500).json({ error: 'Engine run error', detail: e.message, stack: e.stack });
   }
 }
@@ -2222,4 +2519,142 @@ async function runSensitivity(req, res) {
   }
 }
 
-module.exports = { run, getByKey, runTwin, runUnified, runSensitivity };
+/**
+ * Wrapper mendukung synchronous call & asynchronous polling job (`asyncJob: true`).
+ */
+async function runUnified(req, res) {
+  const wantsAsync = Boolean(req?.body?.asyncJob);
+  if (!wantsAsync) {
+    return await executeRunUnified(req, res);
+  }
+
+  const primaryTerminal = req.body.terminal;
+  const terminals = Array.isArray(req.body.terminals) && req.body.terminals.length
+    ? req.body.terminals
+    : (primaryTerminal ? [primaryTerminal] : []);
+  if (!terminals.length) {
+    return res.status(400).json({ error: 'terminal (string atau array) wajib diisi' });
+  }
+
+  // Cegah duplikasi proses berat jika runKey yang sama masih berjalan di background
+  const existingRunning = findRunningJobByRunKey(req.runKey);
+  if (existingRunning) {
+    return res.status(202).json({
+      asyncJob: true,
+      jobId: existingRunning.jobId,
+      status: existingRunning.status,
+      runKey: req.runKey,
+      reattached: true,
+    });
+  }
+
+  // Simpan draf SupplyChainScenario secara non-blocking bila belum ada,
+  // sehingga POST /api/supplychain/run langsung merespons 202 tanpa tertahan I/O DB.
+  setImmediate(() => {
+    withPrismaRetry(
+      async () => {
+        const exists = await prisma.supplyChainScenario.findUnique({
+          where: { runKey: req.runKey },
+          select: { id: true },
+        });
+        if (exists) return exists;
+        const draftScenario = buildScenarioRecordFromBody(req.body);
+        return saveByRunKey(prisma.supplyChainScenario, req.runKey, draftScenario, {
+          requiredJsonFallbacks: { locations: [], params: {}, demand: {} },
+        });
+      },
+      { label: 'draftScenario' }
+    ).catch((draftErr) => {
+      console.warn(`[SupplyChainScenario] Warning menyimpan draf awal (${req.runKey}):`, draftErr?.message);
+    });
+  });
+
+  const job = createJob({
+    runKey: req.runKey,
+    meta: {
+      terminal: terminals.join(', '),
+      method: req.body.method || 'milk-run',
+      locationsCount: Array.isArray(req.body.locations) ? req.body.locations.length : 0,
+    },
+  });
+
+  const jobRes = {
+    _statusCode: 200,
+    status(code) {
+      this._statusCode = code;
+      return this;
+    },
+    json(payload) {
+      if (this._statusCode >= 400) {
+        failJob(job, payload, this._statusCode);
+      } else {
+        completeJob(job, payload);
+      }
+      return payload;
+    },
+  };
+
+  runWithProgressJob(job, () => executeRunUnified(req, jobRes))
+    .catch(async (err) => {
+      console.error(`[Job ${job.jobId}] Unexpected failure:`, err);
+      await markCheckpointFailed(req.runKey, err);
+      failJob(job, { error: err?.message || 'Engine run error', stack: err?.stack }, 500);
+    });
+
+  return res.status(202).json({
+    asyncJob: true,
+    jobId: job.jobId,
+    status: job.status,
+    runKey: req.runKey,
+  });
+}
+
+async function getJobStatus(req, res) {
+  const snapshot = getJobSnapshot(req.params.jobId);
+  if (snapshot) {
+    return res.json(snapshot);
+  }
+
+  // Fallback via runKey in PostgreSQL if backend restarted or RAM job expired
+  const runKey = req.query?.runKey;
+  if (runKey) {
+    try {
+      const doneRun = await prisma.supplyChainRun.findUnique({ where: { runKey }, select: { runKey: true } });
+      if (doneRun) {
+        return res.json({
+          jobId: req.params.jobId,
+          runKey,
+          status: 'completed_in_db',
+          stage: 'done',
+          percent: 100,
+          message: 'Hasil sudah tersimpan di database! Memuat...',
+        });
+      }
+      const cp = await prisma.supplyChainJobCheckpoint.findUnique({ where: { runKey } });
+      if (cp) {
+        if (cp.status === 'failed') {
+          return res.json({
+            jobId: req.params.jobId,
+            runKey,
+            status: 'failed',
+            stage: 'error',
+            statusCode: 500,
+            error: { error: cp.message || 'Engine run error', detail: cp.errorDetail || undefined },
+          });
+        }
+        return res.status(409).json({
+          error: 'Backend sempat restart di tengah jalan. Checkpoint tersimpan di DB — klik Run lagi untuk melanjutkan otomatis.',
+          resumable: true,
+          processedPartitions: cp.processedPartitions,
+          totalPartitions: cp.totalPartitions,
+        });
+      }
+    } catch (_) {
+      // ignore fallback error
+    }
+  }
+
+  return res.status(404).json({ error: 'Job simulasi tidak ditemukan atau sudah kedaluwarsa' });
+}
+
+module.exports = { run, getByKey, runTwin, runUnified, getJobStatus, runSensitivity, resolveHorizonDaysFromRequest };

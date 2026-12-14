@@ -15,8 +15,11 @@ router.use(async (req, res, next) => {
 // Create/Update scenario → return runKey
 router.post('/scenario', validateSupplyChainInput, scenCtrl.upsertScenario);
 
-// Unified run: single or twin based on body.twin
+// Unified run: single or twin based on body.twin (supports asyncJob: true -> 202 + polling)
 router.post('/run', validateSupplyChainInput, runCtrl.runUnified);
+
+// Poll progress & result of a background job (supplychain run or layer run)
+router.get('/jobs/:jobId', runCtrl.getJobStatus);
 
 // 3-layer mode on top of the same engine (Layer 1 critical points, Layer 2 weather/TOM/inventory, Layer 3 emissions/ranking/simulation)
 const layersCtrl = require('../controllers/supplychainLayers.controller');

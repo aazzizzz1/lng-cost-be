@@ -8,6 +8,7 @@
 const prisma = require('../config/db');
 const crypto = require('crypto');
 const runCtrl = require('../controllers/supplychainRun.controller');
+const { updateJobProgress } = require('./runProgressService');
 const { validateSupplyChainInput } = require('../middlewares/supplychain.middleware');
 const S = require('./layered/siteData');
 const F = require('./layered/forecast');
@@ -19,7 +20,7 @@ const { criticalPoint, levelById } = require('./layered/siteModel');
 const { evaluateRC } = require('./layered/terminalModel');
 const refCurves = require('./layered/refCurves');
 const { reconcileReceivingCost } = require('./layered/costReconciliation');
-const { historicalExtremes } = require('./layered/weatherHistory');
+const { cachedHistoricalExtremes, DEFAULT_RADIUS_KM } = require('./layered/weatherHistory');
 const { historicalSiteWeather } = require('./layered/historicalSiteWeather');
 const { validateHybridMatrixInput, buildLegacyHybridMatrix, matrixCandidateForLayer2 } = require('./layered/legacyHybridMatrix');
 const { evaluateScheduleLayer2 } = require('./layered/scheduleLayer2');
@@ -63,71 +64,42 @@ const callRun = async (body) => {
       status(c) { this.statusCode = c; return this; },
       json(o) { resolve({ status: this.statusCode, body: aliasEngineBody(o) }); },
     };
-    const req = { body: JSON.parse(JSON.stringify(body)), params: {}, headers: {} };
+    // Run bersarang selalu sinkron di dalam job layer (asyncJob hanya berlaku untuk request HTTP terluar).
+    const { asyncJob: _async, ...syncBody } = body;
+    const req = { body: JSON.parse(JSON.stringify(syncBody)), params: {}, headers: {} };
     // Same validation as /run, but isolate layered results by engine/data version.
     validateSupplyChainInput(req, res, () => {
       req.runKey = crypto.createHash('sha256').update(`${req.runKey}|receiving-origin-route-components-4|data-${version.version}`).digest('hex');
-      runCtrl.runUnified(req, res);
+      runCtrl.runUnified(req, res).catch((err) => resolve({ status: 500, body: { error: 'Engine run error', detail: err.message } }));
     });
   });
 };
 
 const TOPOLOGIES = ['point-to-point', 'milk-run', 'hub-spoke'];
-const sumOf = (arr, f) => arr.reduce((s, x) => s + (Number(f(x)) || 0), 0);
 
-// Point-to-point = one dedicated engine run per receiving location; the rows are combined rank-by-rank into system rows.
-function mergeP2P(outs, dems) {
-  const tabs = outs.map((o) => mainTable(o.tables));
-  const nRows = Math.min(5, ...tabs.map((t) => t.length));
-  const totalDem = sumOf(dems, (d) => d) || 1;
-  const rows = [];
-  for (let i = 0; i < nRows; i++) {
-    const parts = tabs.map((t) => t[i]);
-    const row = {
-      'Nama Kapal': parts.map((p) => p['Nama Kapal']).join(' + '),
-      Rute: parts.map((p) => p.Rute).join(' | '),
-      'Total CAPEX (USD)': sumOf(parts, (p) => p['Total CAPEX (USD)']),
-      'Total OPEX (USD/year)': sumOf(parts, (p) => p['Total OPEX (USD/year)']),
-      'Total Jarak (NM)': sumOf(parts, (p) => p['Total Jarak (NM)']),
-      'Speed (knot)': sumOf(parts, (p) => p['Speed (knot)']) / parts.length,
-      'Total Cost (USD/MMBTU)': parts.reduce((s, p, k) => s + (Number(p['Total Cost (USD/MMBTU)']) || 0) * dems[k], 0) / totalDem,
-    };
-    for (const key of Object.keys(parts[0])) {
-      if (/(^|_)(Jetty|Trestle) (CAPEX \(USD\)|OPEX \(USD\/year\))$/.test(key)) row[key] = sumOf(parts, (p) => p[key]);
-    }
-    for (const key of ['Receiving CAPEX (USD)', 'Receiving OPEX (USD/year)', 'Origin CAPEX (USD)', 'Origin OPEX (USD/year)']) {
-      if (parts.some((p) => !Number.isFinite(p[key]))) throw new Error(`Rincian ${key} tidak tersedia untuk P2P`);
-      row[key] = parts.reduce((sum, p) => sum + p[key], 0);
-    }
-    parts.slice(0, 5).forEach((p, k) => {
-      row[`V${k + 1}_Nama Kapal`] = p['Nama Kapal'];
-      row[`V${k + 1}_Total Jarak (NM)`] = p['Total Jarak (NM)'];
-      if (p.waypoints) row[`V${k + 1}_waypoints`] = p.waypoints;
-    });
-    rows.push(row);
-  }
-  return {
-    ...outs[0], tables: { milkRun: rows }, results: rows,
-    report: { ...outs[0].report, jetty: outs.flatMap((o) => o.report?.jetty || []), oruCapex: outs.flatMap((o) => o.report?.oruCapex || []) },
-  };
-}
-
+// Nama armada dari engine dapat berformat "KAGUYA (M) -> Coralius (F1)", "3x Shinju Maru No. 2" atau "[K1] A + [K2] B".
+// Selalu dinormalkan ke nama kapal di katalog sebelum dicari di database.
+const cleanVesselName = (n) => String(n ?? '')
+  .replace(/^\s*\d+x\s+/i, '')
+  .replace(/^\s*\[K\d+\]\s*/i, '')
+  .replace(/\s*\((?:Armada Kembar|M|F\d+)\)\s*$/i, '')
+  .trim();
+const splitVesselNames = (vessel) => String(vessel ?? '').split(/ -> | \+ /).map(cleanVesselName).filter(Boolean);
+// Topologi dijalankan langsung oleh engine Layer 1 (sama seperti tombol Run): point-to-point = satu kapal dedikasi per
+// lokasi (kapal tunggal bila 1 lokasi), milk-run, hub-spoke. Label metode pada log/laporan selalu mengikuti topologi.
 async function runEngine(run, topology) {
   const locs = run.locations || [];
-  if (topology !== 'point-to-point' || locs.length < 2) return callRun({ ...run, method: topology === 'hub-spoke' ? 'hub-spoke' : 'milk-run' });
-  const outs = [];
-  for (const l of locs) {
-    const r = await callRun({ ...run, method: 'milk-run', locations: [l], demand: { [l]: run.demand?.[l] } });
-    if (r.status !== 200) return r;
-    outs.push(r.body);
+  // Jumlah kapal tidak boleh melebihi jumlah lokasi pada run engine itu sendiri (0 = otomatis tetap 0).
+  const fleetFor = (count) => (Number(run.numVessels) > 0 ? Math.max(1, Math.min(Number(run.numVessels), count)) : run.numVessels);
+  if (topology === 'point-to-point') {
+    return callRun({ ...run, method: 'point-to-point', numVessels: Math.max(1, locs.length) });
   }
-  return { status: 200, body: mergeP2P(outs, locs.map((l) => Number(run.demand?.[l]) || 0)) };
+  return callRun({ ...run, method: topology === 'hub-spoke' ? 'hub-spoke' : 'milk-run', numVessels: fleetFor(locs.length) });
 }
-
 const pickRow = (r, keys) => { for (const k of keys) if (r && r[k] != null) return Number(r[k]) || 0; return 0; };
 
 function mainTable(tables = {}) {
-  return tables.milkRun || tables.system || tables.hubSpoke || tables.ranking || [];
+  return tables.milkRun || tables.system || tables.pointToPoint || tables.hubSpoke || tables.ranking || [];
 }
 
 function riskFor(code, allCodes, custom) {
@@ -136,6 +108,9 @@ function riskFor(code, allCodes, custom) {
   const codes = code === 'SC1' ? [WEATHER_RISK_CODE] : allCodes;
   return { selections: Object.fromEntries(SECTIONS.map((s) => [s, codes])) };
 }
+
+// Skenario utama (Top Skenario) untuk peta/tabel engine, shortlist Layer 2 dan hitung ulang cuaca.
+const primaryScenario = (body, hasCustom) => body.scenario || (hasCustom ? 'SC-CUSTOM' : 'SC0');
 
 const hasSelections = (risk) => risk?.selections && Object.values(risk.selections).some((v) => Array.isArray(v) && v.length);
 
@@ -170,9 +145,11 @@ async function layer1(body) {
 async function layer1Inner(body, snap) {
   const pyears = Number(body.params?.Penyaluran) || 20;
   const demandOf = (n) => Number(body.demand?.[n]) || 0;
-  const historyEnabled = body.historicalWeatherRadiusKm != null;
-  const historyRadius = Number(body.historicalWeatherRadiusKm);
-  if (historyEnabled && (body.historicalWeatherRadiusKm === '' || !Number.isFinite(historyRadius) || historyRadius <= 0 || historyRadius > 100)) {
+  // Klasifikasi site penerima selalu memakai maksimum historis angin dan gelombang (WeatherGridFrame), tanpa centang.
+  // Radius kosong = 25 km; bila tidak ada pusat grid di dalamnya dicoba 50 km lalu 100 km (weatherHistory.js).
+  const radiusInput = body.historicalWeatherRadiusKm;
+  const historyRadius = radiusInput === undefined || radiusInput === null || radiusInput === '' ? DEFAULT_RADIUS_KM : Number(radiusInput);
+  if (!Number.isFinite(historyRadius) || historyRadius <= 0 || historyRadius > 100) {
     throw Object.assign(new Error('Radius cuaca historis harus lebih dari 0 dan paling besar 100 km'), { statusCode: 400 });
   }
   const totalBbtud = (body.locations || []).reduce((s, n) => s + demandOf(n), 0);
@@ -202,7 +179,7 @@ async function layer1Inner(body, snap) {
   const mode = TOPOLOGIES.includes(body.topologyMode) ? body.topologyMode : 'hybrid';
   const topologies = n === 1 ? ['milk-run'] : mode === 'hybrid' ? TOPOLOGIES : [mode];
   const pick = (all, ids) => { const f = Array.isArray(ids) && ids.length ? all.filter((x) => ids.includes(x.id)) : all; return f.length ? f : all; };
-  const LV = pick(S.SITE_LEVELS, body.siteLevels);
+  let LV = pick(S.SITE_LEVELS, body.siteLevels);
   const RCD = pick(S.RC_DEFS, body.receivingConfigs);
 
   const cp1 = [];
@@ -210,6 +187,7 @@ async function layer1Inner(body, snap) {
     for (const method of topologies) {
       if (method === 'hub-spoke' && n < 2) continue;
       const risk = riskFor(sc.id, allCodes, custom);
+      updateJobProgress({ stage: 'layer1_topology', message: `Layer 1: skenario ${sc.id} · topologi ${method}`, detail: `Evaluasi ${cp1.length + 1} dari ${scDefs.length * topologies.length} kombinasi skenario x topologi` });
       // Layer 1 is nominal-weather screening; weather is only applied from Layer 2
       const { weatherTimestamp: _w, weatherEnabled: _we, ...nominal } = body;
       const { status, body: out } = await runEngine({ ...nominal, numVessels: 1, risk: risk || undefined, screening: true }, method);
@@ -234,14 +212,51 @@ async function layer1Inner(body, snap) {
   // CP2 + CP3 : site level MS0..MS6 x RC-1..RC-4 for each demand point, reference vessel = best of SC0
   return (async () => {
     const scope = await loadScope(body);
-    if (historyEnabled && scope.stops.length !== (body.locations || []).length) {
-      throw Object.assign(new Error('Semua lokasi penerima harus tersedia di database untuk analisis cuaca historis'), { statusCode: 400 });
+
+    // Klasifikasi site: maksimum historis per lokasi (satu lintasan frame untuk semua lokasi, cache 12 jam).
+    // Bila histori tidak tersedia / tidak lengkap / melampaui MS6, lokasi itu memakai P90 prakiraan dan alasannya dicatat.
+    let historyResults;
+    try {
+      historyResults = await cachedHistoricalExtremes(scope.stops.map((l) => l.id), { radiusKm: historyRadius });
+    } catch (e) {
+      if (e.statusCode === 400) throw e;
+      historyResults = scope.stops.map(() => ({ error: e }));
     }
     let fc = null;
-    if (!historyEnabled) {
-      try { fc = await F.loadScenarios({ days: Number(body.forecastDays) || 30 }); } catch (_) { fc = null; }
+    let fcLoaded = false;
+    const forecastFallback = async () => {
+      if (!fcLoaded) {
+        fcLoaded = true;
+        try { fc = await F.loadScenarios({ days: Number(body.forecastDays) || 30 }); } catch (_) { fc = null; }
+      }
+      return fc;
+    };
+    const detections = [];
+    for (let k = 0; k < scope.stops.length; k++) {
+      const loc = scope.stops[k];
+      const outcome = historyResults[k] || { error: new Error('hasil histori tidak tersedia') };
+      let history = outcome.history || null;
+      let weatherOverrides = {};
+      let historyNote = null;
+      if (history) {
+        try { weatherOverrides = historicalSiteWeather(history, S.SITE_LEVELS, loc.name); }
+        catch (e) { historyNote = e.message; history = null; }
+      } else {
+        historyNote = outcome.error?.message || 'histori tidak tersedia';
+      }
+      if (history && outcome.widened) historyNote = `radius diperlebar ke ${outcome.radiusKm} km karena tidak ada pusat grid dalam ${outcome.requestedRadiusKm} km`;
+      const forecast = history ? null : await forecastFallback();
+      const site = await getSiteConditions({ id: loc.id, name: loc.name, latitude: loc.latitude, longitude: loc.longitude }, { fc: forecast, overrides: weatherOverrides });
+      detections.push({ loc, site, history, historyNote, forecast });
     }
-    const refName = String(hybrid.find((h) => h.sc === 'SC0')?.vessel || okRows[0].top[0].vessel).split(/ -> | \+ /)[0];
+
+    // Level yang terdeteksi (atau dipilih pengguna) selalu ikut dievaluasi walau di luar filter MS yang dipilih.
+    const neededLevels = new Set(detections.map((d) => body.infraByLocation?.[d.loc.name]?.level || d.site.level));
+    if (S.SITE_LEVELS.some((l) => neededLevels.has(l.id) && !LV.some((x) => x.id === l.id))) {
+      LV = S.SITE_LEVELS.filter((l) => neededLevels.has(l.id) || LV.some((x) => x.id === l.id));
+    }
+
+    const refName = splitVesselNames(hybrid.find((h) => h.sc === 'SC0')?.vessel || okRows[0].top[0].vessel)[0];
     const refV = await prisma.vessel.findFirst({ where: { name: refName } });
     if (!refV) throw Object.assign(new Error(`Kapal referensi tidak ditemukan: ${refName}`), { statusCode: 422 });
     const vessel = {
@@ -253,16 +268,7 @@ async function layer1Inner(body, snap) {
     const fx = S.ASSUMPTIONS.fx.idrPerUsd;
     const sites = [];
     const siteCosts = new Map();
-    for (const loc of scope.stops) {
-      const history = historyEnabled ? await historicalExtremes({ locationId: loc.id, radiusKm: historyRadius }) : null;
-      const weatherOverrides = history ? historicalSiteWeather(history, S.SITE_LEVELS, loc.name) : {};
-      const site = await getSiteConditions({ id: loc.id, name: loc.name, latitude: loc.latitude, longitude: loc.longitude }, { fc: history ? null : fc, overrides: weatherOverrides });
-      if (historyEnabled) {
-        const chosenLevel = body.infraByLocation?.[loc.name]?.level || site.level;
-        if (!LV.some((l) => l.id === chosenLevel)) {
-          throw Object.assign(new Error(`Level ${chosenLevel} untuk ${loc.name} tidak termasuk filter siteLevels`), { statusCode: 400 });
-        }
-      }
+    for (const { loc, site, history, historyNote, forecast } of detections) {
       const bbtud = demandOf(loc.name);
       const dailyM3 = (bbtud * 1000) / S.ASSUMPTIONS.lngEnergyMmbtuPerM3;
       const mmscfd = (bbtud * 1000) / hv;
@@ -289,7 +295,7 @@ async function layer1Inner(body, snap) {
       });
       sites.push({
         locationId: loc.id, name: loc.name, demandBbtud: bbtud,
-        detected: { level: site.level, levelName: levelById(site.level).name, hsM: site.hs, windKt: site.windKt, currentKt: site.currentKt, tideM: site.tideM, lPerD: site.lPerD, source: site.source, confidence: site.classification?.confidence, weatherBasis: history ? 'historical-maxima' : (fc ? 'forecast-p90' : 'default'), history },
+        detected: { level: site.level, levelName: levelById(site.level).name, hsM: site.hs, windKt: site.windKt, currentKt: site.currentKt, tideM: site.tideM, lPerD: site.lPerD, source: site.source, confidence: site.classification?.confidence, weatherBasis: history ? 'historical-maxima' : (forecast ? 'forecast-p90' : 'default'), historyNote, history },
         critical, levels,
       });
     }
@@ -352,8 +358,8 @@ async function layer1Inner(body, snap) {
 
     // Shortlist = kapal Top Skenario (skenario + topologi yang sama dengan engineView, biaya persis sama) lebih dulu,
     // lalu kapal tambahan dari run lain dengan biaya termurahnya masing-masing (label SC/topologi dari run termurah itu).
-    const vesselNamesOf = (vessel) => String(vessel).split(/ -> | \+ /).map((n) => n.replace(/\s*\((?:M|F\d+)\)$/, '').trim()).filter(Boolean);
-    const primarySc = body.scenario || (scDefs.some((s) => s.id === 'SC-CUSTOM') ? 'SC-CUSTOM' : 'SC2');
+    const vesselNamesOf = splitVesselNames;
+    const primarySc = primaryScenario(body, scDefs.some((s) => s.id === 'SC-CUSTOM'));
     const primaryBest = hybrid.find((h) => h.sc === primarySc) || hybrid.slice().sort((a, b) => a.costUsdMmbtu - b.costUsdMmbtu)[0];
     const primaryRun = primaryBest && okRows.find((r) => r.sc === primaryBest.sc && r.topology === primaryBest.bestTopology);
     const shortlist = [];
@@ -379,6 +385,7 @@ async function layer1Inner(body, snap) {
       const chosen = (want.rc && feas.find((r) => r.rc === want.rc)) || [...feas].sort((a, b) => a.annualUsd - b.annualUsd)[0] || null;
       return {
         locationId: s.locationId, name: s.name, level: lvRow?.level, rc: chosen?.rc || null, rcName: chosen?.name || null, userSelected: !!(want.level || want.rc),
+        weatherBasis: s.detected.weatherBasis, historyNote: s.detected.historyNote || null,
         capexUsd: chosen?.capexUsd ?? null, opexUsdYr: chosen?.opexUsdYr ?? null, annualUsd: chosen?.annualUsd ?? null,
         options: (lvRow?.rcs || []).map((r) => ({ rc: r.rc, name: r.name, feasible: r.feasible !== false, annualUsd: r.annualUsd ?? null, capexUsd: r.capexUsd ?? null, reason: r.reason || null })),
       };
@@ -419,7 +426,9 @@ async function layeredBody(body, shortlist, infraPlan = []) {
   const overrides = {};
   for (const s of scope.stops) {
     const o = body.infraByLocation?.[s.name] || {};
-    const level = o.level || (body.historicalWeatherRadiusKm != null ? infraPlan.find((p) => p.name === s.name)?.level : null);
+    // Level dari klasifikasi historis otomatis diteruskan ke sub-engine agar semua layer memakai kelas site yang sama.
+    const plan = infraPlan.find((p) => p.name === s.name);
+    const level = o.level || (plan?.weatherBasis === 'historical-maxima' ? plan.level : null);
     if (level || o.rc) overrides[s.id] = { ...(level ? { level } : {}), ...(o.rc ? { rc: o.rc } : {}) };
   }
   return {
@@ -433,10 +442,11 @@ async function layeredBody(body, shortlist, infraPlan = []) {
 }
 
 // Full legacy engine run (same response shape as POST /run: tables with waypoints, berth/port report, riskSummary) so every layer can draw on the one map.
-async function engineView(body, l1, { weather, vessels, topN }) {
+async function engineView(body, l1, { weather, vessels, topN, restrict = true }) {
   const cp1 = l1.criticalPoints.cp1_scenario;
-  // risk-aware by default: SC-CUSTOM when the user ticked the risk modal, otherwise SC2 (all risks); `scenario` overrides
-  const sc = body.scenario || (cp1.scenarios.some((s) => s.sc === 'SC-CUSTOM') ? 'SC-CUSTOM' : 'SC2');
+  // Skenario utama mengikuti input pengguna (paritas Code Layer 1): SC-CUSTOM bila risiko dicentang di modal, selain itu
+  // SC0 nominal; `scenario` pada body menimpa.
+  const sc = primaryScenario(body, cp1.scenarios.some((s) => s.sc === 'SC-CUSTOM'));
   const best = cp1.hybrid.find((h) => h.sc === sc) || cp1.best;
   const riskRows = await prisma.riskMatrix.findMany({ select: { riskCode: true } });
   const custom = hasSelections(body.risk) ? body.risk.selections : null;
@@ -444,7 +454,9 @@ async function engineView(body, l1, { weather, vessels, topN }) {
   const topo = best?.bestTopology || best?.topology;
   const method = TOPOLOGIES.includes(topo) ? topo : 'milk-run';
   const names = vessels || l1.shortlist.map((s) => s.vessel);
-  const run = { ...body, numVessels: body.numVessels ?? 1, risk: risk || undefined, vessels: names.slice(0, topN || names.length) };
+  // restrict=true (hitung ulang cuaca Layer 2/3): hanya kapal shortlist. restrict=false (tampilan Layer 1): seluruh armada
+  // seperti tombol Run sehingga tabel dan peta identik dengan Code Layer 1 untuk input yang sama.
+  const run = { ...body, numVessels: body.numVessels ?? 1, risk: risk || undefined, vessels: restrict ? names.slice(0, topN || names.length) : body.vessels };
   if (weather) run.weatherTimestamp = body.weatherTimestamp || W.currentSlot().toISOString();
   else { delete run.weatherTimestamp; delete run.weatherEnabled; }
   const { status, body: out } = await runEngine(run, method);
@@ -461,7 +473,7 @@ function engineRouteMap(rows) {
   };
   for (const row of rows) {
     for (const [key, legs] of Object.entries(row)) {
-      const m = key.match(/^((?:M|F\d+)_)?routeLegs$/);
+      const m = key.match(/^((?:M|F\d+|V\d+)_)?routeLegs$/);
       if (!m || !Array.isArray(legs)) continue;
       const vessel = row[`${m[1] || ''}Nama Kapal`];
       if (!vessel) continue;
@@ -479,8 +491,8 @@ async function weatherRerun(body, l1) {
   const { sc, method, out } = await engineView(body, l1, { weather: true });
   const pyears = Number(body.params?.Penyaluran) || 20;
   const rows = mainTable(out.tables);
-  const clean = (n) => String(n).replace(/\s*\((?:M|F\d+)\)$/, '').trim();
-  const passedVessels = [...new Set(rows.flatMap((r) => summarizeRow(r, pyears).vessel.split(/ -> | \+ /)).map(clean).filter(Boolean))];
+  const clean = cleanVesselName;
+  const passedVessels = [...new Set(rows.flatMap((r) => splitVesselNames(summarizeRow(r, pyears).vessel)).filter(Boolean))];
   const passed = new Set(passedVessels);
   const evaluations = out.vesselEvaluations || out.report?.vesselEvaluations || [];
   const dropped = [];
@@ -529,12 +541,11 @@ async function runLayers(upTo, body = {}) {
       layeredRunId = lay.runId;
       l1.layeredHybrid = {
         hybrid: lay.layer1.hybrid, shortlist: lay.layer1.shortlist,
-        optimizer: lay.layer1.optimizer, assumptions: lay.layer1.assumptions,
+        optimizer: lay.layer1.optimizer, assumptions: lay.layer1.assumptions, status: lay.layer1.hybridStatus || null,
       };
     }
-    // Layer 1 also returns route + port info for the top 3 screened vessels (nominal weather) for the shared map
-    const top3 = l1.shortlist.slice(0, 3).map((s) => s.vessel);
-    try { l1.view = (await engineView(base, l1, { weather: false, vessels: top3 })).out; }
+    // Layer 1 juga mengembalikan hasil engine penuh (cuaca nominal, seluruh armada) untuk peta/tabel bersama; input sama = hasil Run.
+    try { l1.view = (await engineView(base, l1, { weather: false, restrict: false })).out; }
     catch (e) { l1.viewError = e.message; }
     rec.l1 = l1; rec.layeredRunId = layeredRunId; rec.l2 = null; rec.l3 = null; done.push(1);
   }

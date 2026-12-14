@@ -17,7 +17,7 @@ async function runLayer1(ctx) {
   const A = S.ASSUMPTIONS;
   const CRF = crf(A.finance.rate, A.finance.years);
   const MAX_INTERVAL_DAYS = S.OPERATIONS.maxDeliveryIntervalDays;
-  const { source, stops, vessels, profiler, fc, topK = 5, orfCapexByStop = {}, orfDetailByStop = {}, overrides = {}, topologyMode = 'hybrid' } = ctx;
+  const { source, stops, vessels, allVessels = vessels, profiler, fc, topK = 5, orfCapexByStop = {}, orfDetailByStop = {}, overrides = {}, topologyMode = 'hybrid' } = ctx;
   const p = shipParams(ctx.params || {});
   const n = stops.length;
   if (!n || n > 10) throw new Error('Layer 1 supports 1..10 demand points');
@@ -41,7 +41,7 @@ async function runLayer1(ctx) {
 
   // ---- cost matrix: terminal cost per (stop, vessel, served daily volume) — separated from the optimizer
   const tcMemo = new Map();
-  const TC = (i, v, daily = dailyM3[i]) => {
+  const TCR = (i, v, daily = dailyM3[i]) => { // hasil lengkap bestRC: { best, all } (all memuat alasan tiap RC yang tidak layak)
     const k = `${i}|${v.name}|${Math.round(daily)}`;
     if (!tcMemo.has(k)) {
       profiler.count('l1.rcEval');
@@ -49,10 +49,11 @@ async function runLayer1(ctx) {
         site: sites[i], vessel: v, dailyM3: daily, demandMmscfd: mmscfd[i],
         orfCapexUsd: orfCapexByStop[stops[i].id] ?? null, orfDetail: orfDetailByStop[stops[i].id] ?? null, onlyRc: (overrides[stops[i].id] || {}).rc,
         analysisYear: ctx.params?.analysisYear, inflationRate: ctx.params?.inflationRate,
-      }).best);
+      }));
     }
     return tcMemo.get(k);
   };
+  const TC = (i, v, daily = dailyM3[i]) => TCR(i, v, daily).best;
 
   const tourMemo = new Map();
   const tour = (from, idxs) => { // shortest closed tour from `from` through stop indexes (0-based stops)
@@ -93,7 +94,7 @@ async function runLayer1(ctx) {
     };
   }
 
-  function hubSpoke(mask, main, feederPool) {
+  function hubSpoke(mask, main, feederPool = vessels) {
     const idxs = bits(mask, n);
     if (idxs.length < 2 || !feasibleVessel(main, idxs)) return null;
     const totalDaily = idxs.reduce((s, i) => s + dailyM3[i], 0);
@@ -126,44 +127,86 @@ async function runLayer1(ctx) {
   }
 
   const pickBest = (cands) => cands.filter(Boolean).sort((a, b) => a.cost - b.cost)[0] || null;
-  const subsetFn = (modes, vessel) => (mask) => {
-    const pool = vessel ? [vessel] : vessels;
+  const subsetFn = (modes, vessel, pool = vessels) => (mask) => {
+    const list = vessel ? [vessel] : pool;
     const c = [];
-    if (modes.includes('milk')) for (const v of pool) c.push(milkRun(mask, v));
-    if (modes.includes('hub')) for (const v of pool) c.push(hubSpoke(mask, v, vessels));
+    if (modes.includes('milk')) for (const v of list) c.push(milkRun(mask, v));
+    if (modes.includes('hub')) for (const v of list) c.push(hubSpoke(mask, v, pool));
     return pickBest(c);
   };
-  const solve = (modes, vessel) => profiler.timeSync('l1.optimizer', () => solvePartition(n, subsetFn(modes, vessel)));
+  const solve = (modes, vessel, pool = vessels) => profiler.timeSync('l1.optimizer', () => solvePartition(n, subsetFn(modes, vessel, pool)));
 
-  // ---- strategies
+  // ---- strategies (per pool kapal)
   const full = (1 << n) - 1;
-  const p2p = (() => { // each stop alone with its own best vessel
-    const parts = []; let cost = 0;
-    for (let i = 0; i < n; i++) { const b = subsetFn(['milk'])(1 << i); if (!b) return null; parts.push({ mask: 1 << i, info: b }); cost += b.cost; }
-    return { cost, parts };
-  })();
-  const milkAll = (() => { const b = subsetFn(['milk'])(full); return b ? { cost: b.cost, parts: [{ mask: full, info: b }] } : null; })();
-  const hubAll = (() => { const b = subsetFn(['hub'])(full); return b ? { cost: b.cost, parts: [{ mask: full, info: b }] } : null; })();
-  const hybrid = solve(['milk', 'hub']);
-  if (!Number.isFinite(hybrid.cost)) throw Object.assign(new Error('Tidak ada kombinasi hybrid yang memenuhi kendala screening sub-engine'), { statusCode: 422 });
+  const evalStrategies = (pool) => {
+    const p2p = (() => { // each stop alone with its own best vessel
+      const parts = []; let cost = 0;
+      for (let i = 0; i < n; i++) { const b = subsetFn(['milk'], null, pool)(1 << i); if (!b) return null; parts.push({ mask: 1 << i, info: b }); cost += b.cost; }
+      return { cost, parts };
+    })();
+    const milkAll = (() => { const b = subsetFn(['milk'], null, pool)(full); return b ? { cost: b.cost, parts: [{ mask: full, info: b }] } : null; })();
+    const hubAll = (() => { const b = subsetFn(['hub'], null, pool)(full); return b ? { cost: b.cost, parts: [{ mask: full, info: b }] } : null; })();
+    const hybrid = solve(['milk', 'hub'], null, pool);
+    return { p2p, milkAll, hubAll, hybrid };
+  };
+
+  // Rincian per kapal mengapa tidak ada kombinasi layak (interval pengiriman > batas, atau lokasi tanpa RC layak).
+  const explainInfeasible = (pool) => {
+    const totalDaily = dailyM3.reduce((a, b) => a + b, 0);
+    const lines = pool.slice(0, 8).map((v) => {
+      const issues = [];
+      const perCycleM3 = v.capacityM3 * p.loadFactor;
+      const interval = perCycleM3 / totalDaily;
+      if (interval > MAX_INTERVAL_DAYS) {
+        issues.push(`interval pengiriman ${interval.toFixed(1)} hari > ${MAX_INTERVAL_DAYS} hari (demand gabungan ${Math.round(totalDaily)} < ${Math.ceil(perCycleM3 / MAX_INTERVAL_DAYS)} m³/hari)`);
+      }
+      stops.forEach((st, i) => {
+        const r = TCR(i, v);
+        if (!r.best) issues.push(`${st.name} [${sites[i].level}] tanpa RC layak (${r.all.map((x) => `${x.rc}: ${x.reason || 'tidak layak'}`).join('; ')})`);
+      });
+      return `${v.name}: ${issues.length ? issues.join(' | ') : 'tiap lokasi layak sendiri-sendiri, tetapi tidak ada partisi yang memenuhi interval pengiriman dan RC bersama'}`;
+    });
+    return `Rincian per kapal${pool.length > 8 ? ` (8 dari ${pool.length})` : ''}:\n- ${lines.join('\n- ')}`;
+  };
+
+  let strat = evalStrategies(vessels);
+  let candidatePool = vessels;
+  let poolExpansion = null;
+  if (!Number.isFinite(strat.hybrid.cost) && topologyMode === 'hybrid' && allVessels.length > vessels.length) {
+    // Pool shortlist engine terlalu sempit untuk partisi hybrid: coba seluruh armada eligible sebelum menyerah.
+    const wider = evalStrategies(allVessels);
+    if (Number.isFinite(wider.hybrid.cost)) {
+      const known = new Set(vessels.map((v) => v.name));
+      poolExpansion = { reason: 'pool shortlist engine tidak menghasilkan partisi hybrid yang layak', added: allVessels.filter((v) => !known.has(v.name)).map((v) => v.name) };
+      strat = wider;
+      candidatePool = allVessels;
+      ctx.vessels = allVessels; // Layer 2/3 mencari spesifikasi kapal lewat ctx.vessels; harus memuat kapal tambahan
+    }
+  }
+  const { p2p, milkAll, hubAll, hybrid } = strat;
+  const hybridFeasible = Number.isFinite(hybrid.cost);
+  // Hybrid hanya wajib layak bila pengguna memilih topologi hybrid; pada topologi tunggal kegagalannya cukup dilaporkan.
+  if (!hybridFeasible && topologyMode === 'hybrid') {
+    throw Object.assign(new Error(`Tidak ada kombinasi hybrid yang memenuhi kendala screening sub-engine. ${explainInfeasible(candidatePool)}`), { statusCode: 422 });
+  }
   profiler.set('combinations', hybrid.evaluated);
   profiler.count('l1.pruned', hybrid.pruned);
 
   // ---- Top-K shortlist: honor the requested topology for each primary vessel
   const perVessel = [];
-  for (const v of vessels) {
+  for (const v of candidatePool) {
     const r = solveTopology(n, topologyMode, (mask, mode) => {
       if (mode === 'milk-run') return milkRun(mask, v);
-      if (mode === 'hub-spoke') return hubSpoke(mask, v, vessels);
-      return subsetFn(['milk', 'hub'], v)(mask);
+      if (mode === 'hub-spoke') return hubSpoke(mask, v, candidatePool);
+      return subsetFn(['milk', 'hub'], v, candidatePool)(mask);
     });
     if (Number.isFinite(r.cost)) perVessel.push({ vessel: v, result: r });
   }
   perVessel.sort((a, b) => a.result.cost - b.result.cost);
-  if (!perVessel.length) throw Object.assign(new Error(`Tidak ada kandidat ${topologyMode} yang memenuhi kendala screening sub-engine`), { statusCode: 422 });
+  if (!perVessel.length) throw Object.assign(new Error(`Tidak ada kandidat ${topologyMode} yang memenuhi kendala screening sub-engine. ${explainInfeasible(candidatePool)}`), { statusCode: 422 });
   // Vessels the sub-engine cannot use (delivery interval, terminal/RC), reported so the UI can explain why a vessel that passed the engine is missing.
   const totalDailyAll = dailyM3.reduce((a, b) => a + b, 0);
-  const shortlistDropped = vessels.filter((v) => !perVessel.some((pv) => pv.vessel === v)).map((v) => {
+  const shortlistDropped = candidatePool.filter((v) => !perVessel.some((pv) => pv.vessel === v)).map((v) => {
     const interval = (v.capacityM3 * p.loadFactor) / totalDailyAll;
     return {
       vessel: v.name,
@@ -197,18 +240,19 @@ async function runLayer1(ctx) {
   };
 
   const strategies = [
-    ['Point-to-point', p2p], ['Milk-run (1 kapal semua titik)', milkAll], ['Hub-and-spoke (1 hub)', hubAll], ['Hybrid (optimal)', hybrid],
+    ['Point-to-point', p2p], ['Milk-run (1 kapal semua titik)', milkAll], ['Hub-and-spoke (1 hub)', hubAll], ['Hybrid (optimal)', hybridFeasible ? hybrid : null],
   ].map(([name, r]) => (r && Number.isFinite(r.cost) ? { strategy: name, annualUsd: r.cost, feasible: true, savingVsP2P: p2p ? +(1 - r.cost / p2p.cost).toFixed(4) : null } : { strategy: name, feasible: false }));
 
   const shortlist = perVessel.slice(0, topK).map((pv, i) => ({ rank: i + 1, primaryVessel: pv.vessel.name, ...describe(pv.result, pv.vessel.name) }));
-  const hybridDesc = describe(hybrid, 'Hybrid-optimal (semua kapal)');
+  const hybridDesc = hybridFeasible ? describe(hybrid, 'Hybrid-optimal (semua kapal)') : null;
 
   // ---- 3 critical points
   const p2pCost = p2p ? p2p.cost : null;
   const cp1 = {
-    id: 'CP1', name: 'Titik kritis topologi (hybrid)', clusters: hybridDesc.clusters.map((c) => ({ mode: c.mode, stops: c.stops, hub: c.hub })),
-    savingVsP2P: p2pCost ? +(1 - hybrid.cost / p2pCost).toFixed(4) : null,
-    note: 'Cluster di mana milk-run / hub-spoke mengalahkan point-to-point.',
+    id: 'CP1', name: hybridDesc ? 'Titik kritis topologi (hybrid)' : `Titik kritis topologi (${topologyMode})`,
+    clusters: (hybridDesc || shortlist[0]).clusters.map((c) => ({ mode: c.mode, stops: c.stops, hub: c.hub })),
+    savingVsP2P: hybridFeasible && p2pCost ? +(1 - hybrid.cost / p2pCost).toFixed(4) : null,
+    note: hybridDesc ? 'Cluster di mana milk-run / hub-spoke mengalahkan point-to-point.' : `Hybrid tidak layak pada pool kapal ini; cluster di bawah mengikuti topologi ${topologyMode}.`,
   };
   const cp2 = {
     id: 'CP2', name: 'Titik kritis akses (trestle vs offshore pipeline)',
@@ -229,7 +273,13 @@ async function runLayer1(ctx) {
     layer: 1, source: { id: source.id, name: source.name },
     sites: sites.map((s, i) => ({ stopId: stops[i].id, name: stops[i].name, demandBbtud: stops[i].demandBbtud, level: s.level, levelName: levelById(s.level).name, confidence: s.classification.confidence, hsP90: s.hs, windP90Kt: s.windKt, currentKt: s.currentKt, tideM: s.tideM, shoreDistM: s.shoreDistM, profile: s.profile, source: s.source })),
     strategies, hybrid: hybridDesc, p2p: p2p ? describe(p2p, 'Point-to-point') : null, shortlist, shortlistDropped, topologyMode, criticalPoints: [cp1, cp2, cp3], criticalByStop: crit,
-    optimizer: { evaluated: hybrid.evaluated, pruned: hybrid.pruned, subsetsCosted: hybrid.subsetsCosted },
+    optimizer: { evaluated: hybrid.evaluated, pruned: hybrid.pruned, subsetsCosted: hybrid.subsetsCosted ?? 0 },
+    hybridStatus: {
+      feasible: hybridFeasible, poolExpanded: Boolean(poolExpansion), addedVessels: poolExpansion?.added || [],
+      note: poolExpansion
+        ? `Pool kapal shortlist engine tidak cukup untuk partisi hybrid; ${poolExpansion.added.length} kapal eligible tambahan dipakai: ${poolExpansion.added.join(', ')}.`
+        : (hybridFeasible ? null : `Hybrid tidak layak pada pool kapal ini; hasil topologi ${topologyMode} tetap dilaporkan. ${explainInfeasible(candidatePool)}`),
+    },
     assumptions: { maxDeliveryIntervalDays: MAX_INTERVAL_DAYS, circuity: A.circuity, ownership: p.ownership, fuelUsdPerTon: p.fuelUsdPerTon },
   };
 }

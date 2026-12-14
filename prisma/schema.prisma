@@ -361,6 +361,25 @@ model SupplyChainRun {
   @@index([scenarioId])
 }
 
+// Checkpoint progres run multi-kapal / hub-spoke berat (resume otomatis setelah backend restart).
+model SupplyChainJobCheckpoint {
+  id                  Int      @id @default(autoincrement())
+  runKey              String   @unique
+  method              String
+  numVessels          Int      @default(1)
+  status              String   @default("running")
+  stage               String   @default("init")
+  percent             Int      @default(0)
+  message             String?
+  detail              String?
+  totalPartitions     String   @default("0")
+  processedPartitions String   @default("0")
+  checkpointPayload   Json?
+  errorDetail         String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
 // ===== LNG supply chain: data referensi & parameter model (diisi oleh `node prisma/seedLngSupplychain.js`) =====
 // Semua nilai kalkulasi dibaca dari tabel ini saat runtime; tidak ada kolom JSON.
 model SupplyChainSourceFile {

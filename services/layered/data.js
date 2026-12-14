@@ -79,7 +79,8 @@ async function buildContext(body = {}) {
   });
   let pickVessels = vessels;
   if (Array.isArray(body.vesselNames) && body.vesselNames.length) pickVessels = vessels.filter((v) => body.vesselNames.includes(v.name));
-  return { source, stops, vessels: pickVessels, locations, orfCapexByStop, orfDetailByStop, heatingValue: body.heatingValue || 1050 };
+  // allVessels = seluruh armada eligible; layer1.js memakainya hanya bila pool shortlist tidak menghasilkan partisi hybrid yang layak.
+  return { source, stops, vessels: pickVessels, allVessels: vessels, locations, orfCapexByStop, orfDetailByStop, heatingValue: body.heatingValue || 1050 };
 }
 
 module.exports = { loadVessels, loadLocations, buildContext, DEFAULT_DEMAND_BBTUD };

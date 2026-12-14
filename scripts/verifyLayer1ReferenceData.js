@@ -47,7 +47,9 @@ function firstDiff(a, b, p = '$') {
     ['fsu', ref.fsu, read('data_fsu_2026.json')],
     ['trestle', ref.trestle, read('data_trestle_database_2026.json')],
     ['kurs', ref.kurs, read('data_kurs_tahunan.json')],
-    // inflation now comes from the "Inflasi" table (editable via /api/inflasi); intentionally not compared with the JSON
+    // Mode paritas Code Layer 1 memakai tabel BPS murni dari JSON (ref.inflasiReference); wajib identik dengan data_inflasi_tahunan.json.
+    // ref.inflasi (tabel "Inflasi", mode terintegrasi) sengaja tidak dibandingkan; selisihnya dilaporkan di bawah.
+    ['inflasiReference', ref.inflasiReference, read('data_inflasi_tahunan.json')],
     ['weatherGrid39k', ref.weatherGrid39k, read('weather', 'weather_grid_monthly_extremes_39k.json')],
     ['weatherForecastExtremes', ref.weatherForecastExtremes, read('weather', 'weather_forecast_monthly_extremes.json')],
     ['weatherHistoryExtremes', ref.weatherHistoryExtremes, read('weather', 'weather_history_monthly_extremes.json')],
@@ -57,6 +59,16 @@ function firstDiff(a, b, p = '$') {
     const d = firstDiff(db, json);
     console.log(`${d ? '✗' : '✓'} ${name}${d ? '  -> ' + d : ''}`);
     if (d) failed++;
+  }
+  // Informasi: tahun yang nilainya berbeda antara tabel "Inflasi" (mode terintegrasi) dan BPS Code Layer 1 (mode paritas).
+  const bps = read('data_inflasi_tahunan.json').inflation;
+  const differing = Object.keys(ref.inflasi.inflation).filter((y) => bps[y] && Math.abs(ref.inflasi.inflation[y].rate - bps[y].rate) > 1e-9)
+    .map((y) => `${y}: Inflasi ${(ref.inflasi.inflation[y].rate * 100).toFixed(2)}% vs BPS ${(bps[y].rate * 100).toFixed(2)}%`);
+  if (differing.length) {
+    console.log('i  tahun inflasi yang berbeda (tabel Inflasi dipakai modul lain; Layer 1 selalu memakai tabel BPS referensi):');
+    for (const line of differing) console.log(`   ${line}`);
+  } else {
+    console.log('i  tabel Inflasi sama dengan BPS Code Layer 1');
   }
   await prisma.$disconnect();
   process.exit(failed ? 1 : 0);

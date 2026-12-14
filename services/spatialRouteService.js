@@ -371,7 +371,8 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
     analysisYear = 2026,
     win = null,
     routeMinDepth = null,
-    routeMaxDepth = null
+    routeMaxDepth = null,
+    quiet = false
   } = options;
 
   // 1. Refinemen Waypoints: Sisipkan titik transisi alur pesisir 10 km (5.4 NM)
@@ -828,12 +829,14 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
   const finalGov = governing || (corridor.length > 0 ? corridor[0] : null);
 
   // ── CETAK LOG LENGKAP ANALISIS KORIDOR CUACA SEPANJANG RUTE ──
-  console.log(`\n   🌊 ANALISIS KORIDOR CUACA SEPANJANG RUTE (${totalNm.toFixed(1)} NM) [Basis: Copernicus 39k Sel (${fullWeatherCells.length} Sel Real) & Batimetri]:`);
-  corridor.forEach(s => {
-    console.log(`      • Segmen ${String(s.segNo).padStart(2, ' ')} (${s.startNm.toFixed(1).padStart(5, ' ')} - ${s.endNm.toFixed(1).padStart(5, ' ')} NM, ${s.distNm.toFixed(1).padStart(5, ' ')} NM): ${s.name.padEnd(32, ' ')} | Kedalaman Laut: ${s.actualDepthM.toFixed(1)}m (Elev: ${s.actualElevM}m) | Syarat: ≥ ${s.requiredDepthM}m | Hs: ${s.hs.toFixed(2)}m | ${s.depthStatus}`);
-  });
-  if (finalGov) {
-    console.log(`      ⚡ GOVERNING BOTTLENECK: ${finalGov.name} · ${finalGov.siteBadge} | Kedalaman Aktual: ${finalGov.actualDepthM.toFixed(1)}m (Margin: +${finalGov.depthMarginM.toFixed(1)}m ${finalGov.depthStatus}) | Syarat Kedalaman: ≥ ${finalGov.requiredDepthM}m | Hs Maks: ${finalGov.hs.toFixed(2)}m\n`);
+  if (!quiet) {
+    console.log(`\n   🌊 ANALISIS KORIDOR CUACA SEPANJANG RUTE (${totalNm.toFixed(1)} NM) [Basis: Copernicus 39k Sel (${fullWeatherCells.length} Sel Real) & Batimetri]:`);
+    corridor.forEach(s => {
+      console.log(`      • Segmen ${String(s.segNo).padStart(2, ' ')} (${s.startNm.toFixed(1).padStart(5, ' ')} - ${s.endNm.toFixed(1).padStart(5, ' ')} NM, ${s.distNm.toFixed(1).padStart(5, ' ')} NM): ${s.name.padEnd(32, ' ')} | Kedalaman Laut: ${s.actualDepthM.toFixed(1)}m (Elev: ${s.actualElevM}m) | Syarat: ≥ ${s.requiredDepthM}m | Hs: ${s.hs.toFixed(2)}m | ${s.depthStatus}`);
+    });
+    if (finalGov) {
+      console.log(`      ⚡ GOVERNING BOTTLENECK: ${finalGov.name} · ${finalGov.siteBadge} | Kedalaman Aktual: ${finalGov.actualDepthM.toFixed(1)}m (Margin: +${finalGov.depthMarginM.toFixed(1)}m ${finalGov.depthStatus}) | Syarat Kedalaman: ≥ ${finalGov.requiredDepthM}m | Hs Maks: ${finalGov.hs.toFixed(2)}m\n`);
+    }
   }
 
   return {
@@ -940,24 +943,60 @@ class KDTree {
   }
 }
 
+function getPiancSpeedBand(speedKts) {
+  const s = parseFloat(speedKts);
+  if (!Number.isFinite(s)) return 'mid';
+  if (s > 15) return 'fast';
+  if (s >= 10) return 'mid';
+  return 'slow';
+}
+
+function getSpeedBandRank(band) {
+  if (band === 'fast') return 2;
+  if (band === 'mid') return 1;
+  return 0;
+}
+
+function buildRouteKeyTail(extra = {}, includeBottomType = false) {
+  const { bathyEngine, maxJettyM, clearancePx, landCostPerM, jettyCostPerM, bottomTypeInner, bottomTypeOuter } = extra || {};
+  if (!bathyEngine) return '';
+  const isNonDefault = (clearancePx != null && Number(clearancePx) !== 0) ||
+                       (landCostPerM != null && Number(landCostPerM) !== 1) ||
+                       (jettyCostPerM != null && Number(jettyCostPerM) !== 1);
+  const tail = isNonDefault ? `|c${clearancePx ?? 0}_l${landCostPerM ?? 1}_j${jettyCostPerM ?? 1}` : '';
+  let btTag = '';
+  if (includeBottomType) {
+    const bi = String(bottomTypeInner || 'mud').toLowerCase();
+    const bo = String(bottomTypeOuter || 'mud').toLowerCase();
+    if (bi !== 'mud' || bo !== 'mud') {
+      btTag = `|bt_${bi}_${bo}`;
+    }
+  }
+  return `|${bathyEngine}|${maxJettyM || 0}${tail}${btTag}`;
+}
+
+function makeLegacyRouteKey(origin, destination, draft, vesselName = 'Unknown', extra = {}) {
+  if (!draft || isNaN(parseFloat(draft))) {
+    throw new Error(`[Sistem Terkunci] Draft eksak kapal belum dikirimkan untuk rute ${origin} ke ${destination}.`);
+  }
+  const vName = vesselName || 'Unknown';
+  const draftVal = parseFloat(draft).toFixed(2);
+  const base = `${origin}|${destination}|${vName}|${draftVal}`;
+  return `${base}${buildRouteKeyTail(extra, false)}`;
+}
+
 function makeRouteKey(origin, destination, draft, vesselName = 'Unknown', extra = {}) {
   // Validasi mutlak: Jika draft kosong, hentikan program!
   if (!draft || isNaN(parseFloat(draft))) {
     throw new Error(`[Sistem Terkunci] Draft eksak kapal belum dikirimkan untuk rute ${origin} ke ${destination}.`);
   }
-  
-  const vName = vesselName || 'Unknown';
+  if (extra && extra.useLegacyVesselName) {
+    return makeLegacyRouteKey(origin, destination, draft, vesselName, extra);
+  }
   const draftVal = parseFloat(draft).toFixed(2);
-  const base = `${origin}|${destination}|${vName}|${draftVal}`;
-
-  const { bathyEngine, maxJettyM, clearancePx, landCostPerM, jettyCostPerM, bottomTypeInner, bottomTypeOuter } = extra || {};
-  if (!bathyEngine) return base; // pemanggil lama tetap kompatibel
-
-  const isNonDefault = (clearancePx != null && Number(clearancePx) !== 0) || 
-                       (landCostPerM != null && Number(landCostPerM) !== 1) || 
-                       (jettyCostPerM != null && Number(jettyCostPerM) !== 1);
-  const tail = isNonDefault ? `|c${clearancePx ?? 0}_l${landCostPerM ?? 1}_j${jettyCostPerM ?? 1}` : '';
-  return `${base}|${bathyEngine}|${maxJettyM || 0}${tail}`;
+  const speedBand = extra?.speedBand || getPiancSpeedBand(extra?.speedKts);
+  const base = `${origin}|${destination}|d${draftVal}|${speedBand}`;
+  return `${base}${buildRouteKeyTail(extra, true)}`;
 }
 
 /**
@@ -1080,7 +1119,9 @@ function fast_safe_corridor_numpy(p1, p2, win, limit_depth, buffer_px = 0, isBat
   return true;
 }
 
-function live_astar_path(G_nodes, G_edges, source, target, heuristic) {
+const yieldToEventLoop = () => new Promise((resolve) => setImmediate(resolve));
+
+async function live_astar_path(G_nodes, G_edges, source, target, heuristic) {
   const queue = new MinHeap();
   queue.push(0, 0, source, null);
   const visited = new Set();
@@ -1099,6 +1140,10 @@ function live_astar_path(G_nodes, G_edges, source, target, heuristic) {
     if (visited.has(curr)) continue;
     visited.add(curr);
     nodes_explored++;
+
+    if (nodes_explored % 400 === 0) {
+      await yieldToEventLoop();
+    }
 
     if (nodes_explored % 100 === 0) {
       const curr_dist = heuristic(G_nodes[curr], G_nodes[target]);
@@ -1620,8 +1665,12 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
       g_score.set(start_key, 0);
       
       let found_target = null;
+      let macroIter = 0;
       
       while(queue_macro.size) {
+        if (++macroIter % 200 === 0) {
+          await yieldToEventLoop();
+        }
         const { cost, item } = queue_macro.pop();
         if (visited_macro.has(item)) continue; visited_macro.add(item);
         const [r, c] = item.split(',').map(Number);
@@ -1756,8 +1805,12 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
 
       const B_cells = 10 * c_factor;
       const final_coords = [];
+      let biCount = 0;
 
       for (let bi = y_min_idx; bi < y_max_idx; bi += B_cells) {
+        if (++biCount % 40 === 0) {
+          await yieldToEventLoop();
+        }
         for (let bj = x_min_idx; bj < x_max_idx; bj += B_cells) {
           const r_end = Math.min(bi+B_cells, y_max_idx), c_end = Math.min(bj+B_cells, x_max_idx);
           let hasShallow = false;
@@ -1793,6 +1846,7 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
 
       final_coords.push(p_start, p_end);
       const si = final_coords.length - 2, ei = final_coords.length - 1;
+      await yieldToEventLoop();
 
       const valid_nodes = [];
       const G_nodes = {};
@@ -1802,6 +1856,9 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
       let realEi = -1;
 
       for (let i = 0; i < final_coords.length; i++) {
+        if (i > 0 && i % 3000 === 0) {
+          await yieldToEventLoop();
+        }
         const pt = final_coords[i];
         
         const r = pyRound((pt[0]-win.latStart)/win.latStep), c = pyRound((pt[1]-win.lonStart)/win.lonStep);
@@ -1847,6 +1904,9 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
       const max_jump_deg = B_cells * Math.max(lat_step_abs, lon_step_abs) * 3.5;
 
       for (let a = 0; a < valid_nodes.length; a++) {
+        if (a > 0 && a % 100 === 0) {
+          await yieldToEventLoop();
+        }
         const nA = valid_nodes[a];
         const [dists_deg, indices] = tree_grid.query(G_nodes[nA.i], 16, max_jump_deg);
         if (!G_edges.has(nA.i)) G_edges.set(nA.i, []);
@@ -1919,7 +1979,7 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
       }
 
       const heuristic_dist = (n1_pt, n2_pt) => fast_nm_dist(n1_pt, n2_pt);
-      const raw_path = live_astar_path(G_nodes, G_edges, realSi, realEi, heuristic_dist);
+      const raw_path = await live_astar_path(G_nodes, G_edges, realSi, realEi, heuristic_dist);
 
       if (raw_path) {
         segPath = raw_path.map(idx => G_nodes[idx]);
@@ -1973,114 +2033,194 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
 // 6. MAIN PUBLIC COMPUTE ROUTE API
 // ==============================================================================
 const _pendingRoutes = new Map();
+// Dead-route registry: key = `${pairSig}|${bathyEngine}|${maxJettyM}|${btInner}|${btOuter}`, val = [{ draft, bandRank }]
+const _deadRouteCache = new Map();
+
+// Bounded LRU cache for full `computeRoute` results (eliminates repeated DB IPC & 39k-cell corridor scans on cache hits)
+const MAX_ROUTE_MEM_CACHE = 200;
+const _routeMemCache = new Map();
+
+function getRouteMemCache(memKey) {
+  if (!_routeMemCache.has(memKey)) return null;
+  const val = _routeMemCache.get(memKey);
+  _routeMemCache.delete(memKey);
+  _routeMemCache.set(memKey, val);
+  return val;
+}
+
+function setRouteMemCache(memKey, val) {
+  if (!memKey || !val) return;
+  if (_routeMemCache.has(memKey)) {
+    _routeMemCache.delete(memKey);
+  } else if (_routeMemCache.size >= MAX_ROUTE_MEM_CACHE) {
+    const oldestKey = _routeMemCache.keys().next().value;
+    if (oldestKey !== undefined) _routeMemCache.delete(oldestKey);
+  }
+  _routeMemCache.set(memKey, val);
+}
+
+function makeRouteMemoryCacheKey(routeKey, origName, destName, vesselDraft, options = {}) {
+  const spd = Number(options.speedKts || options.speed || 12).toFixed(3);
+  const btI = String(options.bottomTypeInner || 'mud').toLowerCase();
+  const btO = String(options.bottomTypeOuter || 'mud').toLowerCase();
+  const swEn = options.siteWeatherEnabled !== false ? 1 : 0;
+  const wEn = options.weatherEnabled ? 1 : 0;
+  const th = options.timeHorizon
+    ? `${options.timeHorizon.startDate || ''}:${options.timeHorizon.endDate || ''}`
+    : '';
+  const ay = options.analysisYear || 2026;
+  const wv = Number(options.waveHeight || 0).toFixed(2);
+  const wzMax = Number(extractMaxWave(options.weatherCacheByZone) || 0).toFixed(2);
+  return `${routeKey}|${origName}->${destName}|d=${vesselDraft}|v=${spd}|${btI}|${btO}|sw=${swEn}|w=${wEn}|th=${th}|y=${ay}|wh=${wv}|wz=${wzMax}`;
+}
+
+function clearRouteMemoryCache() {
+  _routeMemCache.clear();
+}
+
+function makeDeadPairSig(origName, destName, extra = {}) {
+  const pair = origName <= destName ? `${origName}||${destName}` : `${destName}||${origName}`;
+  const btI = String(extra.bottomTypeInner || 'mud').toLowerCase();
+  const btO = String(extra.bottomTypeOuter || 'mud').toLowerCase();
+  return `${pair}|${extra.bathyEngine || 'gebco'}|${extra.maxJettyM || 0}|${btI}|${btO}`;
+}
+
+function recordDeadRoute(origName, destName, draft, speedBand, extra = {}) {
+  const sig = makeDeadPairSig(origName, destName, extra);
+  if (!_deadRouteCache.has(sig)) _deadRouteCache.set(sig, []);
+  const list = _deadRouteCache.get(sig);
+  const rank = getSpeedBandRank(speedBand);
+  if (!list.some(x => Math.abs(x.draft - draft) < 0.005 && x.bandRank === rank)) {
+    list.push({ draft, bandRank: rank });
+  }
+}
+
+function isKnownDeadRoute(origName, destName, draft, speedBand, extra = {}) {
+  const sig = makeDeadPairSig(origName, destName, extra);
+  const list = _deadRouteCache.get(sig);
+  if (!list || list.length === 0) return null;
+  const curRank = getSpeedBandRank(speedBand);
+  // If a shallower-or-equal draft on the same-or-slower speed band already hit a dead-end, a deeper/faster vessel also fails
+  return list.find(x => x.draft <= draft + 1e-6 && x.bandRank <= curRank) || null;
+}
 
 async function computeRoute(origin, destination, options = {}) {
   if (!options.draft || isNaN(parseFloat(options.draft))) {
      throw new Error(`[A* Engine Stop] Proses rute spasial ditolak. Parameter 'draft' kapal WAJIB diinput!`);
   }
   const vesselDraft = parseFloat(options.draft);
+  const origName = origin.name || `${origin.lat},${origin.lon}`;
+  const destName = destination.name || `${destination.lat},${destination.lon}`;
+  const speedBand = getPiancSpeedBand(options.speedKts || options.speed);
   const keyExtra = {
     bathyEngine: options.bathyEngine,
     maxJettyM: options.maxJettyM,
     clearancePx: options.clearancePx,
     landCostPerM: options.landCostPerM,
-    jettyCostPerM: options.jettyCostPerM
+    jettyCostPerM: options.jettyCostPerM,
+    bottomTypeInner: options.bottomTypeInner,
+    bottomTypeOuter: options.bottomTypeOuter,
+    speedBand,
   };
-  const key = makeRouteKey(origin.name || `${origin.lat},${origin.lon}`, destination.name || `${destination.lat},${destination.lon}`, vesselDraft, options.vesselName, keyExtra) + wxKeySuffix(options.weatherCacheByZone);
-  // Cek apakah rute sedang diproses server lain
+  // Run dengan jendela cuaca 3-jam (Layer 2/3) memakai kunci cache terpisah dari Layer 1 (tanpa jendela cuaca).
+  const wxSuffix = wxKeySuffix(options.weatherCacheByZone);
+  const key = makeRouteKey(origName, destName, vesselDraft, options.vesselName, keyExtra) + wxSuffix;
+  const revKey = makeRouteKey(destName, origName, vesselDraft, options.vesselName, keyExtra) + wxSuffix;
+  const legacyKey = !wxSuffix && options.vesselName ? makeLegacyRouteKey(origName, destName, vesselDraft, options.vesselName, keyExtra) : null;
+  const revLegacyKey = !wxSuffix && options.vesselName ? makeLegacyRouteKey(destName, origName, vesselDraft, options.vesselName, keyExtra) : null;
+  const routeMemKey = makeRouteMemoryCacheKey(key, origName, destName, vesselDraft, options);
+
+  // Cek apakah rute sudah ada di in-memory bounded LRU cache
+  if (!options.forceRecompute) {
+    const memHit = getRouteMemCache(routeMemKey);
+    if (memHit) {
+      return { ...memHit, fromCache: true };
+    }
+  }
+
+  // Cek apakah rute sedang diproses atau sudah diketahui buntu untuk draft <= draft ini
   if (!options.forceRecompute && _pendingRoutes.has(key)) return _pendingRoutes.get(key);
-  // ⚡ [TAMBAHKAN BLOK INI] MEMBACA CACHE DARI DATABASE POSTGRESQL ⚡
+  if (!options.forceRecompute && !wxSuffix) {
+    const knownDead = isKnownDeadRoute(origName, destName, vesselDraft, speedBand, keyExtra);
+    if (knownDead) {
+      console.log(`      ⏭️ [Skip Rute Buntu] ${origName} ↔ ${destName} (Draft ${vesselDraft}m ≥ ${knownDead.draft}m yang sudah buntu total).`);
+      return { waypoints: [], distanceNm: -1.0, minDepth: 0, maxDepth: 0, safeDepth: 0, status: 'Buntu', fromCache: true };
+    }
+  }
+
+  // Helper lokal untuk menyusun payload hasil dari cachedRoute (searah atau terbalik)
+  const buildFromCachedRecord = (rec, isReversed) => {
+    const vesselSpeed = options.speedKts || options.speed || 12;
+    const maxWave = extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0;
+    const ihoZones = Array.isArray(rec.weatherZones) ? rec.weatherZones : [];
+    const isTraversingOpenSea = ihoZones.length > 0 || maxWave > 1.0;
+    const pianc = calculatePiancUKC({
+      draft: vesselDraft,
+      speedKts: vesselSpeed,
+      hs: isTraversingOpenSea ? (maxWave > 0 ? maxWave : 1.5) : Math.min(1.0, maxWave || 0.5),
+      isAtBerth: false,
+      bottomTypeInner: options.bottomTypeInner,
+      bottomTypeOuter: options.bottomTypeOuter,
+    });
+    const currentSafeDepth = pianc.safeDepth;
+    const wps = isReversed ? [...rec.waypoints].reverse() : rec.waypoints;
+    const corridorAnalysis = analyzeRouteCorridor(wps, vesselDraft, vesselSpeed, {
+      originName: origin.name || 'Origin',
+      destName: destination.name || 'Destination',
+      bottomTypeInner: options.bottomTypeInner,
+      bottomTypeOuter: options.bottomTypeOuter,
+      siteWeatherEnabled: options.siteWeatherEnabled !== false,
+      weatherEnabled: Boolean(options.weatherEnabled),
+      timeHorizon: options.timeHorizon,
+      analysisYear: options.analysisYear,
+      routeMinDepth: rec.minDepth,
+      routeMaxDepth: rec.maxDepth,
+      quiet: true,
+    });
+    const built = {
+      ...rec,
+      origin: origin.name,
+      destination: destination.name,
+      waypoints: wps,
+      berthOrigin: isReversed ? rec.berthDest : rec.berthOrigin,
+      berthDest: isReversed ? rec.berthOrigin : rec.berthDest,
+      safeDepth: currentSafeDepth,
+      pianc,
+      weatherCorridor: corridorAnalysis.corridor,
+      governingSegment: corridorAnalysis.governing,
+      fullWeatherCells: corridorAnalysis.fullWeatherCells,
+      totalRealSegments: corridorAnalysis.totalRealSegments,
+      status: rec.maxDepth <= currentSafeDepth ? 'Aman' : 'Rawan Kandas',
+      fromCache: true,
+    };
+    setRouteMemCache(routeMemKey, built);
+    return { ...built };
+  };
+
+  // ⚡ MEMBACA CACHE DARI DATABASE POSTGRESQL (Shared Draft+SpeedBand -> Fallback Legacy VesselName) ⚡
   if (!options.forceRecompute) {
     try {
-      let cachedRoute = await prisma.spatialRouteCache.findUnique({ where: { routeKey: key } });
-      if (!cachedRoute) {
-        // Cek rute simetris terbalik (Dest -> Origin) jika rute searah belum ada
-        const revKey = makeRouteKey(destination.name || `${destination.lat},${destination.lon}`, origin.name || `${origin.lat},${origin.lon}`, vesselDraft, options.vesselName, keyExtra) + wxKeySuffix(options.weatherCacheByZone);
-        const cachedRev = await prisma.spatialRouteCache.findUnique({ where: { routeKey: revKey } });
-        if (cachedRev && cachedRev.waypoints && cachedRev.waypoints.length > 0) {
-          console.log(`      ⚡ CACHE DITEMUKAN (Rute Simetris Dibalik) | Memuat: ${origin.name || 'Origin'} <--> ${destination.name || 'Dest'} dalam 0.0s`);
-          const vesselSpeed = options.speedKts || options.speed || 12;
-          const maxWave = extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0;
-          const ihoZones = Array.isArray(cachedRev.weatherZones) ? cachedRev.weatherZones : [];
-          const isTraversingOpenSea = ihoZones.length > 0 || maxWave > 1.0;
-          const pianc = calculatePiancUKC({
-            draft: vesselDraft,
-            speedKts: vesselSpeed,
-            hs: isTraversingOpenSea ? (maxWave > 0 ? maxWave : 1.5) : Math.min(1.0, maxWave || 0.5),
-            isAtBerth: false,
-            bottomTypeInner: options.bottomTypeInner,
-            bottomTypeOuter: options.bottomTypeOuter
-          });
-          const currentSafeDepth = pianc.safeDepth;
-          const revWps = [...cachedRev.waypoints].reverse();
-          const corridorAnalysis = analyzeRouteCorridor(revWps, vesselDraft, vesselSpeed, {
-            originName: origin.name || 'Origin',
-            destName: destination.name || 'Destination',
-            bottomTypeInner: options.bottomTypeInner,
-            bottomTypeOuter: options.bottomTypeOuter,
-            siteWeatherEnabled: options.siteWeatherEnabled !== false,
-            weatherEnabled: Boolean(options.weatherEnabled),
-            timeHorizon: options.timeHorizon,
-            analysisYear: options.analysisYear,
-            routeMinDepth: cachedRev.minDepth,
-            routeMaxDepth: cachedRev.maxDepth
-          });
-          return {
-            ...cachedRev,
-            origin: origin.name,
-            destination: destination.name,
-            waypoints: revWps,
-            berthOrigin: cachedRev.berthDest,
-            berthDest: cachedRev.berthOrigin,
-            safeDepth: currentSafeDepth,
-            pianc,
-            weatherCorridor: corridorAnalysis.corridor,
-            governingSegment: corridorAnalysis.governing,
-            fullWeatherCells: corridorAnalysis.fullWeatherCells,
-            totalRealSegments: corridorAnalysis.totalRealSegments,
-            status: cachedRev.maxDepth <= currentSafeDepth ? 'Aman' : 'Rawan Kandas',
-            fromCache: true
-          };
+      const candidateKeys = [key, revKey, legacyKey, revLegacyKey].filter(Boolean);
+      const hits = await prisma.spatialRouteCache.findMany({
+        where: { routeKey: { in: candidateKeys } },
+      });
+      if (hits.length > 0) {
+        const hitMap = new Map(hits.map(h => [h.routeKey, h]));
+        const matchedFwd = hitMap.get(key) || (legacyKey ? hitMap.get(legacyKey) : null);
+        const matchedRev = hitMap.get(revKey) || (revLegacyKey ? hitMap.get(revLegacyKey) : null);
+        const deadHit = [matchedFwd, matchedRev].find(h => h && h.distanceNm < 0);
+        if (deadHit) {
+          recordDeadRoute(origName, destName, vesselDraft, speedBand, keyExtra);
+          return { waypoints: [], distanceNm: -1.0, minDepth: 0, maxDepth: 0, safeDepth: 0, status: 'Buntu', fromCache: true };
         }
-      }
-      if (cachedRoute && cachedRoute.waypoints && cachedRoute.waypoints.length > 0) {
-        console.log(`      ⚡ CACHE DITEMUKAN | Memuat Rute: ${origin.name || 'Origin'} <--> ${destination.name || 'Dest'} dalam 0.0s`);
-        const vesselSpeed = options.speedKts || options.speed || 12;
-        const maxWave = extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0;
-        const ihoZones = Array.isArray(cachedRoute.weatherZones) ? cachedRoute.weatherZones : [];
-        const isTraversingOpenSea = ihoZones.length > 0 || maxWave > 1.0;
-        const pianc = calculatePiancUKC({
-          draft: vesselDraft,
-          speedKts: vesselSpeed,
-          hs: isTraversingOpenSea ? (maxWave > 0 ? maxWave : 1.5) : Math.min(1.0, maxWave || 0.5),
-          isAtBerth: false,
-          bottomTypeInner: options.bottomTypeInner,
-          bottomTypeOuter: options.bottomTypeOuter
-        });
-        const currentSafeDepth = pianc.safeDepth;
-        const corridorAnalysis = analyzeRouteCorridor(cachedRoute.waypoints, vesselDraft, vesselSpeed, {
-          originName: origin.name || 'Origin',
-          destName: destination.name || 'Destination',
-          bottomTypeInner: options.bottomTypeInner,
-          bottomTypeOuter: options.bottomTypeOuter,
-          siteWeatherEnabled: options.siteWeatherEnabled !== false,
-          weatherEnabled: Boolean(options.weatherEnabled),
-          timeHorizon: options.timeHorizon,
-          analysisYear: options.analysisYear,
-          routeMinDepth: cachedRoute.minDepth,
-          routeMaxDepth: cachedRoute.maxDepth
-        });
-        return {
-          ...cachedRoute,
-          safeDepth: currentSafeDepth,
-          pianc,
-          weatherCorridor: corridorAnalysis.corridor,
-          governingSegment: corridorAnalysis.governing,
-          fullWeatherCells: corridorAnalysis.fullWeatherCells,
-          totalRealSegments: corridorAnalysis.totalRealSegments,
-          status: cachedRoute.maxDepth <= currentSafeDepth ? 'Aman' : 'Rawan Kandas',
-          fromCache: true
-        };
+        if (matchedFwd && Array.isArray(matchedFwd.waypoints) && matchedFwd.waypoints.length > 0) {
+          console.log(`      ⚡ CACHE DITEMUKAN | Memuat Rute: ${origName} <--> ${destName} (${speedBand}, d=${vesselDraft}m) dalam 0.0s`);
+          return buildFromCachedRecord(matchedFwd, false);
+        }
+        if (matchedRev && Array.isArray(matchedRev.waypoints) && matchedRev.waypoints.length > 0) {
+          console.log(`      ⚡ CACHE DITEMUKAN (Rute Simetris Dibalik) | Memuat: ${origName} <--> ${destName} (${speedBand}, d=${vesselDraft}m) dalam 0.0s`);
+          return buildFromCachedRecord(matchedRev, true);
+        }
       }
     } catch (e) {
       console.error('[Cache Error] Gagal membaca rute dari database:', e.message);
@@ -2279,7 +2419,8 @@ async function computeRoute(origin, destination, options = {}) {
     if (!routeResult || routeResult.waypoints.length < 2) {
         console.log(`      ⚠️ RUTE ALAMI BUNTU TOTAL: Tidak ada jalur murni air hingga batas pad=${maxPad}.`);
         console.log(`      ⚠️ Mengirimkan data kosong agar rute dicoret dari sistem.`);
-        routeResult = { waypoints: [], distanceNm: -1.0 }; 
+        routeResult = { waypoints: [], distanceNm: -1.0 };
+        if (!wxSuffix) recordDeadRoute(origName, destName, vesselDraft, speedBand, keyExtra);
     }
 
     let mn = Infinity, mx = -Infinity;
@@ -2382,6 +2523,7 @@ async function computeRoute(origin, destination, options = {}) {
       routeMaxDepth: mx
     });
     const res = { ...dbRecord, status, pianc: finalPianc, weatherCorridor: corridorAnalysis.corridor, governingSegment: corridorAnalysis.governing, fullWeatherCells: corridorAnalysis.fullWeatherCells, totalRealSegments: corridorAnalysis.totalRealSegments, fromCache: false };
+    setRouteMemCache(routeMemKey, { ...res, fromCache: true });
     if (_res) _res(res); return res;
   } catch (e) {
     if (_rej) _rej(e); throw e;
@@ -2488,6 +2630,7 @@ async function computeJettyReport(locationName, lat, lon, options = {}) {
     if (win.data[i] > 8000 || win.data[i] < -11000 || isNaN(win.data[i])) win.data[i] = 9999; // Item 1: data kosong/invalid dianggap darat (+9999)
   }
 
+  const maxWave = extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0;
   const shelteredPianc = calculatePiancUKC({
     draft: vesselDraft,
     speedKts: options.speedKts || 12,
@@ -2762,4 +2905,4 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone, options
   return results;
 }
 
-module.exports = { computeRoute, computeJettyReport, computeDynamicVoyageHours, computeWeatherLegReport, analyzeRouteCorridor, getDynamicOruCapex, makeRouteKey, makeJettyKey, fastNm: fast_nm_dist, calculatePiancUKC, calcSpeedLoss };
+module.exports = { computeRoute, computeJettyReport, computeDynamicVoyageHours, computeWeatherLegReport, analyzeRouteCorridor, getDynamicOruCapex, makeRouteKey, makeLegacyRouteKey, getPiancSpeedBand, makeJettyKey, fastNm: fast_nm_dist, geodesicNm: geodesic_nm, calculatePiancUKC, clearRouteMemoryCache, calcSpeedLoss };

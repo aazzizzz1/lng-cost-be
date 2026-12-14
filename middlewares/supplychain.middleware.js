@@ -30,6 +30,21 @@ function validateSupplyChainInput(req, res, next) {
     b.params = { ...defaultParams, ...b.params };
   }
 
+  // Harga referensi tunggal BBM (USD/ton), semua layer: satu harga untuk LNG, MDO, BOG dan bunker.
+  // Kosong = harga Code Layer 1 (MDO 543 / LNG 350) untuk engine dan harga database untuk sub-engine.
+  let singleFuelUsdPerTon = null;
+  if (b.layer2FuelUsdPerTon === '' || b.layer2FuelUsdPerTon === null) delete b.layer2FuelUsdPerTon;
+  if (b.layer2FuelUsdPerTon !== undefined && b.layer2FuelUsdPerTon !== null && b.layer2FuelUsdPerTon !== '') {
+    singleFuelUsdPerTon = Number(b.layer2FuelUsdPerTon);
+    if (!Number.isFinite(singleFuelUsdPerTon) || singleFuelUsdPerTon <= 0) {
+      return res.status(400).json({ error: 'layer2FuelUsdPerTon (harga referensi tunggal BBM) harus berupa angka lebih besar dari 0 USD/ton' });
+    }
+    if (b.params && typeof b.params === 'object') {
+      b.params.harga_bbm = singleFuelUsdPerTon;
+      b.params.harga_lng = singleFuelUsdPerTon;
+    }
+  }
+
   // Core required structure
   const requiredParams = [
     'harga_bbm','harga_lng','scf_lng','scf_mgo','loading_hour','maintenance_days',
@@ -118,17 +133,16 @@ function validateSupplyChainInput(req, res, next) {
     numVessels = 2;
   }
 
-  // Validasi batas jumlah kapal: numVessels tidak boleh lebih dari jumlah lokasi demand
+  // Jumlah kapal tidak boleh melebihi jumlah lokasi demand. Nilai berlebih (mis. sisa input 3 kapal setelah lokasi
+  // dikurangi) dibatasi otomatis, bukan ditolak, supaya Layer 1-3 tetap berjalan.
   if (numVessels > normLocations.length) {
-    if (rawMethod === 'point-to-point') {
-      // Pada point-to-point, batasi otomatis ke jumlah lokasi maksimum
-      numVessels = normLocations.length;
-    } else {
-      return res.status(400).json({ 
-        error: `numVessels (${numVessels}) tidak boleh lebih besar dari jumlah lokasi (${normLocations.length})` 
-      });
-    }
+    console.warn(`[Validation] numVessels (${numVessels}) dibatasi ke jumlah lokasi (${normLocations.length}) untuk metode ${rawMethod}`);
+    numVessels = normLocations.length;
   }
+
+  // Algoritma pencarian urutan rute Milk-Run: 'permutation' (eksak, bawaan) atau 'alns' (Destroy & Repair, lebih ringan).
+  const useAlnsRouting = Boolean(b.useAlnsRouting || b.routingAlgorithm === 'alns' || b.params?.useAlnsRouting || b.params?.routingAlgorithm === 'alns');
+  const routingAlgorithm = useAlnsRouting ? 'alns' : 'permutation';
 
   // normalize vessels list (optional filter)
   let normVessels = undefined;
@@ -141,53 +155,101 @@ function validateSupplyChainInput(req, res, next) {
     )].sort();
   }
 
-  // normalize routingAlgorithm ('permutation' default | 'alns' Destroy & Repair)
-  const useAlnsRouting = Boolean(b.useAlnsRouting || b.routingAlgorithm === 'alns' || b.params?.useAlnsRouting || b.params?.routingAlgorithm === 'alns');
-  const routingAlgorithm = useAlnsRouting ? 'alns' : 'permutation';
+  // Strip runtime-computed / injected / top-level-duplicated keys from canonicalParams
+  // so fresh Run and Load RunKey -> Run (and top-level vs params.* placement) produce identical SHA-256 runKey.
+  const RUNTIME_EPHEMERAL_PARAM_KEYS = new Set([
+    'coastalWeatherByLoc',
+    'locWaveHeight',
+    'locWindSpeed',
+    'weather_enabled',
+    'demandPeak',
+    'vessel_availability',
+    'method',
+    'numVessels',
+    'risk',
+    'riskSelections',
+    'riskSelectedCodes',
+    'vesselConfig',
+    'base_year',
+    'geo',
+    'vessels',
+    'bulan',
+    'weatherMode',
+    'weatherEnabled',
+    'siteWeatherEnabled',
+    'timeHorizon',
+    'demandTimeSeries',
+    'maxJettyM',
+    'useAlnsRouting',
+    'routingAlgorithm',
+    'bathyEngine',
+    'lngProperties',
+    'pipeDiameterOffshore',
+    'pipeDiameterOnshore',
+    'pipeDiameterByLoc',
+    'trestleFunction',
+    'pileType',
+    'trestleByLoc',
+    'bottomTypeInner',
+    'bottomTypeOuter',
+    'bottomTypeByLoc',
+    'twin',
+  ]);
+  const canonicalParams = (b.params && typeof b.params === 'object' && !Array.isArray(b.params))
+    ? Object.fromEntries(Object.entries(b.params).filter(([k]) => !RUNTIME_EPHEMERAL_PARAM_KEYS.has(k)))
+    : b.params;
+
+  const vcSrc = b.vesselConfig || b.params?.vesselConfig;
+  const rawBulan = b.bulan ?? b.params?.bulan;
+  const rawWeatherMode = b.weatherMode || b.params?.weatherMode;
+  const rawMaxJetty = b.maxJettyM ?? b.params?.maxJettyM;
+  const rawBathy = b.bathyEngine || b.params?.bathyEngine;
 
   // canonical body for hashing
   const canonical = stableStringify({
     terminals: [...terminals].sort(),
     terminal_primary: primaryTerminal,
     locations: [...normLocations].sort(),
-    params: b.params,
+    params: canonicalParams,
     demand: Object.keys(b.demand).sort().reduce((acc, k) => { acc[k] = b.demand[k]; return acc; }, {}),
-    base_year: b.base_year ?? 2022,
+    base_year: b.base_year ?? b.params?.base_year ?? 2022,
     method: rawMethod,
     numVessels,
+    // Naikkan revisi ini setiap perilaku engine Layer 1 berubah agar hasil lama di SupplyChainRun tidak dipakai ulang.
+    engineRevision: 'l1-ref-v1',
     routingAlgorithm,
-    engineRevision: 'l1-perm-lookahead3p8-v4',
-    vesselConfig: b.vesselConfig ? {
-      enforceSameVessel: !!b.vesselConfig.enforceSameVessel,
-      vesselNames: Array.isArray(b.vesselConfig.vesselNames)
-        ? [...new Set(b.vesselConfig.vesselNames.filter((n) => typeof n === 'string').map((n) => n.trim()).filter(Boolean))].sort()
+    ...(singleFuelUsdPerTon != null ? { layer2FuelUsdPerTon: singleFuelUsdPerTon } : {}),
+    vesselConfig: vcSrc ? {
+      enforceSameVessel: !!vcSrc.enforceSameVessel,
+      vesselNames: Array.isArray(vcSrc.vesselNames)
+        ? [...new Set(vcSrc.vesselNames.filter((n) => typeof n === 'string').map((n) => n.trim()).filter(Boolean))].sort()
         : undefined,
-      shareTerminalORU: !!b.vesselConfig.shareTerminalORU,
+      shareTerminalORU: !!vcSrc.shareTerminalORU,
     } : undefined,
-    risk: b.risk || undefined,
+    risk: b.risk || b.params?.risk || undefined,
     geo,
     vessels: normVessels,
-    bulan: (typeof b.bulan === 'number' && b.bulan >= 1 && b.bulan <= 12) ? b.bulan : null,
-    weatherMode: (b.weatherMode === 'mean' ? 'mean' : 'max'),
+    bulan: (typeof rawBulan === 'number' && rawBulan >= 1 && rawBulan <= 12) ? rawBulan : null,
+    weatherMode: (rawWeatherMode === 'mean' ? 'mean' : 'max'),
     weatherEnabled: Boolean(b.weatherEnabled ?? b.params?.weatherEnabled ?? b.params?.weather_enabled),
-    // 3-hour forecast window (Layer 2 weather re-run); only hashed when present so Layer 1 run keys are unchanged.
+    // Jendela prakiraan 3-jam (hitung ulang cuaca Layer 2); hanya masuk hash bila ada sehingga runKey Layer 1 tidak berubah.
     ...(typeof b.weatherTimestamp === 'string' ? { weatherTimestamp: b.weatherTimestamp } : {}),
     siteWeatherEnabled: b.siteWeatherEnabled !== undefined ? Boolean(b.siteWeatherEnabled) : (b.params?.siteWeatherEnabled !== undefined ? Boolean(b.params.siteWeatherEnabled) : true),
     timeHorizon: b.timeHorizon || b.params?.timeHorizon || undefined,
     demandTimeSeries: (Array.isArray(b.demandTimeSeries) && b.demandTimeSeries.length > 0) ? b.demandTimeSeries : ((Array.isArray(b.params?.demandTimeSeries) && b.params.demandTimeSeries.length > 0) ? b.params.demandTimeSeries : undefined),
-    maxJettyM: (typeof b.maxJettyM === 'number' ? b.maxJettyM : 0),
+    maxJettyM: (typeof rawMaxJetty === 'number' ? rawMaxJetty : 0),
     // bathyEngine: pilih sumber data batimetri (hanya salah satu, bukan kombinasi)
-    bathyEngine: (b.bathyEngine === 'batnas' ? 'batnas' : 'gebco'),
-    lngProperties: b.lngProperties || undefined,
-    pipeDiameterOffshore: b.pipeDiameterOffshore,
-    pipeDiameterOnshore: b.pipeDiameterOnshore,
-    pipeDiameterByLoc: b.pipeDiameterByLoc,
+    bathyEngine: (rawBathy === 'batnas' ? 'batnas' : 'gebco'),
+    lngProperties: b.lngProperties || b.params?.lngProperties || undefined,
+    pipeDiameterOffshore: b.pipeDiameterOffshore ?? b.params?.pipeDiameterOffshore,
+    pipeDiameterOnshore: b.pipeDiameterOnshore ?? b.params?.pipeDiameterOnshore,
+    pipeDiameterByLoc: b.pipeDiameterByLoc ?? b.params?.pipeDiameterByLoc,
     trestleFunction: b.trestleFunction || b.params?.trestleFunction || 'auto',
     pileType: b.pileType || b.params?.pileType || 'auto',
-    trestleByLoc: b.trestleByLoc,
-    bottomTypeInner: b.bottomTypeInner || 'mud',
-    bottomTypeOuter: b.bottomTypeOuter || 'mud',
-    bottomTypeByLoc: b.bottomTypeByLoc || undefined,
+    trestleByLoc: b.trestleByLoc ?? b.params?.trestleByLoc,
+    bottomTypeInner: b.bottomTypeInner || b.params?.bottomTypeInner || 'mud',
+    bottomTypeOuter: b.bottomTypeOuter || b.params?.bottomTypeOuter || 'mud',
+    bottomTypeByLoc: b.bottomTypeByLoc || b.params?.bottomTypeByLoc || undefined,
   });
   req.runKey = crypto.createHash('sha256').update(canonical).digest('hex');
 
@@ -195,6 +257,7 @@ function validateSupplyChainInput(req, res, next) {
   req.body.method = rawMethod;
   req.body.useAlnsRouting = useAlnsRouting;
   req.body.routingAlgorithm = routingAlgorithm;
+  if (singleFuelUsdPerTon != null) req.body.layer2FuelUsdPerTon = singleFuelUsdPerTon;
   req.body.terminals = terminals;
   req.body.terminal = primaryTerminal;
   req.body.locations = normLocations;

@@ -124,7 +124,7 @@ async function runLayer3(ctx) {
   const winner = cands.find((c) => c.primaryVessel === ranking[0].primaryVessel);
 
   const sc0 = layer1.p2p ? describeOption('SC0 baseline: point-to-point', layer1.p2p, env) : null;
-  const sc1 = describeOption('SC1 hybrid (Layer 1)', layer1.hybrid, env);
+  const sc1 = layer1.hybrid ? describeOption('SC1 hybrid (Layer 1)', layer1.hybrid, env) : null;
   const sc2 = describeOption(`SC2 ${layer1.topologyMode || 'hybrid'} + cuaca/TOM/inventory (Layer 2)`, winner, env);
   const comparison = [sc0, sc1, sc2].filter(Boolean).map((o) => ({ ...o, savingVsSC0: sc0 ? +(1 - o.annualUsd / sc0.annualUsd).toFixed(4) : null }));
 

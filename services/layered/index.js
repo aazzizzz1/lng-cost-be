@@ -83,6 +83,7 @@ async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
     const key = [...allowed].sort().join('|');
     if (rec.restrictKey !== key) {
       const original = ctx.vessels;
+      const originalAll = ctx.allVessels;
       const originalL1 = rec.l1;
       const picked = (await loadVessels()).filter((v) => allowed.has(v.name));
       let restriction = null;
@@ -90,6 +91,7 @@ async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
         restriction = { applied: false, reason: 'tidak ada kapal lolos engine yang tersedia di data kapal Layer 2/3' };
       } else {
         ctx.vessels = picked;
+        ctx.allVessels = picked; // kapal lolos engine saja; tanpa perluasan pool ke armada lain
         try {
           rec.l1 = await runLayer1(ctx);
           restriction = { applied: true, vessels: picked.map((v) => v.name) };
@@ -98,7 +100,7 @@ async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
           restriction = { applied: false, reason: `kapal lolos engine (${picked.map((v) => v.name).join(', ')}) tidak memenuhi screening sub-engine: ${e.message}` };
         }
       }
-      if (!restriction.applied) { ctx.vessels = original; rec.l1 = originalL1; }
+      if (!restriction.applied) { ctx.vessels = original; ctx.allVessels = originalAll; rec.l1 = originalL1; }
       rec.l1.vesselRestriction = restriction;
       rec.restrictKey = key;
       rec.l2 = null; rec.l3 = null;
