@@ -28,6 +28,15 @@ router.post('/layers/1', validateSupplyChainInput, layersCtrl.layer(1));
 router.post('/layers/2', validateSupplyChainInput, layersCtrl.layer(2));
 router.post('/layers/3', validateSupplyChainInput, layersCtrl.layer(3));
 router.post('/layers/all', validateSupplyChainInput, layersCtrl.all);
+// TOM Rev.03.1: katalog batas (tabel 5.1 final, profil, aktivitas, batas VWRM) dan decision simulator
+router.get('/layers/tom/catalog', layersCtrl.tomCatalog);
+router.post('/layers/tom/decide', layersCtrl.tomDecide);
+router.post('/layers/weather/route-check', layersCtrl.weatherRouteCheck);
+router.get('/layers/weather/frames', layersCtrl.weatherFrames);
+router.get('/layers/weather/cell', layersCtrl.weatherCell);
+router.get('/layers/vessel-weather-limits', layersCtrl.vesselWeatherLimits);
+router.get('/layers/layer2-log', layersCtrl.layer2Log);
+router.get('/layers/layer2-log/:runId', layersCtrl.layer2Log);
  
 // Sensitivity analysis (Tornado Chart)
 router.post('/sensitivity', runCtrl.runSensitivity);

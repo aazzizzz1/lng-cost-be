@@ -33,7 +33,13 @@ function buildTelemetry({ runKey, layer2, topologyMode, routingAlgorithm }) {
         vessel: l.vessel, from: l.from, to: l.to, sizeClass: l.vwrm?.sizeClass || null, shelterHoldHours: l.shelterHoldHours, restrictedNm: l.restrictedNm,
         fuelWeatherFactor: l.fuelWeatherFactor, reroute: l.reroute, portOps: l.portOps, events: l.weatherEvents,
       })),
-      tom: tom.map((t) => ({ stop: t.stop, vessel: t.vessel, sizeClass: t.sizeClass, transferMode: t.transferMode, opN: t.opN, opM: t.opM, opT: t.opT, opAll: t.opAll, portCall: t.portCall })),
+      tom: tom.map((t) => ({
+        stop: t.stop, vessel: t.vessel, sizeClass: t.sizeClass, transferMode: t.transferMode, opN: t.opN, opM: t.opM, opT: t.opT, opAll: t.opAll, portCall: t.portCall,
+        // TOM Rev.03.1
+        tomVersion: t.tomVersion || 'legacy-NMT', tomMode: t.tomMode || null, lngcClass: t.lngcClass || null, tomProfile: t.tomProfile || null,
+        blocked: !!t.blocked, blockedReason: t.blockedReason || null, cessationFrameShare: t.cessationFrameShare ?? null, assumedDataShare: t.assumedDataShare ?? null,
+      })),
+      serviceLevelTarget: o.serviceLevelTarget ?? null, horizonDays: o.horizonDays ?? null,
     },
   };
 }

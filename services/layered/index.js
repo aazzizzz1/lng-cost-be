@@ -13,6 +13,38 @@ const F = require('./forecast');
 const { getPool } = require('./workerPool');
 const S = require('./siteData');
 const { getConfigSnapshot } = require('./configStore');
+const { loadTomLimitsFromDb } = require('./tom/tomLimits');
+
+// Opsi Layer 2 (TOM Rev.03.1 + inventori horizon). Divalidasi juga di middleware; di sini dinormalkan untuk ctx runLayer2.
+const TOM_MODES = ['TOM-0', 'TOM-1', 'TOM-2', 'LEGACY-NMT'];
+function normLayer2(b = {}) {
+  let sl = b.serviceLevelTarget;
+  sl = sl === '' || sl == null ? 0.9 : Number(sl);
+  if (Number.isFinite(sl) && sl > 1) sl /= 100;
+  if (!Number.isFinite(sl) || sl < 0.5 || sl > 1) throw Object.assign(new Error('serviceLevelTarget harus antara 50% dan 100%'), { statusCode: 400 });
+  const horizonDays = b.horizonDays == null || b.horizonDays === '' ? 365 : Number(b.horizonDays);
+  if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 3660) throw Object.assign(new Error('horizonDays harus bilangan bulat 1–3660'), { statusCode: 400 });
+  const t = b.tomOptions && typeof b.tomOptions === 'object' ? b.tomOptions : {};
+  if (t.tomMode != null && !TOM_MODES.includes(t.tomMode)) throw Object.assign(new Error(`tomOptions.tomMode harus salah satu: ${TOM_MODES.join(', ')}`), { statusCode: 400 });
+  const tomOptions = {
+    tomMode: t.tomMode || 'TOM-1',
+    missingPolicy: t.missingPolicy === 'STRICT' ? 'STRICT' : 'PROXY',
+    unknownPolicy: t.unknownPolicy === 'HOLD' ? 'HOLD' : 'PROXY',
+    restartStabilizationH: [0.5, 1, 2].includes(Number(t.restartStabilizationH)) ? Number(t.restartStabilizationH) : 1,
+    ...(t.fixSensitivity ? { fixSensitivity: t.fixSensitivity } : {}),
+    // Batas per kapal (VesselWeatherLimit) untuk approach/mulai sandar; pilihan sama dengan VWRM (vwrmOptions.vesselLimits)
+    vesselLimits: b.vwrmOptions?.vesselLimits === 'RULES' ? 'RULES' : 'AUTO',
+    ...(t.directional ? { directional: true } : {}),
+    ocimfCheck: ['ADVISORY', 'STOP', 'OFF'].includes(t.ocimfCheck) ? t.ocimfCheck : 'ADVISORY',
+    tpProxy: t.tpProxy === 'OCIMF_FETCH' ? 'OCIMF_FETCH' : 'SQRT',
+    ...(Number(t.fetchKm) > 0 ? { fetchKm: Math.min(1000, Number(t.fetchKm)) } : {}),
+  };
+  const pairCompatibility = b.pairCompatibility && typeof b.pairCompatibility === 'object' ? b.pairCompatibility : undefined;
+  // Batas VWRM sub-engine: bawaan Rev.06 (profil P1–P6 dari Lpp); mode LEGACY = tabel kelas ukuran lama.
+  const vwrmPolicy = require('./tom/layer2Operability').normalizeVwrmPolicy(b.vwrmOptions);
+  return { serviceLevelTarget: sl, horizonDays, tomOptions, pairCompatibility, vwrmPolicy };
+}
+const layer2Key = (o) => JSON.stringify([o.serviceLevelTarget, o.horizonDays, o.tomOptions, o.pairCompatibility || null, o.vwrmPolicy || null]);
 
 const runs = new LruCache('runs', 20);
 const BASELINE_DIR = path.join(__dirname, '../../data/layered/baselines');
@@ -25,6 +57,7 @@ const normParams = (b = {}) => {
     analysisYear: b.analysisYear == null ? new Date().getFullYear() : Number(b.analysisYear),
     inflationRate: b.inflationRate == null ? 0.03 : Number(b.inflationRate),
     topologyMode: b.topologyMode ?? 'hybrid',
+    ...normLayer2(b),
   };
   if (!['hybrid', 'point-to-point', 'milk-run', 'hub-spoke'].includes(params.topologyMode)) throw Object.assign(new Error('topologyMode tidak valid'), { statusCode: 400 });
   if (!Number.isInteger(params.analysisYear) || params.analysisYear < 1900 || params.analysisYear > 2200) throw new Error('analysisYear must be an integer from 1900 through 2200');
@@ -36,6 +69,8 @@ const normParams = (b = {}) => {
 async function prepare(body, profiler) {
   const params = normParams(body);
   const ctx = await profiler.time('data.load', () => buildContext(params));
+  // Batas gelombang & angin per kapal (VesselWeatherLimit) ditempel ke objek kapal untuk VWRM & TOM
+  await require('./tom/vesselWeatherLimits').attachVesselWeatherLimits(require('../../config/db'), [...new Set([...(ctx.vessels || []), ...(ctx.allVessels || [])])]);
   const fc = await profiler.time('forecast.load', () => F.loadScenarios({ endTs: params.forecastEnd, days: params.forecastDays, profiler }));
   profiler.set('forecast', fc ? { zones: fc.zones.length, steps: fc.T, rows: fc.rows, end: fc.end } : null);
   profiler.set('points', ctx.stops.length + 1);
@@ -44,7 +79,12 @@ async function prepare(body, profiler) {
     ownership: params.ownership, fuelUsdPerTon: params.fuelUsdPerTon ?? undefined,
     analysisYear: params.analysisYear, inflationRate: params.inflationRate,
   };
-  return { params, ctx: { ...ctx, fc, profiler, params: shipOver, topK: params.topK, topologyMode: params.topologyMode, overrides: params.overrides, rasterStride: params.rasterStride, pool: getPool() }, fc };
+  return { params, ctx: {
+    ...ctx, fc, profiler, params: shipOver, topK: params.topK, topologyMode: params.topologyMode, overrides: params.overrides, rasterStride: params.rasterStride, pool: getPool(),
+    // Layer 2: target service level (bawaan 90 %), panjang time horizon (hari) dan opsi TOM Rev.03.1 → runLayer2
+    serviceLevelTarget: params.serviceLevelTarget, horizonDays: params.horizonDays, tomOptions: params.tomOptions, pairCompatibility: params.pairCompatibility,
+    vwrmPolicy: params.vwrmPolicy,
+  }, fc };
 }
 
 const finish = (profiler, extra = {}) => ({ ...profiler.snapshot(), caches: cacheReport(), pool: getPool().report(), ...extra });
@@ -56,6 +96,16 @@ async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
   let prep;
   if (rec) { prep = rec.prep; prep.ctx.profiler = profiler; } else { prep = await prepare(body, profiler); rec = { id: crypto.randomBytes(6).toString('hex'), prep, configSnapshot, l1: null, l2: null, l3: null, createdAt: Date.now() }; runs.set(rec.id, rec); }
   const ctx = prep.ctx;
+  // Batas TOM dari PostgreSQL (TomOperationalLimit) bila tabel sudah di-seed; bawaan kode bila belum.
+  await loadTomLimitsFromDb();
+  // Run yang dipakai ulang (runId) dapat membawa target/horizon/opsi TOM baru: Layer 2/3 dihitung ulang, Layer 1 tidak.
+  if (layer >= 2) {
+    const l2 = normLayer2(body);
+    const key = layer2Key(l2);
+    if (rec.layer2OptionsKey !== undefined && rec.layer2OptionsKey !== key) { rec.l2 = null; rec.l3 = null; }
+    rec.layer2OptionsKey = key;
+    Object.assign(ctx, l2);
+  }
   if (layer >= 2 && body.engineRoutes && typeof body.engineRoutes === 'object') {
     // Routes already computed by the Layer 1 engine (key "vessel|from|to"), reused by Layer 2/3 instead of the coarse grid route.
     const key = Object.keys(body.engineRoutes).sort().join('~');
@@ -134,4 +184,4 @@ const runAll = async (body) => {
 
 const listBaselines = () => (fs.existsSync(BASELINE_DIR) ? fs.readdirSync(BASELINE_DIR).sort().slice(-20) : []);
 
-module.exports = { runLayer, runAll, listBaselines, clearCaches, cacheReport, normParams };
+module.exports = { runLayer, runAll, listBaselines, clearCaches, cacheReport, normParams, normLayer2 };

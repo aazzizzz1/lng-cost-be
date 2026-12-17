@@ -1,0 +1,5 @@
+-- v7: batas gelombang per kapal (nullable, tidak mengubah data lama)
+ALTER TABLE "Vessel" ADD COLUMN IF NOT EXISTS "gm" DOUBLE PRECISION;
+ALTER TABLE "Vessel" ADD COLUMN IF NOT EXISTS "hsMaxM" DOUBLE PRECISION;
+ALTER TABLE "Vessel" ADD COLUMN IF NOT EXISTS "rollPeriodS" DOUBLE PRECISION;
+ALTER TABLE "Vessel" ADD COLUMN IF NOT EXISTS "hsMaxSource" TEXT;

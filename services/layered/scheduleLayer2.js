@@ -20,10 +20,25 @@ async function evaluateScheduleLayer2(input, userId, layer2, db = prisma) {
   if (plans.length !== config.planIds.length) throw invalid('Rencana tidak ditemukan untuk pengguna dan lokasi yang dipilih');
   const candidates = layer2?.candidates;
   if (!Array.isArray(candidates) || !candidates.length) throw invalid('Kandidat Layer 2 tidak tersedia');
+  // Target service level yang dipakai Layer 2 (input pengguna, bawaan 90 %) — sama untuk seluruh kandidat run ini.
+  const serviceLevelTarget = Number.isFinite(candidates[0]?.serviceLevelTarget) ? candidates[0].serviceLevelTarget : 0.9;
+  const tomAt = (cluster) => {
+    const rows = (cluster.tom || []).filter((t) => t.stopId === config.locationId);
+    if (!rows.length) return null;
+    return rows.map((t) => ({
+      vessel: t.vessel, tomVersion: t.tomVersion || 'legacy-NMT', profileId: t.tomProfile?.profileId ?? null, profileStatus: t.tomProfile?.status ?? null,
+      compatibility: t.tomProfile?.compatibility ?? null, opAll: t.opAll, waitDaysPerCall: t.waitDaysPerCall, blocked: !!t.blocked, blockedReason: t.blockedReason || null,
+    }));
+  };
   const results = candidates.map((candidate) => {
     const clusters = candidate.clusters.filter((c) => c.inventory.some((i) => i.stopId === config.locationId));
     if (clusters.length !== 1) return { primaryVessel: candidate.primaryVessel, layer2Rank: candidate.rank, status: 'UNMATCHED', reason: 'Lokasi tidak berada tepat satu kali pada kandidat' };
     const cluster = clusters[0];
+    const tom = tomAt(cluster);
+    if (tom && tom.some((t) => t.blocked)) {
+      return { primaryVessel: candidate.primaryVessel, layer2Rank: candidate.rank, status: 'REJECTED', tom, serviceLevelTarget,
+        reason: `Port call TOM tertahan di lokasi ini: ${tom.filter((t) => t.blocked).map((t) => `${t.vessel} (${t.blockedReason})`).join('; ')}` };
+    }
     const inventory = cluster.inventory.find((i) => i.stopId === config.locationId);
     if (!Number.isFinite(inventory.capacityExactM3) || inventory.capacityExactM3 <= 0 ||
         !Number.isFinite(inventory.dailyDemandM3) || inventory.dailyDemandM3 <= 0) {
@@ -44,7 +59,9 @@ async function evaluateScheduleLayer2(input, userId, layer2, db = prisma) {
       const schedule = calculateScheduleInventory({ ...config, tankM3: inventory.capacityExactM3, initialM3: initial, demandM3Day: inventory.dailyDemandM3 }, plans);
       const serviceLevel = schedule.demandM3 > 0 ? schedule.suppliedM3 / schedule.demandM3 : null;
       return { primaryVessel: candidate.primaryVessel, layer2Rank: candidate.rank, status: 'EVALUATED',
-        annualUsdBaseline: candidate.annualUsd, serviceLevel, scheduleInventory: schedule };
+        annualUsdBaseline: candidate.annualUsd, serviceLevel, serviceLevelTarget,
+        meetsTarget: serviceLevel == null ? null : serviceLevel >= serviceLevelTarget,
+        tom, scheduleInventory: schedule };
     } catch (error) {
       if (error.statusCode !== 400) throw error;
       return { primaryVessel: candidate.primaryVessel, layer2Rank: candidate.rank, status: 'REJECTED', reason: error.message };
@@ -56,12 +73,13 @@ async function evaluateScheduleLayer2(input, userId, layer2, db = prisma) {
     return (b.serviceLevel ?? -1) - (a.serviceLevel ?? -1) || a.layer2Rank - b.layer2Rank;
   });
   return {
-    status: 'UNKNOWN', locationId: config.locationId, candidates: results,
-    method: 'Seleksi screening berdasarkan service level inventori jadwal pada satu lokasi, dengan peringkat Layer 2 sebagai tie-break; biaya tahunan tidak dihitung ulang.',
+    status: 'UNKNOWN', locationId: config.locationId, serviceLevelTarget, candidates: results,
+    method: `Seleksi screening berdasarkan service level inventori jadwal pada satu lokasi (target ${(serviceLevelTarget * 100).toFixed(0)}%), dengan peringkat Layer 2 sebagai tie-break; kandidat dengan port call TOM Rev.03.1 tertahan di lokasi ini ditolak; biaya tahunan tidak dihitung ulang.`,
     limitations: [
       'Nama kapal katalog dan klaim aset tidak membuktikan identitas unit atau counterpart STS.',
       'Perjalanan antar pelabuhan, cuaca, UKC, sumber daya, neraca kapal dan STS dua sisi belum diverifikasi.',
       'Horizon jadwal tidak diulang atau diekstrapolasi; lokasi lain dan biaya tetap menggunakan model Layer 2.',
+      'Status TOM per lokasi berasal dari simulasi Layer 2 pada deret forecast (profil Rev.03.1), bukan penilaian cuaca pada waktu jadwal yang dipilih; gunakan screening TOM per fase pada rencana untuk kondisi aktual.',
     ],
   };
 }

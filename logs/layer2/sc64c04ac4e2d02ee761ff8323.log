@@ -1,0 +1,471 @@
+# Log perhitungan Layer 2 — run sc64c04ac4e2d02ee761ff8323
+# Mulai 2026-12-17T09:34:21.579Z · selesai 2026-12-17T09:42:36.204Z
+# Format: [L2 jam UTC] isi. Satuan: Hs m, angin kn (VWRM) / m/s (TOM), waktu jam sejak awal horizon (H+), volume m³.
+[L2 09:34:21] 
+[L2 09:34:21] ══════ LAYER 2 — run sc64c04ac4e2d02ee761ff8323 ══════════════════════════════
+[L2 09:34:21]    dimulai                           : 2026-12-17T09:34:21.579Z
+[L2 09:34:21]    topologi                          : milk-run
+[L2 09:34:21]    horizonHari                       : -
+[L2 09:34:21]    targetServiceLevel                : 0.92
+[L2 09:34:21]    vwrmOptions                       : {"mode":"REV06","scenario":"S2","basis":"LPP","windAvoid":"AVOID","vesselLimits":"AUTO","exceedAction":"AUTO","maneuverSpeedFactor":0.5}
+[L2 09:34:21]    tomOptions                        : {"tomMode":"TOM-2","missingPolicy":"PROXY","unknownPolicy":"PROXY","restartStabilizationH":1,"directional":false,"ocimfCheck":"STOP","tpProxy":"OCIMF_FETCH","fetchKm":100}
+[L2 09:34:21] 
+[L2 09:34:21] ══════ SUB-ENGINE LAYER 2 (A* dua arah + deret Copernicus + TOM per lokasi) ═══
+[L2 09:34:21]    Engine pembanding                 : SC0 · milk-run · lolos 3 kapal
+[L2 09:34:21] ── Kandidat #1 Avenir Accolade — annual 35.18 jt USD (L1 35.35 jt) · LCOS 4.75 USD/MMBtu · layak
+[L2 09:34:21]    BBM Avenir Accolade 66→8,7        : 46.43 siklus × (2.47 h × 10.146 t/h + 2.35 h × 8.885 t/h + 3.60 h × 2.471 t/h) × 650 USD/t = 2544.9 t/thn · siklus 8.42 hari
+[L2 09:34:21]    VWRM Avenir Accolade              : REV06 RULES P4 · waspada 2.5 m/16 kn · hindari 3 m/21 kn · respons AUTO · hold 0.0 j/siklus · faktor BBM 1.028
+[L2 09:34:21]    Risiko cuaca Avenir Accolade      : LOW · Hs maks 0.51 m · angin maks 8.7 kn · peluang lewat batas 0.0% · cakupan 100%
+[L2 09:34:21]    TOM PLTMG Alor (FIX_D)            : operabilitas N/M/T 100.0/100.0/100.0% · nominal 16.3 j · rata-rata 16.3 j · P90 ekstra 0.0 j · batas RULES
+[L2 09:34:21]    TOM PLTMG Maumere (FIX_D)         : operabilitas N/M/T 100.0/100.0/100.0% · nominal 16.3 j · rata-rata 16.3 j · P90 ekstra 0.0 j · batas RULES
+[L2 09:34:21]    Inventori PLTMG Maumere           : tangki 15000 m³ · min 6468 · service level 100.00% · stockout 0 hari
+[L2 09:34:21]    Inventori PLTMG Alor              : tangki 15000 m³ · min 6521 · service level 100.00% · stockout 0 hari
+[L2 09:34:21] ── Kandidat #2 Avenir Advantage — annual 35.18 jt USD (L1 35.35 jt) · LCOS 4.75 USD/MMBtu · layak
+[L2 09:34:21]    BBM Avenir Advantage 66→8,7       : 46.43 siklus × (2.47 h × 10.147 t/h + 2.35 h × 8.885 t/h + 3.60 h × 2.471 t/h) × 650 USD/t = 2545.0 t/thn · siklus 8.42 hari
+[L2 09:34:21]    VWRM Avenir Advantage             : REV06 RULES P4 · waspada 2.5 m/16 kn · hindari 3 m/21 kn · respons AUTO · hold 0.0 j/siklus · faktor BBM 1.028
+[L2 09:34:21]    Risiko cuaca Avenir Advantage     : LOW · Hs maks 0.51 m · angin maks 8.7 kn · peluang lewat batas 0.0% · cakupan 100%
+[L2 09:34:21]    TOM PLTMG Alor (FIX_D)            : operabilitas N/M/T 100.0/100.0/100.0% · nominal 16.3 j · rata-rata 16.3 j · P90 ekstra 0.0 j · batas RULES
+[L2 09:34:21]    TOM PLTMG Maumere (FIX_D)         : operabilitas N/M/T 100.0/100.0/100.0% · nominal 16.3 j · rata-rata 16.3 j · P90 ekstra 0.0 j · batas RULES
+[L2 09:34:21]    Inventori PLTMG Maumere           : tangki 15000 m³ · min 6470 · service level 100.00% · stockout 0 hari
+[L2 09:34:21]    Inventori PLTMG Alor              : tangki 15000 m³ · min 6384 · service level 100.00% · stockout 0 hari
+[L2 09:34:21] ── Kandidat #3 Coral Methane — annual 39.03 jt USD (L1 39.49 jt) · LCOS 5.27 USD/MMBtu · layak
+[L2 09:34:21]    BBM Coral Methane 66→8,7          : 46.43 siklus × (2.21 h × 26.358 t/h + 2.11 h × 24.036 t/h + 3.60 h × 19.610 t/h) × 650 USD/t = 8336.7 t/thn · siklus 7.92 hari
+[L2 09:34:21]    VWRM Coral Methane                : REV06 RULES P4 · waspada 2.5 m/16 kn · hindari 3 m/21 kn · respons AUTO · hold 0.0 j/siklus · faktor BBM 1.022
+[L2 09:34:21]    Risiko cuaca Coral Methane        : LOW · Hs maks 0.52 m · angin maks 8.9 kn · peluang lewat batas 0.0% · cakupan 100%
+[L2 09:34:21]    TOM PLTMG Alor (FIX_D)            : operabilitas N/M/T 100.0/100.0/100.0% · nominal 16.3 j · rata-rata 16.3 j · P90 ekstra 0.0 j · batas RULES
+[L2 09:34:21]    TOM PLTMG Maumere (FIX_D)         : operabilitas N/M/T 100.0/100.0/100.0% · nominal 16.3 j · rata-rata 16.3 j · P90 ekstra 0.0 j · batas RULES
+[L2 09:34:21]    Inventori PLTMG Maumere           : tangki 15000 m³ · min 6513 · service level 100.00% · stockout 0 hari
+[L2 09:34:21]    Inventori PLTMG Alor              : tangki 15000 m³ · min 6563 · service level 100.00% · stockout 0 hari
+[L2 09:42:34] 
+[L2 09:42:34] ══════ SIMULASI OPERABILITY HORIZON (VWRM + TOM + inventori) ═════════════════
+[L2 09:42:34]    Kapal diuji                       : 6 dari 6 kapal Layer 1
+[L2 09:42:34]    Horizon                           : 182 hari mulai 2028-01-01
+[L2 09:42:34]    Target service level              : 92%
+[L2 09:42:34]    Kebijakan VWRM                    : {"mode":"REV06","exceedAction":"AUTO","maneuverSpeedFactor":0.5,"vesselLimits":"AUTO","scenario":"S2","basis":"LPP","windAvoid":"AVOID","hsLimitSource":"ROL","allowReroute":true,"allowShelter":true}
+[L2 09:42:34]    Opsi TOM                          : {"tomMode":"TOM-2","missingPolicy":"PROXY","unknownPolicy":"PROXY","restartStabilizationH":1,"directional":false,"ocimfCheck":"STOP","tpProxy":"OCIMF_FETCH","fetchKm":100,"vesselLimits":"AUTO"}
+[L2 09:42:34]    Data cuaca                        : Copernicus 3 jam {"mode":"copernicus-3h","cells":182,"slots":1626,"slotCounts":{"copernicus-forecast":1626},"analogYears":[],"availability":{"history":{"from":"2007-01-11T03:00:00.000Z","to":"2026-06-20T21:00:00.000Z","frames":56807},"forecast":{"from":"2026-06-21T00:00:00.000Z","to":"2040-05-22T00:00:00.000Z","frames":40673}},"tables":["WeatherGridFrame","WeatherGridCell","WeatherForecast3h"]}
+[L2 09:42:35] 
+[L2 09:42:35] ══════ Kapal 1/6: Coral Methane ══════════════════════════════════════════════
+[L2 09:42:35]    Layer 1                           : rank 1 · 2.106 USD/MMBtu · SC0 · milk-run
+[L2 09:42:35]    Status engine cuaca 3 jam         : PASSED
+[L2 09:42:35]    Rute                              : rute engine A* kapal ini
+[L2 09:42:35] ── Batas cuaca
+[L2 09:42:35]    Sumber batas                      : VESSEL (mode AUTO) · profil aturan P4
+[L2 09:42:35]    VWRM waspada / hindari            : Hs 2.50 / 3.00 m · angin 16.0 / 21.0 kn
+[L2 09:42:35]    Transit kapal                     : MIN(model 4.14 m, VWRM 3.00 m) & MIN(24.9, 21) kn = 3.00 m / 21.0 kn
+[L2 09:42:35] ── Simulasi horizon NOMINAL — 182 hari, 1 kapal, 24 trip, respons batas AUTO
+[L2 09:42:35]    Cuaca                             : copernicus-3h · sumber {"copernicus-forecast":38117}
+[L2 09:42:35]    Service level                     : MIN availability lokasi (PLTMG Alor 100.0%, PLTMG Maumere 100.0%) = 100.00% vs target 92% → LOLOS
+[L2 09:42:35]    Fill rate                         : konsumsi ÷ demand = 100.00%
+[L2 09:42:35]    Availability kapal                : 1 − (downtime cuaca 102.9 j + maintenance) ÷ jam armada = 92.15%
+[L2 09:42:35]    VWRM total                        : 72 leg · shelter 0× 0.0 j · reroute 0× +0 NM · tunda berangkat 0.0 j · dibatasi 57.0 j · manuver 0× 0.0 j · contingency 0.0 j · Hs maks 1.48 m
+[L2 09:42:35]    TOM total                         : 72 call · tunggu berthing 0.0 j · tunggu connect 0.0 j · cargo stop 0× 0.0 j · restart 0 · tunggu berangkat 0.0 j · aborted 0
+[L2 09:42:35] ── VWRM per leg (72 leg; ditampilkan 12: tidak normal + 2 pertama)
+[L2 09:42:35]    #1    Coral Methane      Tangguh LNG → PLTMG Alor           H+116.1 (2028-01-05 20:06) → H+159.8 (2028-01-07 15:45) · 649 NM · 43.7 j (nominal 41.9, +1.8) · NORMAL · Hs maks 0.90 m / 12 kn
+[L2 09:42:35]          H+116.1 (2028-01-05 20:06) DEPART           Z0   Hs 0.11 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]    #2    Coral Methane      PLTMG Alor → PLTMG Maumere         H+169.5 (2028-01-08 01:29) → H+180.1 (2028-01-08 12:08) · 159 NM · 10.7 j (nominal 10.3, +0.4) · NORMAL · Hs maks 0.79 m / 12 kn
+[L2 09:42:35]          H+169.5 (2028-01-08 01:29) DEPART           Z0   Hs 0.40 m · 5 kn @ -8.2383,124.525 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]    #58   Coral Methane      Tangguh LNG → PLTMG Alor           H+3518.4 (2028-05-26 14:22) → H+3562.9 (2028-05-28 10:52) · 649 NM · 44.5 j (nominal 41.9, +2.6) · DIBATASI · Hs maks 1.32 m / 17 kn
+[L2 09:42:35]          H+3518.4 (2028-05-26 14:22) DEPART           Z0   Hs 0.04 m · 4 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]          H+3550.4 (2028-05-27 22:22) RESTRICTED       Z2   Hs 1.32 m · 16 kn @ -6.5457,126.588 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #60   Coral Methane      PLTMG Maumere → Tangguh LNG        H+3593.2 (2028-05-29 17:10) → H+3645.5 (2028-05-31 21:31) · 764 NM · 52.4 j (nominal 49.3, +3.1) · DIBATASI · Hs maks 1.33 m / 16 kn
+[L2 09:42:35]          H+3593.2 (2028-05-29 17:10) DEPART           Z0   Hs 0.38 m · 5 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]          H+3610.7 (2028-05-30 10:40) RESTRICTED       Z2   Hs 1.27 m · 16 kn @ -6.5004,125.9402 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #61   Coral Methane      Tangguh LNG → PLTMG Alor           H+3694.5 (2028-06-02 22:32) → H+3739.5 (2028-06-04 19:32) · 649 NM · 45.0 j (nominal 41.9, +3.1) · DIBATASI · Hs maks 1.39 m / 18 kn
+[L2 09:42:35]          H+3694.5 (2028-06-02 22:32) DEPART           Z0   Hs 0.04 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3724.5 (2028-06-04 04:32) RESTRICTED       Z2   Hs 1.36 m · 16 kn @ -6.2706,127.0286 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #63   Coral Methane      PLTMG Maumere → Tangguh LNG        H+3769.9 (2028-06-06 01:51) → H+3822.6 (2028-06-08 06:35) · 764 NM · 52.7 j (nominal 49.3, +3.5) · DIBATASI · Hs maks 1.42 m / 17 kn
+[L2 09:42:35]          H+3769.9 (2028-06-06 01:51) DEPART           Z0   Hs 0.41 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3785.4 (2028-06-06 17:21) RESTRICTED       Z2   Hs 1.33 m · 17 kn @ -6.7038,125.5332 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #64   Coral Methane      Tangguh LNG → PLTMG Alor           H+3871.7 (2028-06-10 07:39) → H+3916.8 (2028-06-12 04:50) · 649 NM · 45.2 j (nominal 41.9, +3.3) · DIBATASI · Hs maks 1.47 m / 18 kn
+[L2 09:42:35]          H+3871.7 (2028-06-10 07:39) DEPART           Z0   Hs 0.04 m · 4 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3901.7 (2028-06-11 13:39) RESTRICTED       Z2   Hs 1.40 m · 16 kn @ -6.2524,127.0578 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #66   Coral Methane      PLTMG Maumere → Tangguh LNG        H+3947.3 (2028-06-13 11:15) → H+4000.3 (2028-06-15 16:15) · 764 NM · 53.0 j (nominal 49.3, +3.7) · DIBATASI · Hs maks 1.44 m / 17 kn
+[L2 09:42:35]          H+3947.3 (2028-06-13 11:15) DEPART           Z0   Hs 0.40 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3964.3 (2028-06-14 04:15) RESTRICTED       Z2   Hs 1.37 m · 17 kn @ -6.5583,125.8243 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #67   Coral Methane      Tangguh LNG → PLTMG Alor           H+4049.3 (2028-06-17 17:19) → H+4094.6 (2028-06-19 14:37) · 649 NM · 45.3 j (nominal 41.9, +3.4) · DIBATASI · Hs maks 1.47 m / 18 kn
+[L2 09:42:35]          H+4049.3 (2028-06-17 17:19) DEPART           Z0   Hs 0.05 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4078.8 (2028-06-18 22:49) RESTRICTED       Z2   Hs 1.41 m · 16 kn @ -6.1738,127.1836 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #69   Coral Methane      PLTMG Maumere → Tangguh LNG        H+4125.0 (2028-06-20 21:00) → H+4178.3 (2028-06-23 02:15) · 764 NM · 53.3 j (nominal 49.3, +4.0) · DIBATASI · Hs maks 1.48 m / 18 kn
+[L2 09:42:35]          H+4125.0 (2028-06-20 21:00) DEPART           Z0   Hs 0.41 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4140.5 (2028-06-21 12:30) RESTRICTED       Z2   Hs 1.36 m · 17 kn @ -6.7117,125.5172 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #70   Coral Methane      Tangguh LNG → PLTMG Alor           H+4227.3 (2028-06-25 03:20) → H+4272.9 (2028-06-27 00:51) · 649 NM · 45.5 j (nominal 41.9, +3.6) · DIBATASI · Hs maks 1.47 m / 19 kn
+[L2 09:42:35]          H+4227.3 (2028-06-25 03:20) DEPART           Z0   Hs 0.05 m · 4 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4257.3 (2028-06-26 09:20) RESTRICTED       Z2   Hs 1.42 m · 16 kn @ -6.2222,127.1061 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #72   Coral Methane      PLTMG Maumere → Tangguh LNG        H+4303.3 (2028-06-28 07:16) → H+4356.5 (2028-06-30 12:28) · 764 NM · 53.2 j (nominal 49.3, +3.9) · DIBATASI · Hs maks 1.45 m / 17 kn
+[L2 09:42:35]          H+4303.3 (2028-06-28 07:16) DEPART           Z0   Hs 0.42 m · 7 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4318.8 (2028-06-28 22:46) RESTRICTED       Z2   Hs 1.35 m · 16 kn @ -6.708,125.5248 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35] ── TOM per kunjungan (72 call; BERHASIL 72, TERTUNDA 0, GAGAL 0; ditampilkan 2)
+[L2 09:42:35]    #1    Coral Methane      MUAT Tangguh LNG               FIX_D    H+102.0 (2028-01-05 06:00) → H+116.1 (2028-01-05 20:06) · 14.1 j (nominal 14.1, tunda 0.0) · 7350/7350 m³ · BERHASIL
+[L2 09:42:35]          H+102.0 (2028-01-05 06:00) → H+102.0 (2028-01-05 06:00) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.13 m · Tp 4 s · angin 3.1 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+102.0 (2028-01-05 06:00) → H+102.5 (2028-01-05 06:30) Personnel transfer — pilot boarding        0.50 j  · Hs 0.13 m · Tp 4 s · angin 3.1 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+102.0 (2028-01-05 06:00) → H+102.8 (2028-01-05 06:45) Approach & berthing (tunda)                0.75 j  · Hs 0.07 m · Tp 4 s · angin 3.1 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+102.8 (2028-01-05 06:45) → H+103.5 (2028-01-05 07:30) Mooring — all fast                         0.75 j 
+[L2 09:42:35]          H+103.5 (2028-01-05 07:30) → H+104.0 (2028-01-05 08:00) Connect hose / loading arm                 0.50 j  · Hs 0.07 m · Tp 4 s · angin 3.3 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+104.0 (2028-01-05 08:00) → H+105.0 (2028-01-05 09:00) Cooldown                                   1.00 j 
+[L2 09:42:35]          H+105.0 (2028-01-05 09:00) → H+105.5 (2028-01-05 09:30) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:35]          H+105.5 (2028-01-05 09:30) → H+112.3 (2028-01-05 16:21) Cargo transfer                             6.85 j 
+[L2 09:42:35]          H+112.3 (2028-01-05 16:21) → H+112.8 (2028-01-05 16:51) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:35]          H+112.8 (2028-01-05 16:51) → H+114.8 (2028-01-05 18:51) Drain & purge line                         2.00 j 
+[L2 09:42:35]          H+114.8 (2028-01-05 18:51) → H+115.3 (2028-01-05 19:21) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:35]          H+115.3 (2028-01-05 19:21) → H+116.1 (2028-01-05 20:06) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.06 m · Tp 4 s · angin 2.44 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+116.1 (2028-01-05 20:06) → H+116.1 (2028-01-05 20:06) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:35]    #2    Coral Methane      BONGKAR PLTMG Alor             FIX_D    H+159.8 (2028-01-07 15:45) → H+169.5 (2028-01-08 01:29) · 9.7 j (nominal 9.7, tunda 0.0) · 2977/2977 m³ · BERHASIL
+[L2 09:42:35]          H+159.8 (2028-01-07 15:45) → H+159.8 (2028-01-07 15:45) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.42 m · Tp 4 s · angin 1.93 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+159.8 (2028-01-07 15:45) → H+160.3 (2028-01-07 16:15) Personnel transfer — pilot boarding        0.50 j  · Hs 0.42 m · Tp 4 s · angin 1.93 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+159.8 (2028-01-07 15:45) → H+160.5 (2028-01-07 16:30) Approach & berthing (tunda)                0.75 j  · Hs 0.23 m · Tp 4 s · angin 1.93 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+160.5 (2028-01-07 16:30) → H+161.3 (2028-01-07 17:15) Mooring — all fast                         0.75 j 
+[L2 09:42:35]          H+161.3 (2028-01-07 17:15) → H+161.8 (2028-01-07 17:45) Connect hose / loading arm                 0.50 j  · Hs 0.23 m · Tp 4 s · angin 1.98 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+161.8 (2028-01-07 17:45) → H+162.8 (2028-01-07 18:45) Cooldown                                   1.00 j 
+[L2 09:42:35]          H+162.8 (2028-01-07 18:45) → H+163.3 (2028-01-07 19:15) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:35]          H+163.3 (2028-01-07 19:15) → H+165.7 (2028-01-07 21:44) Cargo transfer                             2.48 j 
+[L2 09:42:35]          H+165.7 (2028-01-07 21:44) → H+166.2 (2028-01-07 22:14) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:35]          H+166.2 (2028-01-07 22:14) → H+168.2 (2028-01-08 00:14) Drain & purge line                         2.00 j 
+[L2 09:42:35]          H+168.2 (2028-01-08 00:14) → H+168.7 (2028-01-08 00:44) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:35]          H+168.7 (2028-01-08 00:44) → H+169.5 (2028-01-08 01:29) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.22 m · Tp 4 s · angin 2.52 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+169.5 (2028-01-08 01:29) → H+169.5 (2028-01-08 01:29) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:35] 
+[L2 09:42:35] ══════ Kapal 2/6: Avenir Accolade ════════════════════════════════════════════
+[L2 09:42:35]    Layer 1                           : rank 2 · 2.132 USD/MMBtu · SC0 · milk-run
+[L2 09:42:35]    Status engine cuaca 3 jam         : PASSED
+[L2 09:42:35]    Rute                              : rute engine A* kapal ini
+[L2 09:42:35] ── Batas cuaca
+[L2 09:42:35]    Sumber batas                      : VESSEL (mode AUTO) · profil aturan P4
+[L2 09:42:35]    VWRM waspada / hindari            : Hs 2.50 / 3.00 m · angin 16.0 / 21.0 kn
+[L2 09:42:35]    Transit kapal                     : MIN(model 4.42 m, VWRM 3.00 m) & MIN(25.7, 21) kn = 3.00 m / 21.0 kn
+[L2 09:42:35] ── Simulasi horizon NOMINAL — 182 hari, 1 kapal, 24 trip, respons batas AUTO
+[L2 09:42:35]    Cuaca                             : copernicus-3h · sumber {"copernicus-forecast":41372}
+[L2 09:42:35]    Service level                     : MIN availability lokasi (PLTMG Alor 100.0%, PLTMG Maumere 100.0%) = 100.00% vs target 92% → LOLOS
+[L2 09:42:35]    Fill rate                         : konsumsi ÷ demand = 100.00%
+[L2 09:42:35]    Availability kapal                : 1 − (downtime cuaca 152.5 j + maintenance) ÷ jam armada = 91.01%
+[L2 09:42:35]    VWRM total                        : 72 leg · shelter 0× 0.0 j · reroute 0× +0 NM · tunda berangkat 0.0 j · dibatasi 74.5 j · manuver 0× 0.0 j · contingency 0.0 j · Hs maks 1.47 m
+[L2 09:42:35]    TOM total                         : 72 call · tunggu berthing 0.0 j · tunggu connect 0.0 j · cargo stop 0× 0.0 j · restart 0 · tunggu berangkat 0.0 j · aborted 0
+[L2 09:42:35] ── VWRM per leg (72 leg; ditampilkan 13: tidak normal + 2 pertama)
+[L2 09:42:35]    #1    Avenir Accolade    Tangguh LNG → PLTMG Alor           H+109.6 (2028-01-05 13:37) → H+159.1 (2028-01-07 15:03) · 654 NM · 49.4 j (nominal 46.7, +2.7) · NORMAL · Hs maks 0.90 m / 12 kn
+[L2 09:42:35]          H+109.6 (2028-01-05 13:37) DEPART           Z0   Hs 0.13 m · 6 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]    #2    Avenir Accolade    PLTMG Alor → PLTMG Maumere         H+168.6 (2028-01-08 00:34) → H+180.3 (2028-01-08 12:18) · 157 NM · 11.7 j (nominal 11.2, +0.5) · NORMAL · Hs maks 0.79 m / 12 kn
+[L2 09:42:35]          H+168.6 (2028-01-08 00:34) DEPART           Z0   Hs 0.40 m · 5 kn @ -8.2383,124.525 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]    #55   Avenir Accolade    Tangguh LNG → PLTMG Alor           H+3387.5 (2028-05-21 03:29) → H+3437.7 (2028-05-23 05:43) · 654 NM · 50.2 j (nominal 46.7, +3.5) · DIBATASI · Hs maks 1.24 m / 17 kn
+[L2 09:42:35]          H+3387.5 (2028-05-21 03:29) DEPART           Z0   Hs 0.04 m · 4 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3425.5 (2028-05-22 17:29) RESTRICTED       Z2   Hs 1.19 m · 17 kn @ -6.9119,126.4204 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #58   Avenir Accolade    Tangguh LNG → PLTMG Alor           H+3563.9 (2028-05-28 11:52) → H+3614.4 (2028-05-30 14:27) · 654 NM · 50.6 j (nominal 46.7, +3.9) · DIBATASI · Hs maks 1.34 m / 17 kn
+[L2 09:42:35]          H+3563.9 (2028-05-28 11:52) DEPART           Z0   Hs 0.04 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3599.4 (2028-05-29 23:22) RESTRICTED       Z2   Hs 1.34 m · 16 kn @ -6.6095,126.9078 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #60   Avenir Accolade    PLTMG Maumere → Tangguh LNG        H+3645.4 (2028-05-31 21:23) → H+3704.5 (2028-06-03 08:28) · 763 NM · 59.1 j (nominal 54.5, +4.6) · DIBATASI · Hs maks 1.37 m / 17 kn
+[L2 09:42:35]          H+3645.4 (2028-05-31 21:23) DEPART           Z0   Hs 0.39 m · 5 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3662.4 (2028-06-01 14:23) RESTRICTED       Z2   Hs 1.28 m · 16 kn @ -6.7418,125.4571 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #61   Avenir Accolade    Tangguh LNG → PLTMG Alor           H+3741.1 (2028-06-04 21:07) → H+3792.2 (2028-06-07 00:14) · 654 NM · 51.1 j (nominal 46.7, +4.4) · DIBATASI · Hs maks 1.42 m / 19 kn
+[L2 09:42:35]          H+3741.1 (2028-06-04 21:07) DEPART           Z0   Hs 0.05 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3775.6 (2028-06-06 07:37) RESTRICTED       Z2   Hs 1.39 m · 16 kn @ -6.4687,127.1347 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #63   Avenir Accolade    PLTMG Maumere → Tangguh LNG        H+3823.3 (2028-06-08 07:15) → H+3882.7 (2028-06-10 18:42) · 763 NM · 59.5 j (nominal 54.5, +4.9) · DIBATASI · Hs maks 1.42 m / 17 kn
+[L2 09:42:35]          H+3823.3 (2028-06-08 07:15) DEPART           Z0   Hs 0.41 m · 7 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3842.3 (2028-06-09 02:15) RESTRICTED       Z2   Hs 1.34 m · 17 kn @ -6.562,125.817 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #64   Avenir Accolade    Tangguh LNG → PLTMG Alor           H+3919.4 (2028-06-12 07:24) → H+3970.7 (2028-06-14 10:40) · 654 NM · 51.3 j (nominal 46.7, +4.6) · DIBATASI · Hs maks 1.47 m / 19 kn
+[L2 09:42:35]          H+3919.4 (2028-06-12 07:24) DEPART           Z0   Hs 0.04 m · 4 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3952.9 (2028-06-13 16:54) RESTRICTED       Z2   Hs 1.39 m · 16 kn @ -6.3386,127.3443 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #66   Avenir Accolade    PLTMG Maumere → Tangguh LNG        H+4001.7 (2028-06-15 17:43) → H+4061.5 (2028-06-18 05:29) · 763 NM · 59.8 j (nominal 54.5, +5.3) · DIBATASI · Hs maks 1.47 m / 18 kn
+[L2 09:42:35]          H+4001.7 (2028-06-15 17:43) DEPART           Z0   Hs 0.40 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4019.2 (2028-06-16 11:13) RESTRICTED       Z2   Hs 1.34 m · 16 kn @ -6.7103,125.5202 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #67   Avenir Accolade    Tangguh LNG → PLTMG Alor           H+4098.2 (2028-06-19 18:12) → H+4149.8 (2028-06-21 21:46) · 654 NM · 51.6 j (nominal 46.7, +4.9) · DIBATASI · Hs maks 1.46 m / 19 kn
+[L2 09:42:35]          H+4098.2 (2028-06-19 18:12) DEPART           Z0   Hs 0.05 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4132.2 (2028-06-21 04:12) RESTRICTED       Z2   Hs 1.41 m · 16 kn @ -6.374,127.2873 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #69   Avenir Accolade    PLTMG Maumere → Tangguh LNG        H+4180.8 (2028-06-23 04:49) → H+4240.7 (2028-06-25 16:43) · 763 NM · 59.9 j (nominal 54.5, +5.4) · DIBATASI · Hs maks 1.46 m / 17 kn
+[L2 09:42:35]          H+4180.8 (2028-06-23 04:49) DEPART           Z0   Hs 0.42 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4197.8 (2028-06-23 21:49) RESTRICTED       Z2   Hs 1.36 m · 16 kn @ -6.7449,125.4509 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #70   Avenir Accolade    Tangguh LNG → PLTMG Alor           H+4277.4 (2028-06-27 05:27) → H+4329.1 (2028-06-29 09:03) · 654 NM · 51.6 j (nominal 46.7, +4.9) · DIBATASI · Hs maks 1.46 m / 19 kn
+[L2 09:42:35]          H+4277.4 (2028-06-27 05:27) DEPART           Z0   Hs 0.05 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4311.4 (2028-06-28 15:27) RESTRICTED       Z2   Hs 1.40 m · 17 kn @ -6.3597,127.3103 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #72   Avenir Accolade    PLTMG Maumere → Tangguh LNG        H+4360.1 (2028-06-30 16:07) → H+4420.2 (2028-07-03 04:10) · 763 NM · 60.0 j (nominal 54.5, +5.5) · DIBATASI · Hs maks 1.45 m / 17 kn
+[L2 09:42:35]          H+4360.1 (2028-06-30 16:07) DEPART           Z0   Hs 0.40 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4378.1 (2028-07-01 10:07) RESTRICTED       Z2   Hs 1.32 m · 16 kn @ -6.6645,125.6117 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35] ── TOM per kunjungan (72 call; BERHASIL 72, TERTUNDA 0, GAGAL 0; ditampilkan 2)
+[L2 09:42:35]    #1    Avenir Accolade    MUAT Tangguh LNG               FIX_D    H+96.0 (2028-01-05 00:00) → H+109.6 (2028-01-05 13:37) · 13.6 j (nominal 13.6, tunda 0.0) · 7350/7350 m³ · BERHASIL
+[L2 09:42:35]          H+96.0 (2028-01-05 00:00) → H+96.0 (2028-01-05 00:00) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.11 m · Tp 4 s · angin 2.6 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+96.0 (2028-01-05 00:00) → H+96.5 (2028-01-05 00:30) Personnel transfer — pilot boarding        0.50 j  · Hs 0.11 m · Tp 4 s · angin 2.6 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+96.0 (2028-01-05 00:00) → H+96.8 (2028-01-05 00:45) Approach & berthing (tunda)                0.75 j  · Hs 0.06 m · Tp 4 s · angin 2.6 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+96.8 (2028-01-05 00:45) → H+97.5 (2028-01-05 01:30) Mooring — all fast                         0.75 j 
+[L2 09:42:35]          H+97.5 (2028-01-05 01:30) → H+98.0 (2028-01-05 02:00) Connect hose / loading arm                 0.50 j  · Hs 0.06 m · Tp 4 s · angin 2.65 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+98.0 (2028-01-05 02:00) → H+99.0 (2028-01-05 03:00) Cooldown                                   1.00 j 
+[L2 09:42:35]          H+99.0 (2028-01-05 03:00) → H+99.5 (2028-01-05 03:30) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:35]          H+99.5 (2028-01-05 03:30) → H+105.9 (2028-01-05 09:52) Cargo transfer                             6.37 j 
+[L2 09:42:35]          H+105.9 (2028-01-05 09:52) → H+106.4 (2028-01-05 10:22) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:35]          H+106.4 (2028-01-05 10:22) → H+108.4 (2028-01-05 12:22) Drain & purge line                         2.00 j 
+[L2 09:42:35]          H+108.4 (2028-01-05 12:22) → H+108.9 (2028-01-05 12:52) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:35]          H+108.9 (2028-01-05 12:52) → H+109.6 (2028-01-05 13:37) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.07 m · Tp 4 s · angin 3.03 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+109.6 (2028-01-05 13:37) → H+109.6 (2028-01-05 13:37) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:35]    #2    Avenir Accolade    BONGKAR PLTMG Alor             FIX_D    H+159.1 (2028-01-07 15:03) → H+168.6 (2028-01-08 00:34) · 9.5 j (nominal 9.5, tunda 0.0) · 2965/2965 m³ · BERHASIL
+[L2 09:42:35]          H+159.1 (2028-01-07 15:03) → H+159.1 (2028-01-07 15:03) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.42 m · Tp 4 s · angin 1.9 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+159.1 (2028-01-07 15:03) → H+159.6 (2028-01-07 15:33) Personnel transfer — pilot boarding        0.50 j  · Hs 0.42 m · Tp 4 s · angin 1.9 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+159.1 (2028-01-07 15:03) → H+159.8 (2028-01-07 15:48) Approach & berthing (tunda)                0.75 j  · Hs 0.23 m · Tp 4 s · angin 1.9 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+159.8 (2028-01-07 15:48) → H+160.6 (2028-01-07 16:33) Mooring — all fast                         0.75 j 
+[L2 09:42:35]          H+160.6 (2028-01-07 16:33) → H+161.1 (2028-01-07 17:03) Connect hose / loading arm                 0.50 j  · Hs 0.23 m · Tp 4 s · angin 1.95 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+161.1 (2028-01-07 17:03) → H+162.1 (2028-01-07 18:03) Cooldown                                   1.00 j 
+[L2 09:42:35]          H+162.1 (2028-01-07 18:03) → H+162.6 (2028-01-07 18:33) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:35]          H+162.6 (2028-01-07 18:33) → H+164.8 (2028-01-07 20:49) Cargo transfer                             2.27 j 
+[L2 09:42:35]          H+164.8 (2028-01-07 20:49) → H+165.3 (2028-01-07 21:19) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:35]          H+165.3 (2028-01-07 21:19) → H+167.3 (2028-01-07 23:19) Drain & purge line                         2.00 j 
+[L2 09:42:35]          H+167.3 (2028-01-07 23:19) → H+167.8 (2028-01-07 23:49) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:35]          H+167.8 (2028-01-07 23:49) → H+168.6 (2028-01-08 00:34) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.22 m · Tp 4 s · angin 2.28 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+168.6 (2028-01-08 00:34) → H+168.6 (2028-01-08 00:34) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:35] 
+[L2 09:42:35] ══════ Kapal 3/6: Avenir Advantage ═══════════════════════════════════════════
+[L2 09:42:35]    Layer 1                           : rank 3 · 2.132 USD/MMBtu · SC0 · milk-run
+[L2 09:42:35]    Status engine cuaca 3 jam         : PASSED
+[L2 09:42:35]    Rute                              : rute engine A* kapal ini
+[L2 09:42:35] ── Batas cuaca
+[L2 09:42:35]    Sumber batas                      : VESSEL (mode AUTO) · profil aturan P4
+[L2 09:42:35]    VWRM waspada / hindari            : Hs 2.50 / 3.00 m · angin 16.0 / 21.0 kn
+[L2 09:42:35]    Transit kapal                     : MIN(model 4.41 m, VWRM 3.00 m) & MIN(25.7, 21) kn = 3.00 m / 21.0 kn
+[L2 09:42:35] ── Simulasi horizon NOMINAL — 182 hari, 1 kapal, 24 trip, respons batas AUTO
+[L2 09:42:35]    Cuaca                             : copernicus-3h · sumber {"copernicus-forecast":41372}
+[L2 09:42:35]    Service level                     : MIN availability lokasi (PLTMG Alor 100.0%, PLTMG Maumere 100.0%) = 100.00% vs target 92% → LOLOS
+[L2 09:42:35]    Fill rate                         : konsumsi ÷ demand = 100.00%
+[L2 09:42:35]    Availability kapal                : 1 − (downtime cuaca 152.8 j + maintenance) ÷ jam armada = 91.01%
+[L2 09:42:35]    VWRM total                        : 72 leg · shelter 0× 0.0 j · reroute 0× +0 NM · tunda berangkat 0.0 j · dibatasi 73.0 j · manuver 0× 0.0 j · contingency 0.0 j · Hs maks 1.47 m
+[L2 09:42:35]    TOM total                         : 72 call · tunggu berthing 0.0 j · tunggu connect 0.0 j · cargo stop 0× 0.0 j · restart 0 · tunggu berangkat 0.0 j · aborted 0
+[L2 09:42:35] ── VWRM per leg (72 leg; ditampilkan 13: tidak normal + 2 pertama)
+[L2 09:42:35]    #1    Avenir Advantage   Tangguh LNG → PLTMG Alor           H+109.6 (2028-01-05 13:37) → H+159.1 (2028-01-07 15:03) · 654 NM · 49.4 j (nominal 46.7, +2.8) · NORMAL · Hs maks 0.90 m / 12 kn
+[L2 09:42:35]          H+109.6 (2028-01-05 13:37) DEPART           Z0   Hs 0.13 m · 6 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]    #2    Avenir Advantage   PLTMG Alor → PLTMG Maumere         H+168.6 (2028-01-08 00:34) → H+180.3 (2028-01-08 12:19) · 157 NM · 11.8 j (nominal 11.2, +0.5) · NORMAL · Hs maks 0.79 m / 12 kn
+[L2 09:42:35]          H+168.6 (2028-01-08 00:34) DEPART           Z0   Hs 0.40 m · 5 kn @ -8.2383,124.525 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]    #55   Avenir Advantage   Tangguh LNG → PLTMG Alor           H+3387.7 (2028-05-21 03:40) → H+3437.9 (2028-05-23 05:53) · 654 NM · 50.2 j (nominal 46.7, +3.5) · DIBATASI · Hs maks 1.24 m / 17 kn
+[L2 09:42:35]          H+3387.7 (2028-05-21 03:40) DEPART           Z0   Hs 0.04 m · 4 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3425.7 (2028-05-22 17:40) RESTRICTED       Z2   Hs 1.19 m · 17 kn @ -6.9111,126.4217 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #58   Avenir Advantage   Tangguh LNG → PLTMG Alor           H+3564.1 (2028-05-28 12:03) → H+3614.6 (2028-05-30 14:38) · 654 NM · 50.6 j (nominal 46.7, +3.9) · DIBATASI · Hs maks 1.34 m / 17 kn
+[L2 09:42:35]          H+3564.1 (2028-05-28 12:03) DEPART           Z0   Hs 0.04 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3599.6 (2028-05-29 23:33) RESTRICTED       Z2   Hs 1.34 m · 16 kn @ -6.6087,126.909 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #60   Avenir Advantage   PLTMG Maumere → Tangguh LNG        H+3645.6 (2028-05-31 21:34) → H+3704.7 (2028-06-03 08:39) · 763 NM · 59.1 j (nominal 54.5, +4.6) · DIBATASI · Hs maks 1.37 m / 17 kn
+[L2 09:42:35]          H+3645.6 (2028-05-31 21:34) DEPART           Z0   Hs 0.39 m · 5 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3662.6 (2028-06-01 14:34) RESTRICTED       Z2   Hs 1.28 m · 16 kn @ -6.7416,125.4574 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #61   Avenir Advantage   Tangguh LNG → PLTMG Alor           H+3741.3 (2028-06-04 21:19) → H+3792.4 (2028-06-07 00:27) · 654 NM · 51.1 j (nominal 46.7, +4.4) · DIBATASI · Hs maks 1.42 m / 19 kn
+[L2 09:42:35]          H+3741.3 (2028-06-04 21:19) DEPART           Z0   Hs 0.05 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3775.8 (2028-06-06 07:49) RESTRICTED       Z2   Hs 1.39 m · 16 kn @ -6.4679,127.136 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #63   Avenir Advantage   PLTMG Maumere → Tangguh LNG        H+3823.5 (2028-06-08 07:28) → H+3882.9 (2028-06-10 18:56) · 763 NM · 59.5 j (nominal 54.5, +5.0) · DIBATASI · Hs maks 1.42 m / 17 kn
+[L2 09:42:35]          H+3823.5 (2028-06-08 07:28) DEPART           Z0   Hs 0.41 m · 7 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3842.5 (2028-06-09 02:28) RESTRICTED       Z2   Hs 1.34 m · 17 kn @ -6.5626,125.8157 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #64   Avenir Advantage   Tangguh LNG → PLTMG Alor           H+3919.6 (2028-06-12 07:37) → H+3970.9 (2028-06-14 10:54) · 654 NM · 51.3 j (nominal 46.7, +4.6) · DIBATASI · Hs maks 1.47 m / 19 kn
+[L2 09:42:35]          H+3919.6 (2028-06-12 07:37) DEPART           Z0   Hs 0.04 m · 4 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3953.1 (2028-06-13 17:07) RESTRICTED       Z2   Hs 1.39 m · 16 kn @ -6.3381,127.3452 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #66   Avenir Advantage   PLTMG Maumere → Tangguh LNG        H+4001.9 (2028-06-15 17:57) → H+4061.7 (2028-06-18 05:43) · 763 NM · 59.8 j (nominal 54.5, +5.3) · DIBATASI · Hs maks 1.47 m / 18 kn
+[L2 09:42:35]          H+4001.9 (2028-06-15 17:57) DEPART           Z0   Hs 0.40 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4019.4 (2028-06-16 11:27) RESTRICTED       Z2   Hs 1.34 m · 16 kn @ -6.71,125.5207 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #67   Avenir Advantage   Tangguh LNG → PLTMG Alor           H+4098.4 (2028-06-19 18:25) → H+4150.0 (2028-06-21 22:01) · 654 NM · 51.6 j (nominal 46.7, +4.9) · DIBATASI · Hs maks 1.46 m / 19 kn
+[L2 09:42:35]          H+4098.4 (2028-06-19 18:25) DEPART           Z0   Hs 0.05 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4132.4 (2028-06-21 04:25) RESTRICTED       Z2   Hs 1.41 m · 16 kn @ -6.3731,127.2888 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #69   Avenir Advantage   PLTMG Maumere → Tangguh LNG        H+4181.1 (2028-06-23 05:04) → H+4240.9 (2028-06-25 16:57) · 763 NM · 59.9 j (nominal 54.5, +5.4) · DIBATASI · Hs maks 1.46 m / 17 kn
+[L2 09:42:35]          H+4181.1 (2028-06-23 05:04) DEPART           Z0   Hs 0.42 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4198.6 (2028-06-23 22:34) RESTRICTED       Z2   Hs 1.36 m · 16 kn @ -6.6988,125.5431 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #70   Avenir Advantage   Tangguh LNG → PLTMG Alor           H+4277.7 (2028-06-27 05:40) → H+4329.3 (2028-06-29 09:16) · 654 NM · 51.6 j (nominal 46.7, +4.9) · DIBATASI · Hs maks 1.46 m / 19 kn
+[L2 09:42:35]          H+4277.7 (2028-06-27 05:40) DEPART           Z0   Hs 0.05 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4311.7 (2028-06-28 15:40) RESTRICTED       Z2   Hs 1.40 m · 17 kn @ -6.3592,127.3112 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #72   Avenir Advantage   PLTMG Maumere → Tangguh LNG        H+4360.4 (2028-06-30 16:21) → H+4420.4 (2028-07-03 04:24) · 763 NM · 60.0 j (nominal 54.5, +5.5) · DIBATASI · Hs maks 1.46 m / 17 kn
+[L2 09:42:35]          H+4360.4 (2028-06-30 16:21) DEPART           Z0   Hs 0.40 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4378.4 (2028-07-01 10:21) RESTRICTED       Z2   Hs 1.32 m · 16 kn @ -6.6645,125.6117 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35] ── TOM per kunjungan (72 call; BERHASIL 72, TERTUNDA 0, GAGAL 0; ditampilkan 2)
+[L2 09:42:35]    #1    Avenir Advantage   MUAT Tangguh LNG               FIX_D    H+96.0 (2028-01-05 00:00) → H+109.6 (2028-01-05 13:37) · 13.6 j (nominal 13.6, tunda 0.0) · 7350/7350 m³ · BERHASIL
+[L2 09:42:35]          H+96.0 (2028-01-05 00:00) → H+96.0 (2028-01-05 00:00) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.11 m · Tp 4 s · angin 2.6 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+96.0 (2028-01-05 00:00) → H+96.5 (2028-01-05 00:30) Personnel transfer — pilot boarding        0.50 j  · Hs 0.11 m · Tp 4 s · angin 2.6 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+96.0 (2028-01-05 00:00) → H+96.8 (2028-01-05 00:45) Approach & berthing (tunda)                0.75 j  · Hs 0.06 m · Tp 4 s · angin 2.6 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+96.8 (2028-01-05 00:45) → H+97.5 (2028-01-05 01:30) Mooring — all fast                         0.75 j 
+[L2 09:42:35]          H+97.5 (2028-01-05 01:30) → H+98.0 (2028-01-05 02:00) Connect hose / loading arm                 0.50 j  · Hs 0.06 m · Tp 4 s · angin 2.65 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+98.0 (2028-01-05 02:00) → H+99.0 (2028-01-05 03:00) Cooldown                                   1.00 j 
+[L2 09:42:35]          H+99.0 (2028-01-05 03:00) → H+99.5 (2028-01-05 03:30) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:35]          H+99.5 (2028-01-05 03:30) → H+105.9 (2028-01-05 09:52) Cargo transfer                             6.37 j 
+[L2 09:42:35]          H+105.9 (2028-01-05 09:52) → H+106.4 (2028-01-05 10:22) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:35]          H+106.4 (2028-01-05 10:22) → H+108.4 (2028-01-05 12:22) Drain & purge line                         2.00 j 
+[L2 09:42:35]          H+108.4 (2028-01-05 12:22) → H+108.9 (2028-01-05 12:52) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:35]          H+108.9 (2028-01-05 12:52) → H+109.6 (2028-01-05 13:37) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.07 m · Tp 4 s · angin 3.03 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+109.6 (2028-01-05 13:37) → H+109.6 (2028-01-05 13:37) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:35]    #2    Avenir Advantage   BONGKAR PLTMG Alor             FIX_D    H+159.1 (2028-01-07 15:03) → H+168.6 (2028-01-08 00:34) · 9.5 j (nominal 9.5, tunda 0.0) · 2965/2965 m³ · BERHASIL
+[L2 09:42:35]          H+159.1 (2028-01-07 15:03) → H+159.1 (2028-01-07 15:03) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.42 m · Tp 4 s · angin 1.9 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+159.1 (2028-01-07 15:03) → H+159.6 (2028-01-07 15:33) Personnel transfer — pilot boarding        0.50 j  · Hs 0.42 m · Tp 4 s · angin 1.9 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+159.1 (2028-01-07 15:03) → H+159.8 (2028-01-07 15:48) Approach & berthing (tunda)                0.75 j  · Hs 0.23 m · Tp 4 s · angin 1.9 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+159.8 (2028-01-07 15:48) → H+160.6 (2028-01-07 16:33) Mooring — all fast                         0.75 j 
+[L2 09:42:35]          H+160.6 (2028-01-07 16:33) → H+161.1 (2028-01-07 17:03) Connect hose / loading arm                 0.50 j  · Hs 0.23 m · Tp 4 s · angin 1.95 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+161.1 (2028-01-07 17:03) → H+162.1 (2028-01-07 18:03) Cooldown                                   1.00 j 
+[L2 09:42:35]          H+162.1 (2028-01-07 18:03) → H+162.6 (2028-01-07 18:33) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:35]          H+162.6 (2028-01-07 18:33) → H+164.8 (2028-01-07 20:49) Cargo transfer                             2.27 j 
+[L2 09:42:35]          H+164.8 (2028-01-07 20:49) → H+165.3 (2028-01-07 21:19) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:35]          H+165.3 (2028-01-07 21:19) → H+167.3 (2028-01-07 23:19) Drain & purge line                         2.00 j 
+[L2 09:42:35]          H+167.3 (2028-01-07 23:19) → H+167.8 (2028-01-07 23:49) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:35]          H+167.8 (2028-01-07 23:49) → H+168.6 (2028-01-08 00:34) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.22 m · Tp 4 s · angin 2.28 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+168.6 (2028-01-08 00:34) → H+168.6 (2028-01-08 00:34) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:35] 
+[L2 09:42:35] ══════ Kapal 4/6: Brassavola ═════════════════════════════════════════════════
+[L2 09:42:35]    Layer 1                           : rank 4 · 2.996 USD/MMBtu · SC2 · milk-run
+[L2 09:42:35]    Status engine cuaca 3 jam         : REJECTED (Tidak diuji karena target minimal 3 kapal layak sudah terpenuhi (atau batas pengaman +8 kapal).)
+[L2 09:42:35]    Rute                              : rute engine A* kapal lain (Coral Methane) — geometri sama, draft belum diperiksa
+[L2 09:42:35] ── Batas cuaca
+[L2 09:42:35]    Sumber batas                      : VESSEL (mode AUTO) · profil aturan P4
+[L2 09:42:35]    VWRM waspada / hindari            : Hs 2.50 / 3.00 m · angin 16.0 / 21.0 kn
+[L2 09:42:35]    Transit kapal                     : MIN(model 4.99 m, VWRM 3.00 m) & MIN(27.3, 21) kn = 3.00 m / 21.0 kn
+[L2 09:42:35] ── Simulasi horizon NOMINAL — 182 hari, 1 kapal, 16 trip, respons batas AUTO
+[L2 09:42:35]    Cuaca                             : copernicus-3h · sumber {"copernicus-forecast":30663}
+[L2 09:42:35]    Service level                     : MIN availability lokasi (PLTMG Alor 100.0%, PLTMG Maumere 100.0%) = 100.00% vs target 92% → LOLOS
+[L2 09:42:35]    Fill rate                         : konsumsi ÷ demand = 100.00%
+[L2 09:42:35]    Availability kapal                : 1 − (downtime cuaca 144.8 j + maintenance) ÷ jam armada = 91.19%
+[L2 09:42:35]    VWRM total                        : 46 leg · shelter 0× 0.0 j · reroute 0× +0 NM · tunda berangkat 0.0 j · dibatasi 55.5 j · manuver 0× 0.0 j · contingency 0.0 j · Hs maks 1.49 m
+[L2 09:42:35]    TOM total                         : 46 call · tunggu berthing 0.0 j · tunggu connect 0.0 j · cargo stop 0× 0.0 j · restart 0 · tunggu berangkat 0.0 j · aborted 0
+[L2 09:42:35] ── VWRM per leg (46 leg; ditampilkan 9: tidak normal + 2 pertama)
+[L2 09:42:35]    #1    Brassavola         Tangguh LNG → PLTMG Alor           H+192.6 (2028-01-09 00:37) → H+253.3 (2028-01-11 13:20) · 649 NM · 60.7 j (nominal 56.4, +4.3) · NORMAL · Hs maks 0.94 m / 12 kn
+[L2 09:42:35]          H+192.6 (2028-01-09 00:37) DEPART           Z0   Hs 0.11 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]    #2    Brassavola         PLTMG Alor → PLTMG Maumere         H+262.4 (2028-01-11 22:23) → H+277.1 (2028-01-12 13:05) · 159 NM · 14.7 j (nominal 13.8, +0.8) · NORMAL · Hs maks 0.83 m / 12 kn
+[L2 09:42:35]          H+262.4 (2028-01-11 22:23) DEPART           Z0   Hs 0.43 m · 4 kn @ -8.2383,124.525 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]    #37   Brassavola         Tangguh LNG → PLTMG Alor           H+3517.7 (2028-05-26 13:40) → H+3579.9 (2028-05-29 03:51) · 649 NM · 62.2 j (nominal 56.4, +5.8) · DIBATASI · Hs maks 1.32 m / 17 kn
+[L2 09:42:35]          H+3517.7 (2028-05-26 13:40) DEPART           Z0   Hs 0.04 m · 4 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3563.7 (2028-05-28 11:40) RESTRICTED       Z2   Hs 1.32 m · 16 kn @ -6.6513,126.4189 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #39   Brassavola         PLTMG Maumere → Tangguh LNG        H+3612.6 (2028-05-30 12:36) → H+3686.0 (2028-06-02 14:00) · 764 NM · 73.4 j (nominal 66.4, +7.0) · DIBATASI · Hs maks 1.35 m / 17 kn
+[L2 09:42:35]          H+3612.6 (2028-05-30 12:36) DEPART           Z0   Hs 0.38 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z0)
+[L2 09:42:35]          H+3636.1 (2028-05-31 12:06) RESTRICTED       Z2   Hs 1.30 m · 17 kn @ -6.5677,125.8055 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #40   Brassavola         Tangguh LNG → PLTMG Alor           H+3793.7 (2028-06-07 01:39) → H+3856.7 (2028-06-09 16:39) · 649 NM · 63.0 j (nominal 56.4, +6.6) · DIBATASI · Hs maks 1.45 m / 18 kn
+[L2 09:42:35]          H+3793.7 (2028-06-07 01:39) DEPART           Z0   Hs 0.04 m · 4 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3836.2 (2028-06-08 20:09) RESTRICTED       Z2   Hs 1.41 m · 16 kn @ -6.2888,126.9994 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]          H+3844.2 (2028-06-09 04:09) RESTRICTED       Z2   Hs 1.25 m · 16 kn @ -6.9643,125.9176 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #42   Brassavola         PLTMG Maumere → Tangguh LNG        H+3889.4 (2028-06-11 01:25) → H+3963.5 (2028-06-14 03:30) · 764 NM · 74.1 j (nominal 66.4, +7.7) · DIBATASI · Hs maks 1.44 m / 17 kn
+[L2 09:42:35]          H+3889.4 (2028-06-11 01:25) DEPART           Z0   Hs 0.41 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+3910.9 (2028-06-11 22:55) RESTRICTED       Z2   Hs 1.34 m · 16 kn @ -6.7102,125.5202 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]          H+3912.9 (2028-06-12 00:55) RESTRICTED       Z2   Hs 1.37 m · 17 kn @ -6.5652,125.8105 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #43   Brassavola         Tangguh LNG → PLTMG Alor           H+4071.2 (2028-06-18 15:11) → H+4134.9 (2028-06-21 06:55) · 649 NM · 63.7 j (nominal 56.4, +7.3) · DIBATASI · Hs maks 1.49 m / 19 kn
+[L2 09:42:35]          H+4071.2 (2028-06-18 15:11) DEPART           Z0   Hs 0.05 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4113.2 (2028-06-20 09:11) RESTRICTED       Z2   Hs 1.43 m · 16 kn @ -6.2097,127.1262 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #45   Brassavola         PLTMG Maumere → Tangguh LNG        H+4167.8 (2028-06-22 15:49) → H+4242.7 (2028-06-25 18:41) · 764 NM · 74.9 j (nominal 66.4, +8.4) · DIBATASI · Hs maks 1.48 m / 18 kn
+[L2 09:42:35]          H+4167.8 (2028-06-22 15:49) DEPART           Z0   Hs 0.40 m · 6 kn @ -8.615,122.34 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4189.3 (2028-06-23 13:19) RESTRICTED       Z2   Hs 1.37 m · 17 kn @ -6.7247,125.4912 — Waspada: angin 17 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35]    #46   Brassavola         Tangguh LNG → PLTMG Alor           H+4350.4 (2028-06-30 06:24) → H+4414.3 (2028-07-02 22:16) · 649 NM · 63.9 j (nominal 56.4, +7.4) · DIBATASI · Hs maks 1.43 m / 18 kn
+[L2 09:42:35]          H+4350.4 (2028-06-30 06:24) DEPART           Z0   Hs 0.05 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z2)
+[L2 09:42:35]          H+4392.9 (2028-07-02 00:54) RESTRICTED       Z2   Hs 1.42 m · 16 kn @ -6.2309,127.0923 — Waspada: angin 16 kn ≥ 16 kn — kecepatan dibatasi 85%
+[L2 09:42:35] ── TOM per kunjungan (46 call; BERHASIL 46, TERTUNDA 0, GAGAL 0; ditampilkan 2)
+[L2 09:42:35]    #1    Brassavola         MUAT Tangguh LNG               FIX_D    H+180.0 (2028-01-08 12:00) → H+192.6 (2028-01-09 00:37) · 12.6 j (nominal 12.6, tunda 0.0) · 11760/11760 m³ · BERHASIL
+[L2 09:42:35]          H+180.0 (2028-01-08 12:00) → H+180.0 (2028-01-08 12:00) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.14 m · Tp 4 s · angin 3.2 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+180.0 (2028-01-08 12:00) → H+180.5 (2028-01-08 12:30) Personnel transfer — pilot boarding        0.50 j  · Hs 0.14 m · Tp 4 s · angin 3.2 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+180.0 (2028-01-08 12:00) → H+180.8 (2028-01-08 12:45) Approach & berthing (tunda)                0.75 j  · Hs 0.08 m · Tp 4 s · angin 3.2 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+180.8 (2028-01-08 12:45) → H+181.5 (2028-01-08 13:30) Mooring — all fast                         0.75 j 
+[L2 09:42:35]          H+181.5 (2028-01-08 13:30) → H+182.0 (2028-01-08 14:00) Connect hose / loading arm                 0.50 j  · Hs 0.07 m · Tp 4 s · angin 2.9 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+182.0 (2028-01-08 14:00) → H+183.0 (2028-01-08 15:00) Cooldown                                   1.00 j 
+[L2 09:42:35]          H+183.0 (2028-01-08 15:00) → H+183.5 (2028-01-08 15:30) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:35]          H+183.5 (2028-01-08 15:30) → H+188.9 (2028-01-08 20:52) Cargo transfer                             5.38 j 
+[L2 09:42:35]          H+188.9 (2028-01-08 20:52) → H+189.4 (2028-01-08 21:22) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:35]          H+189.4 (2028-01-08 21:22) → H+191.4 (2028-01-08 23:22) Drain & purge line                         2.00 j 
+[L2 09:42:35]          H+191.4 (2028-01-08 23:22) → H+191.9 (2028-01-08 23:52) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:35]          H+191.9 (2028-01-08 23:52) → H+192.6 (2028-01-09 00:37) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.06 m · Tp 4 s · angin 2.6 m/s · arus 0.3 m/s
+[L2 09:42:35]          H+192.6 (2028-01-09 00:37) → H+192.6 (2028-01-09 00:37) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:35]    #2    Brassavola         BONGKAR PLTMG Alor             FIX_D    H+253.3 (2028-01-11 13:20) → H+262.4 (2028-01-11 22:23) · 9.1 j (nominal 9.1, tunda 0.0) · 4599/4599 m³ · BERHASIL
+[L2 09:42:35]          H+253.3 (2028-01-11 13:20) → H+253.3 (2028-01-11 13:20) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.46 m · Tp 4 s · angin 2.11 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+253.3 (2028-01-11 13:20) → H+253.8 (2028-01-11 13:50) Personnel transfer — pilot boarding        0.50 j  · Hs 0.46 m · Tp 4 s · angin 2.11 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+253.3 (2028-01-11 13:20) → H+254.1 (2028-01-11 14:05) Approach & berthing (tunda)                0.75 j  · Hs 0.25 m · Tp 4 s · angin 2.11 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+254.1 (2028-01-11 14:05) → H+254.8 (2028-01-11 14:50) Mooring — all fast                         0.75 j 
+[L2 09:42:35]          H+254.8 (2028-01-11 14:50) → H+255.3 (2028-01-11 15:20) Connect hose / loading arm                 0.50 j  · Hs 0.25 m · Tp 4 s · angin 2.01 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+255.3 (2028-01-11 15:20) → H+256.3 (2028-01-11 16:20) Cooldown                                   1.00 j 
+[L2 09:42:35]          H+256.3 (2028-01-11 16:20) → H+256.8 (2028-01-11 16:50) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:35]          H+256.8 (2028-01-11 16:50) → H+258.6 (2028-01-11 18:38) Cargo transfer                             1.80 j 
+[L2 09:42:35]          H+258.6 (2028-01-11 18:38) → H+259.1 (2028-01-11 19:08) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:35]          H+259.1 (2028-01-11 19:08) → H+261.1 (2028-01-11 21:08) Drain & purge line                         2.00 j 
+[L2 09:42:35]          H+261.1 (2028-01-11 21:08) → H+261.6 (2028-01-11 21:38) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:35]          H+261.6 (2028-01-11 21:38) → H+262.4 (2028-01-11 22:23) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.23 m · Tp 4 s · angin 2.16 m/s · arus 0.26 m/s
+[L2 09:42:35]          H+262.4 (2028-01-11 22:23) → H+262.4 (2028-01-11 22:23) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:36] 
+[L2 09:42:36] ══════ Kapal 5/6: Coral Energy ═══════════════════════════════════════════════
+[L2 09:42:36]    Layer 1                           : rank 5 · 3.739 USD/MMBtu · SC2 · milk-run
+[L2 09:42:36]    Status engine cuaca 3 jam         : REJECTED (Tidak diuji karena target minimal 3 kapal layak sudah terpenuhi (atau batas pengaman +8 kapal).)
+[L2 09:42:36]    Rute                              : rute engine A* kapal lain (Coral Methane) — geometri sama, draft belum diperiksa
+[L2 09:42:36] ── Batas cuaca
+[L2 09:42:36]    Sumber batas                      : VESSEL (mode AUTO) · profil aturan P5
+[L2 09:42:36]    VWRM waspada / hindari            : Hs 3.00 / 3.50 m · angin 21.0 / 26.6 kn
+[L2 09:42:36]    Transit kapal                     : MIN(model 4.75 m, VWRM 3.50 m) & MIN(26.6, 27) kn = 3.50 m / 26.6 kn
+[L2 09:42:36] ── Simulasi horizon NOMINAL — 182 hari, 1 kapal, 12 trip, respons batas AUTO
+[L2 09:42:36]    Cuaca                             : copernicus-3h · sumber {"copernicus-forecast":19489}
+[L2 09:42:36]    Service level                     : MIN availability lokasi (PLTMG Alor 100.0%, PLTMG Maumere 100.0%) = 100.00% vs target 92% → LOLOS
+[L2 09:42:36]    Fill rate                         : konsumsi ÷ demand = 100.00%
+[L2 09:42:36]    Availability kapal                : 1 − (downtime cuaca 42.2 j + maintenance) ÷ jam armada = 93.54%
+[L2 09:42:36]    VWRM total                        : 36 leg · shelter 0× 0.0 j · reroute 0× +0 NM · tunda berangkat 0.0 j · dibatasi 0.0 j · manuver 0× 0.0 j · contingency 0.0 j · Hs maks 1.48 m
+[L2 09:42:36]    TOM total                         : 36 call · tunggu berthing 0.0 j · tunggu connect 0.0 j · cargo stop 0× 0.0 j · restart 0 · tunggu berangkat 0.0 j · aborted 0
+[L2 09:42:36] ── VWRM per leg (36 leg; ditampilkan 2: tidak normal + 2 pertama)
+[L2 09:42:36]    #1    Coral Energy       Tangguh LNG → PLTMG Alor           H+286.2 (2028-01-12 22:11) → H+328.9 (2028-01-14 16:57) · 649 NM · 42.8 j (nominal 41.1, +1.7) · NORMAL · Hs maks 0.99 m / 13 kn
+[L2 09:42:36]          H+286.2 (2028-01-12 22:11) DEPART           Z0   Hs 0.12 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z0)
+[L2 09:42:36]    #2    Coral Energy       PLTMG Alor → PLTMG Maumere         H+339.4 (2028-01-15 03:21) → H+349.8 (2028-01-15 13:46) · 159 NM · 10.4 j (nominal 10.1, +0.4) · NORMAL · Hs maks 0.86 m / 12 kn
+[L2 09:42:36]          H+339.4 (2028-01-15 03:21) DEPART           Z0   Hs 0.44 m · 7 kn @ -8.2383,124.525 — Rute langsung layak (terburuk Z0)
+[L2 09:42:36] ── TOM per kunjungan (36 call; BERHASIL 36, TERTUNDA 0, GAGAL 0; ditampilkan 2)
+[L2 09:42:36]    #1    Coral Energy       MUAT Tangguh LNG               FIX_D    H+270.0 (2028-01-12 06:00) → H+286.2 (2028-01-12 22:11) · 16.2 j (nominal 16.2, tunda 0.0) · 15288/15288 m³ · BERHASIL
+[L2 09:42:36]          H+270.0 (2028-01-12 06:00) → H+270.0 (2028-01-12 06:00) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.13 m · Tp 4 s · angin 3.2 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+270.0 (2028-01-12 06:00) → H+270.5 (2028-01-12 06:30) Personnel transfer — pilot boarding        0.50 j  · Hs 0.13 m · Tp 4 s · angin 3.2 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+270.0 (2028-01-12 06:00) → H+270.8 (2028-01-12 06:45) Approach & berthing (tunda)                0.75 j  · Hs 0.07 m · Tp 4 s · angin 3.2 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+270.8 (2028-01-12 06:45) → H+271.5 (2028-01-12 07:30) Mooring — all fast                         0.75 j 
+[L2 09:42:36]          H+271.5 (2028-01-12 07:30) → H+272.0 (2028-01-12 08:00) Connect hose / loading arm                 0.50 j  · Hs 0.08 m · Tp 4 s · angin 3.35 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+272.0 (2028-01-12 08:00) → H+273.0 (2028-01-12 09:00) Cooldown                                   1.00 j 
+[L2 09:42:36]          H+273.0 (2028-01-12 09:00) → H+273.5 (2028-01-12 09:30) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:36]          H+273.5 (2028-01-12 09:30) → H+282.4 (2028-01-12 18:26) Cargo transfer                             8.94 j 
+[L2 09:42:36]          H+282.4 (2028-01-12 18:26) → H+282.9 (2028-01-12 18:56) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:36]          H+282.9 (2028-01-12 18:56) → H+284.9 (2028-01-12 20:56) Drain & purge line                         2.00 j 
+[L2 09:42:36]          H+284.9 (2028-01-12 20:56) → H+285.4 (2028-01-12 21:26) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:36]          H+285.4 (2028-01-12 21:26) → H+286.2 (2028-01-12 22:11) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.07 m · Tp 4 s · angin 2.51 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+286.2 (2028-01-12 22:11) → H+286.2 (2028-01-12 22:11) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:36]    #2    Coral Energy       BONGKAR PLTMG Alor             FIX_D    H+328.9 (2028-01-14 16:57) → H+339.4 (2028-01-15 03:21) · 10.4 j (nominal 10.4, tunda 0.0) · 5909/5909 m³ · BERHASIL
+[L2 09:42:36]          H+328.9 (2028-01-14 16:57) → H+328.9 (2028-01-14 16:57) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.45 m · Tp 4 s · angin 2.16 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+328.9 (2028-01-14 16:57) → H+329.4 (2028-01-14 17:27) Personnel transfer — pilot boarding        0.50 j  · Hs 0.45 m · Tp 4 s · angin 2.16 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+328.9 (2028-01-14 16:57) → H+329.7 (2028-01-14 17:42) Approach & berthing (tunda)                0.75 j  · Hs 0.25 m · Tp 4 s · angin 2.16 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+329.7 (2028-01-14 17:42) → H+330.4 (2028-01-14 18:27) Mooring — all fast                         0.75 j 
+[L2 09:42:36]          H+330.4 (2028-01-14 18:27) → H+330.9 (2028-01-14 18:57) Connect hose / loading arm                 0.50 j  · Hs 0.25 m · Tp 4 s · angin 2.18 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+330.9 (2028-01-14 18:57) → H+331.9 (2028-01-14 19:57) Cooldown                                   1.00 j 
+[L2 09:42:36]          H+331.9 (2028-01-14 19:57) → H+332.4 (2028-01-14 20:27) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:36]          H+332.4 (2028-01-14 20:27) → H+335.6 (2028-01-14 23:36) Cargo transfer                             3.15 j 
+[L2 09:42:36]          H+335.6 (2028-01-14 23:36) → H+336.1 (2028-01-15 00:06) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:36]          H+336.1 (2028-01-15 00:06) → H+338.1 (2028-01-15 02:06) Drain & purge line                         2.00 j 
+[L2 09:42:36]          H+338.1 (2028-01-15 02:06) → H+338.6 (2028-01-15 02:36) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:36]          H+338.6 (2028-01-15 02:36) → H+339.4 (2028-01-15 03:21) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.24 m · Tp 4 s · angin 3.18 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+339.4 (2028-01-15 03:21) → H+339.4 (2028-01-15 03:21) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:36] 
+[L2 09:42:36] ══════ Kapal 6/6: Coral Energice ═════════════════════════════════════════════
+[L2 09:42:36]    Layer 1                           : rank 6 · 3.805 USD/MMBtu · SC2 · milk-run
+[L2 09:42:36]    Status engine cuaca 3 jam         : NOT_LISTED
+[L2 09:42:36]    Rute                              : rute engine A* kapal lain (Coral Methane) — geometri sama, draft belum diperiksa
+[L2 09:42:36] ── Batas cuaca
+[L2 09:42:36]    Sumber batas                      : VESSEL (mode AUTO) · profil aturan P5
+[L2 09:42:36]    VWRM waspada / hindari            : Hs 3.00 / 3.50 m · angin 21.0 / 27.0 kn
+[L2 09:42:36]    Transit kapal                     : MIN(model 5.32 m, VWRM 3.50 m) & MIN(28.2, 27) kn = 3.50 m / 27.0 kn
+[L2 09:42:36] ── Simulasi horizon NOMINAL — 182 hari, 1 kapal, 11 trip, respons batas AUTO
+[L2 09:42:36]    Cuaca                             : copernicus-3h · sumber {"copernicus-forecast":17265}
+[L2 09:42:36]    Service level                     : MIN availability lokasi (PLTMG Alor 100.0%, PLTMG Maumere 100.0%) = 100.00% vs target 92% → LOLOS
+[L2 09:42:36]    Fill rate                         : konsumsi ÷ demand = 100.00%
+[L2 09:42:36]    Availability kapal                : 1 − (downtime cuaca 40.8 j + maintenance) ÷ jam armada = 93.57%
+[L2 09:42:36]    VWRM total                        : 31 leg · shelter 0× 0.0 j · reroute 0× +0 NM · tunda berangkat 0.0 j · dibatasi 0.0 j · manuver 0× 0.0 j · contingency 0.0 j · Hs maks 1.48 m
+[L2 09:42:36]    TOM total                         : 31 call · tunggu berthing 0.0 j · tunggu connect 0.0 j · cargo stop 0× 0.0 j · restart 0 · tunggu berangkat 0.0 j · aborted 0
+[L2 09:42:36] ── VWRM per leg (31 leg; ditampilkan 2: tidak normal + 2 pertama)
+[L2 09:42:36]    #1    Coral Energice     Tangguh LNG → PLTMG Alor           H+334.6 (2028-01-14 22:33) → H+378.3 (2028-01-16 18:20) · 649 NM · 43.8 j (nominal 41.9, +1.9) · NORMAL · Hs maks 1.00 m / 13 kn
+[L2 09:42:36]          H+334.6 (2028-01-14 22:33) DEPART           Z0   Hs 0.12 m · 5 kn @ -2.4351,133.1134 — Rute langsung layak (terburuk Z0)
+[L2 09:42:36]    #2    Coral Energice     PLTMG Alor → PLTMG Maumere         H+388.9 (2028-01-17 04:51) → H+399.5 (2028-01-17 15:30) · 159 NM · 10.7 j (nominal 10.3, +0.4) · NORMAL · Hs maks 0.87 m / 12 kn
+[L2 09:42:36]          H+388.9 (2028-01-17 04:51) DEPART           Z0   Hs 0.46 m · 7 kn @ -8.2383,124.525 — Rute langsung layak (terburuk Z0)
+[L2 09:42:36] ── TOM per kunjungan (31 call; BERHASIL 31, TERTUNDA 0, GAGAL 0; ditampilkan 2)
+[L2 09:42:36]    #1    Coral Energice     MUAT Tangguh LNG               FIX_D    H+318.0 (2028-01-14 06:00) → H+334.6 (2028-01-14 22:33) · 16.6 j (nominal 16.6, tunda 0.0) · 17640/17640 m³ · BERHASIL
+[L2 09:42:36]          H+318.0 (2028-01-14 06:00) → H+318.0 (2028-01-14 06:00) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.14 m · Tp 4 s · angin 3.2 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+318.0 (2028-01-14 06:00) → H+318.5 (2028-01-14 06:30) Personnel transfer — pilot boarding        0.50 j  · Hs 0.14 m · Tp 4 s · angin 3.2 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+318.0 (2028-01-14 06:00) → H+318.8 (2028-01-14 06:45) Approach & berthing (tunda)                0.75 j  · Hs 0.08 m · Tp 4 s · angin 3.2 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+318.8 (2028-01-14 06:45) → H+319.5 (2028-01-14 07:30) Mooring — all fast                         0.75 j 
+[L2 09:42:36]          H+319.5 (2028-01-14 07:30) → H+320.0 (2028-01-14 08:00) Connect hose / loading arm                 0.50 j  · Hs 0.08 m · Tp 4 s · angin 3.35 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+320.0 (2028-01-14 08:00) → H+321.0 (2028-01-14 09:00) Cooldown                                   1.00 j 
+[L2 09:42:36]          H+321.0 (2028-01-14 09:00) → H+321.5 (2028-01-14 09:30) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:36]          H+321.5 (2028-01-14 09:30) → H+330.8 (2028-01-14 18:48) Cargo transfer                             9.30 j 
+[L2 09:42:36]          H+330.8 (2028-01-14 18:48) → H+331.3 (2028-01-14 19:18) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:36]          H+331.3 (2028-01-14 19:18) → H+333.3 (2028-01-14 21:18) Drain & purge line                         2.00 j 
+[L2 09:42:36]          H+333.3 (2028-01-14 21:18) → H+333.8 (2028-01-14 21:48) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:36]          H+333.8 (2028-01-14 21:48) → H+334.6 (2028-01-14 22:33) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.07 m · Tp 4 s · angin 2.53 m/s · arus 0.3 m/s
+[L2 09:42:36]          H+334.6 (2028-01-14 22:33) → H+334.6 (2028-01-14 22:33) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:36]    #2    Coral Energice     BONGKAR PLTMG Alor             FIX_D    H+378.3 (2028-01-16 18:20) → H+388.9 (2028-01-17 04:51) · 10.5 j (nominal 10.5, tunda 0.0) · 6766/6766 m³ · BERHASIL
+[L2 09:42:36]          H+378.3 (2028-01-16 18:20) → H+378.3 (2028-01-16 18:20) Kapal tiba (PBS / anchorage)               0.00 j  · Hs 0.46 m · Tp 4 s · angin 2.2 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+378.3 (2028-01-16 18:20) → H+378.8 (2028-01-16 18:50) Personnel transfer — pilot boarding        0.50 j  · Hs 0.46 m · Tp 4 s · angin 2.2 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+378.3 (2028-01-16 18:20) → H+379.1 (2028-01-16 19:05) Approach & berthing (tunda)                0.75 j  · Hs 0.25 m · Tp 4 s · angin 2.2 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+379.1 (2028-01-16 19:05) → H+379.8 (2028-01-16 19:50) Mooring — all fast                         0.75 j 
+[L2 09:42:36]          H+379.8 (2028-01-16 19:50) → H+380.3 (2028-01-16 20:20) Connect hose / loading arm                 0.50 j  · Hs 0.25 m · Tp 4 s · angin 2.2 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+380.3 (2028-01-16 20:20) → H+381.3 (2028-01-16 21:20) Cooldown                                   1.00 j 
+[L2 09:42:36]          H+381.3 (2028-01-16 21:20) → H+381.8 (2028-01-16 21:50) Ramp-up (½ laju)                           0.50 j 
+[L2 09:42:36]          H+381.8 (2028-01-16 21:50) → H+385.1 (2028-01-17 01:06) Cargo transfer                             3.26 j 
+[L2 09:42:36]          H+385.1 (2028-01-17 01:06) → H+385.6 (2028-01-17 01:36) Ramp-down / topping-off                    0.50 j 
+[L2 09:42:36]          H+385.6 (2028-01-17 01:36) → H+387.6 (2028-01-17 03:36) Drain & purge line                         2.00 j 
+[L2 09:42:36]          H+387.6 (2028-01-17 03:36) → H+388.1 (2028-01-17 04:06) Disconnect hose / loading arm              0.50 j 
+[L2 09:42:36]          H+388.1 (2028-01-17 04:06) → H+388.9 (2028-01-17 04:51) Unmooring & unberthing (tunda + pilot)     0.75 j  · Hs 0.25 m · Tp 4 s · angin 3.52 m/s · arus 0.26 m/s
+[L2 09:42:36]          H+388.9 (2028-01-17 04:51) → H+388.9 (2028-01-17 04:51) Kapal departed (pilot disembark)           0.00 j 
+[L2 09:42:36] 
+[L2 09:42:36] ══════ RINGKASAN ═════════════════════════════════════════════════════════════
+[L2 09:42:36]    Kapal diuji                       : 6 dari 6
+[L2 09:42:36]    Lolos L2                          : Coral Methane, Avenir Accolade, Avenir Advantage, Coral Energice
+[L2 09:42:36]    Terpilih                          : Coral Methane
+[L2 09:42:36] Selesai 2026-12-17T09:42:36.204Z · 467 baris log

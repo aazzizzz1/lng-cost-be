@@ -6,7 +6,8 @@
  * menghasilkan keluaran identik sambil membaca dari database.
  *
  * File sumber ada di prisma/seedData/layer1/ (hanya input seed; tidak pernah dibaca saat runtime).
- * Urutan seed penuh: seedLayer1.js -> seedLngSupplychain.js (memanggil seedLayer2). Kapal Layer 1 tidak ditimpa oleh seed berikutnya.
+ * Urutan seed penuh: seedLayer1.js -> seedLngSupplychain.js (memanggil seedLayer2). seedLayer1 juga memanggil
+ * seedVesselFromLngcXlsx.fillVessels() untuk melengkapi kolom Vessel yang masih NULL dan menghitung Hs maks. Kapal Layer 1 tidak ditimpa oleh seed berikutnya.
  *
  * Run:   node prisma/seedLayer1.js            (idempotent)
  *        node prisma/seedLayer1.js --skip-weather   (skip the 39,891-cell weather grid)
@@ -296,6 +297,10 @@ async function main() {
   await seedReferenceCatalogs();
   if (!SKIP_WEATHER) await seedWeather();
   await seedMasterData();
+  // Lengkapi kolom Vessel yang masih NULL (duplikat/alias lama) dari data LNGC_Final_10 tertanam + hitung Hs maks.
+  await require('./seedVesselFromLngcXlsx').fillVessels(prisma);
+  // Batas gelombang & angin per kapal (VWRM transit + TOM per fase) dari HS_MAX_LNGC_ENERGIS_VWRM_dan_TOM (tertanam).
+  await require('./seedVesselWeatherLimit').fillVesselWeatherLimits(prisma);
 
   // Vessel/fleet data changed: bump the catalog version so cached layered results are not reused.
   await prisma.supplyChainDataVersion.upsert({

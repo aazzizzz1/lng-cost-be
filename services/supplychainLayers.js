@@ -25,6 +25,9 @@ const { historicalSiteWeather } = require('./layered/historicalSiteWeather');
 const { validateHybridMatrixInput, buildLegacyHybridMatrix, matrixCandidateForLayer2 } = require('./layered/legacyHybridMatrix');
 const { evaluateScheduleLayer2 } = require('./layered/scheduleLayer2');
 const { persistLayer2Telemetry } = require('./layered/layer2Telemetry');
+// TOM Rev.03.1 + VWRM + inventori sepanjang time horizon (Layer 2) dan playback horizon (Layer 3)
+const { runLayer2Operability, normalizeLayer2Options } = require('./layered/tom/layer2Operability');
+const { resolveHorizon } = require('./layered/tom/horizonSimulator');
 
 const SECTIONS = ['II.1', 'II.2', 'II.3', 'II.4', 'II.5', 'II.6', 'II.7', 'II.8'];
 const WEATHER_RISK_CODE = 'R22'; // "Cuaca buruk"
@@ -196,6 +199,7 @@ async function layer1Inner(body, snap) {
       cp1.push({
         sc: sc.id, scName: sc.name, topology: n === 1 ? 'point-to-point' : method, runKey: out.runKey,
         top: rows.slice(0, 5).map((r) => summarizeRow(r, pyears)),
+        all: rows.map((r) => summarizeRow(r, pyears)), // seluruh kapal layak (untuk Layer 2: semua kapal diuji); dibuang sebelum respons
       });
     }
   }
@@ -376,6 +380,23 @@ async function layer1Inner(body, snap) {
     }
     shortlist.push(...[...cheapest.values()].sort((a, b) => a.bestCostUsdMmbtu - b.bestCostUsdMmbtu));
 
+    // Kandidat Layer 2 = SEMUA kapal yang layak di salah satu skenario × topologi Layer 1 (biaya termurahnya),
+    // urut: kapal Top Skenario dulu lalu termurah. Shortlist top-K tetap dipakai sub-engine (A* + forecast) yang lebih berat.
+    const l2Candidates = [];
+    const seenAll = new Set();
+    for (const t of primaryRun?.all || primaryRun?.top || []) for (const vn of vesselNamesOf(t.vessel)) {
+      if (seenAll.has(vn)) continue; seenAll.add(vn);
+      l2Candidates.push({ vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: primaryRun.sc, topology: primaryRun.topology, primary: true });
+    }
+    const cheapestAll = new Map();
+    for (const r of okRows) for (const t of r.all || r.top) for (const vn of vesselNamesOf(t.vessel)) {
+      if (seenAll.has(vn)) continue;
+      const cur = cheapestAll.get(vn);
+      if (!cur || t.costUsdMmbtu < cur.bestCostUsdMmbtu) cheapestAll.set(vn, { vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology, primary: false });
+    }
+    l2Candidates.push(...[...cheapestAll.values()].sort((a, b) => a.bestCostUsdMmbtu - b.bestCostUsdMmbtu));
+    for (const r of cp1) delete r.all;
+
     // per-location infra choice (map selector): user choice via body.infraByLocation, otherwise detected level + cheapest feasible RC
     const infraPlan = sites.map((s) => {
       const want = body.infraByLocation?.[s.name] || {};
@@ -403,7 +424,7 @@ async function layer1Inner(body, snap) {
         cp2_site: { description: 'MS0..MS6 : trestle vs offshore pipeline vs dredging; breakeven panjang trestle', sites },
         cp3_receiving: { description: 'RC-1..RC-4 per level site', bestByLevel, rcFlips: flips },
       },
-      matrix, combinedHybridMatrix, shortlist: shortlist.slice(0, Math.max(3, Math.min(10, Number(body.topK) || 5))),
+      matrix, combinedHybridMatrix, shortlist: shortlist.slice(0, Math.max(3, Math.min(10, Number(body.topK) || 5))), l2Candidates,
       referenceVessel: vessel, dataVersion: S.DATA_VERSION, configVersion: snap.version,
       locations: [scope.terminal, ...scope.stops].filter(Boolean).map((l) => ({ id: l.id, name: l.name, type: l.type, latitude: l.latitude, longitude: l.longitude })),
     };
@@ -438,6 +459,12 @@ async function layeredBody(body, shortlist, infraPlan = []) {
     analysisYear: body.params?.analysis_year, inflationRate: body.params?.inflation_rate, heatingValue: body.params?.heating_value,
     fuelUsdPerTon: body.layer2FuelUsdPerTon,
     ownership: 'charter',
+    // Layer 2 (TOM Rev.03.1 + inventori horizon): diteruskan ke ctx runLayer2 oleh services/layered/index.js
+    serviceLevelTarget: normalizeLayer2Options(body).serviceLevelTarget,
+    horizonDays: resolveHorizon(body).days,
+    tomOptions: normalizeLayer2Options(body).tomOptions,
+    pairCompatibility: body.pairCompatibility || undefined,
+    vwrmOptions: body.vwrmOptions || undefined,
   };
 }
 
@@ -560,17 +587,54 @@ async function runLayers(upTo, body = {}) {
     const lay = await L.runLayer(2, { ...lb, ...(restrictVessels ? { restrictVessels } : {}), ...(engine.engineRoutes && Object.keys(engine.engineRoutes).length ? { engineRoutes: engine.engineRoutes } : {}), ...(rec.layeredRunId ? { runId: rec.layeredRunId } : {}) });
     if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 1 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
-    rec.l2 = { engine, tomInventory: lay.layer2, metrics: lay.metrics };
+    // Kelayakan operasional sepanjang horizon: VWRM (laut) dan TOM (port) dievaluasi dengan aturan masing-masing,
+    // inventori per lokasi → service level vs target pengguna (bawaan 90 %), plus tabel komparasi L1 → L2.
+    updateJobProgress({ stage: 'layer2_operability', message: 'Layer 2: simulasi TOM Rev.03.1 + VWRM + inventori sepanjang time horizon', detail: 'Port call per fase (start AND / stop OR), shelter/reroute, service level' });
+    // Log perhitungan Layer 2: tampil di terminal backend + disimpan (GET /supplychain/layers/layer2-log/:runId)
+    const L2LOG = require('./layered/layer2Log');
+    const l2log = L2LOG.start(rec.id, { dimulai: new Date().toISOString(), topologi: base.topologyMode || '-', horizonHari: base.horizonDays || base.layer2HorizonDays || '-', targetServiceLevel: base.serviceLevelTarget ?? 0.9, vwrmOptions: base.vwrmOptions || {}, tomOptions: base.tomOptions || {} });
+    try { L2LOG.logSubEngine(l2log, lay.layer2, engine); } catch (e) { l2log.warn(`log sub-engine gagal: ${e.message}`); }
+    let operability = null;
+    try {
+      operability = await runLayer2Operability({
+        base, l1: rec.l1, engine, prisma, W, runKey: rec.id, log: l2log,
+        onProgress: ({ index, total, vessel }) => updateJobProgress({ stage: 'layer2_operability', message: `Layer 2: kapal ${index}/${total} — ${vessel}`, detail: 'VWRM per leg + TOM per kunjungan + inventori (lihat log terminal)' }),
+      });
+    } catch (e) {
+      l2log.warn(`Operability gagal: ${e.message}`);
+      if (e.statusCode === 400) { l2log.finish(); throw e; }
+      operability = { error: e.message };
+    }
+    l2log.finish(operability && !operability.error ? {
+      'Kapal diuji': `${operability.candidatesTested} dari ${operability.candidatesAvailable}`,
+      'Lolos L2': (operability.passedVessels || []).join(', ') || 'tidak ada',
+      'Terpilih': operability.selectedVessel || '-',
+    } : { Error: operability?.error || '-' });
+    if (operability) operability.logId = rec.id;
+    rec.l2 = { engine, tomInventory: lay.layer2, metrics: lay.metrics, operability, logId: rec.id };
     await persistLayer2Telemetry({ runKey: `${rec.id}-L2`, layer2: lay.layer2, topologyMode: base.topologyMode, routingAlgorithm: base.useAlnsRouting ? 'alns' : 'permutation' });
     rec.l3 = null; done.push(2);
   }
   if (upTo >= 3) {
     const currentVersion = await prisma.supplyChainDataVersion.findUnique({ where: { id: 1 }, select: { version: true } });
     if (!currentVersion || currentVersion.version !== rec.l1.configVersion) throw Object.assign(new Error('Data supply chain berubah; jalankan kembali Layer 1'), { statusCode: 409 });
-    const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan)), ...(rec.l2?.engine?.passedVessels?.length ? { restrictVessels: rec.l2.engine.passedVessels } : {}), ...(rec.l2?.engine?.engineRoutes && Object.keys(rec.l2.engine.engineRoutes).length ? { engineRoutes: rec.l2.engine.engineRoutes } : {}), runId: rec.layeredRunId });
+    // Layer 3 hanya meranking kapal yang lolos engine cuaca DAN lolos service level horizon Layer 2 (bila ada yang lolos).
+    const enginePassed = rec.l2?.engine?.passedVessels || [];
+    const opPassed = rec.l2?.operability?.passedVessels || [];
+    const both = enginePassed.length ? opPassed.filter((v) => enginePassed.includes(v)) : opPassed;
+    const restrictL3 = both.length ? both : enginePassed;
+    const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan)), ...(restrictL3.length ? { restrictVessels: restrictL3 } : {}), ...(rec.l2?.engine?.engineRoutes && Object.keys(rec.l2.engine.engineRoutes).length ? { engineRoutes: rec.l2.engine.engineRoutes } : {}), runId: rec.layeredRunId });
     if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 2 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
-    rec.l3 = { ...lay.layer3, metrics: lay.metrics };
+    // Playback Layer 3 = seluruh time horizon pengguna (bukan satu siklus trip): kandidat terpilih Layer 2.
+    const op = rec.l2?.operability;
+    const chosen = op?.results?.find((r) => r.vessel === op.selectedVessel) || op?.results?.find((r) => r.sim?.playback);
+    const horizonPlayback = chosen?.sim?.playback ? {
+      vessel: chosen.vessel, horizon: op.horizon, serviceLevel: chosen.sim.serviceLevel, serviceLevelTarget: op.serviceLevelTarget,
+      passedLayer2: op.selectedVessel === chosen.vessel, keyEvents: chosen.sim.keyEvents, ...chosen.sim.playback,
+      stress: chosen.stress?.playback ? { serviceLevel: chosen.stress.serviceLevel, keyEvents: chosen.stress.keyEvents, ...chosen.stress.playback } : null,
+    } : null;
+    rec.l3 = { ...lay.layer3, metrics: lay.metrics, horizonPlayback };
     done.push(3);
   }
   if (!key) runs.set(rec.id, rec);

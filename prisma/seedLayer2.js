@@ -2,6 +2,7 @@
 require('dotenv').config();
 const prisma = require('../config/db');
 const { VESSEL_OPERABILITY_LIMITS, TRANSFER_ENVELOPES } = require('../services/layered/layer2Defaults');
+const { exportTomLimitRows } = require('../services/layered/tom/tomLimits');
 
 async function seedLayer2(db = prisma) {
   for (const row of VESSEL_OPERABILITY_LIMITS) {
@@ -18,9 +19,25 @@ async function seedLayer2(db = prisma) {
       create: env,
     });
   }
+  // TOM Rev.03.1 — batas per profil × limit set × parameter. Baris yang sudah disetujui untuk terminal target
+  // (approvedForTargetTerminal = true) tidak ditimpa agar kalibrasi terminal tidak hilang saat seed ulang.
+  let tomRows = 0, tomKept = 0;
+  if (db.tomOperationalLimit?.upsert) {
+    for (const row of exportTomLimitRows()) {
+      const where = { profileId_limitSet_parameterId: { profileId: row.profileId, limitSet: row.limitSet, parameterId: row.parameterId } };
+      const existing = await db.tomOperationalLimit.findUnique({ where });
+      if (existing?.approvedForTargetTerminal) { tomKept++; continue; }
+      await db.tomOperationalLimit.upsert({ where, update: row, create: row });
+      tomRows++;
+    }
+  } else {
+    console.warn('[Seed Layer 2] Model TomOperationalLimit belum ada di Prisma Client: jalankan prisma migrate + generate terlebih dahulu');
+  }
   return {
     vesselOperabilityLimits: VESSEL_OPERABILITY_LIMITS.length,
     transferEnvelopes: TRANSFER_ENVELOPES.length,
+    tomOperationalLimits: tomRows,
+    tomOperationalLimitsKeptApproved: tomKept,
   };
 }
 

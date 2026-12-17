@@ -232,6 +232,11 @@ model Vessel {
   breadth                 Float? // Beam (m)
   draft                   Float? // Design draft T (m)
   depth                   Float? // Ship depth D (m)
+  // Batas gelombang per kapal (v7): GM dari T&S booklet; Hs maks & periode oleng hasil rumus sederhana (Grade D) atau input manual
+  gm                      Float? // Metacentric height GM terkoreksi (m)
+  hsMaxM                  Float? // Hs maksimum indikatif (m)
+  rollPeriodS             Float? // Periode oleng alami Tn (s), IS Code 2008 Part A §2.3.4
+  hsMaxSource             String? // FORMULA_XLSX_GRADE_D | MANUAL | VESSEL_STUDY
   withBulb                Boolean             @default(true)
   // Capacity & cost metadata
   gt                      Float? // Gross Tonnage (for port tariff calculation)
@@ -254,6 +259,7 @@ model Vessel {
   ukcAssessments          UkcAssessment[]
   portCallPlans           PortCallPlan[]
   operatingParam          LngcOperatingParam?
+  weatherLimit            VesselWeatherLimit?
   createdAt               DateTime            @default(now())
 }
 
@@ -1564,4 +1570,91 @@ model Layer2SimulationTelemetry {
   feasible               Boolean
   payload                Json?
   createdAt              DateTime @default(now())
+}
+
+// =====================================================================================
+// TOM Rev.03.1 — Operational limit records (pengganti Tabel 5.1 sebagai satu kelompok batas).
+// Satu baris = profil (FIX_D | SBS_S | SBS_L | SBS_L_R) × limit set (PILOT | NAVIGATION | BERTHING_START |
+// CONNECTION_START | CARGO_CESSATION | DEPARTURE) × parameter (hs | tp | wind | current | visibility).
+// threshold NULL = RESPONSE_BASED/UNKNOWN (BUKAN nol/tak terbatas); fallbackThreshold = research proxy TOM-1.
+// Seed: node prisma/seedLayer2.js (dari services/layered/tom/tomLimits.js). Dibaca runtime oleh loadTomLimitsFromDb().
+// =====================================================================================
+model TomOperationalLimit {
+  id                            Int      @id @default(autoincrement())
+  profileId                     String
+  limitSet                      String
+  parameterId                   String
+  activityId                    String
+  limitType                     String
+  threshold                     Float?
+  unit                          String
+  method                        String   // PROCEDURAL | RESPONSE_BASED | RESEARCH_PROXY | NOT_APPLICABLE | UNKNOWN
+  sourceOperator                String?
+  simulationOperator            String?
+  location                      String?  // LOC_01 PBS | LOC_02 approach | LOC_03 berth | LOC_04 SBS interface
+  fallbackThreshold             Float?
+  fallbackStatus                String?
+  confidenceGrade               String?
+  source                        String?
+  note                          String?
+  requiresCombinedResponseCheck Boolean  @default(true)
+  approvedForTargetTerminal     Boolean  @default(false)
+  updatedAt                     DateTime @updatedAt
+
+  @@unique([profileId, limitSet, parameterId])
+  @@index([profileId])
+}
+
+/// Batas gelombang & angin per kapal per fase (HS_MAX_LNGC_ENERGIS_VWRM_dan_TOM.xlsx).
+/// TRANSIT (VWRM) = MIN(Hs model kapal, Hs VWRM avoid); approach / mulai sandar = MIN(transit, batas TOM);
+/// sudah tertambat (stop cargo / lepas) = batas TOM saja. Kosong -> engine memakai aturan Rev.06 + TOM Rev.03.1.
+model VesselWeatherLimit {
+  id                 Int      @id @default(autoincrement())
+  vesselName         String   @unique
+  vesselId           Int?     @unique
+  vessel             Vessel?  @relation(fields: [vesselId], references: [id], onDelete: SetNull)
+  lngcClass          String?
+  jettyProfile       String?
+  sbsProfile         String?
+  sbsProfileStatus   String?
+  // Model Hs maks kapal (sheet Hs_Max)
+  gmAssumedM         Float?   // GM dipakai rumus (0,08·B bila GM kosong)
+  lppUsedM           Float?
+  rollPeriodS        Float?
+  hsHeadM            Float?
+  hsBeamM            Float?
+  hsModelM           Float?
+  windModelMs        Float?   // U10 = 0,92·√(g·Hs/0,21)
+  windModelKt        Float?
+  beaufort           Int?
+  imoIndicatorM      Float?   // 0,04·Lpp (MSC.1/Circ.1228 §4.2.2.1, indikator)
+  // VWRM (transit laut lepas)
+  vwrmProfile        String?  // P1–P6 yang cocok dengan vwrmHsAvoidM
+  vwrmHsAvoidM       Float?
+  vwrmWindAvoidKt    Float?
+  transitHsM         Float?   // MIN(hsModelM, vwrmHsAvoidM)
+  transitWindKt      Float?   // MIN(windModelKt, vwrmWindAvoidKt)
+  // TOM jetty tetap (FIX-D, Dhamra)
+  fixdApproachHsM    Float?
+  fixdApproachWindKt Float?
+  fixdBerthHsM       Float?
+  fixdBerthWindKt    Float?
+  fixdTpS            Float?
+  fixdCurrentMs      Float?
+  fixdStopWindKt     Float?
+  fixdDepartWindKt   Float?
+  // TOM SBS ke FSRU/FSU
+  sbsStartHsM        Float?
+  sbsStartWindKt     Float?
+  sbsStartTpS        Float?
+  sbsStopHsM         Float?
+  sbsStopWindKt      Float?
+  sbsStopTpS         Float?
+  sbsCurrentMs       Float?
+  limitingFactor     String?
+  note               String?
+  source             String   @default("XLSX_HS_MAX_LNGC_ENERGIS")
+  sourceRow          Int?
+  updatedAt          DateTime @updatedAt
+  createdAt          DateTime @default(now())
 }

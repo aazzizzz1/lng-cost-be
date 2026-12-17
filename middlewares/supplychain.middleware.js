@@ -45,6 +45,52 @@ function validateSupplyChainInput(req, res, next) {
     }
   }
 
+  // Layer 2: target service level (availability pasokan) — bawaan 90 %, input 0.5–1.0 atau 50–100 (%).
+  // Tidak masuk hash runKey engine sehingga cache Layer 1 tetap dipakai ulang.
+  if (b.serviceLevelTarget === '' || b.serviceLevelTarget === null) delete b.serviceLevelTarget;
+  if (b.serviceLevelTarget !== undefined) {
+    let sl = Number(b.serviceLevelTarget);
+    if (Number.isFinite(sl) && sl > 1) sl /= 100;
+    if (!Number.isFinite(sl) || sl < 0.5 || sl > 1) {
+      return res.status(400).json({ error: 'serviceLevelTarget harus antara 50% dan 100% (0.5–1.0)' });
+    }
+    b.serviceLevelTarget = sl;
+  }
+  if (b.tomOptions !== undefined && (typeof b.tomOptions !== 'object' || Array.isArray(b.tomOptions))) {
+    return res.status(400).json({ error: 'tomOptions harus berupa object' });
+  }
+  if (b.tomOptions?.tomMode && !['TOM-0', 'TOM-1', 'TOM-2', 'LEGACY-NMT'].includes(b.tomOptions.tomMode)) {
+    return res.status(400).json({ error: 'tomOptions.tomMode harus TOM-0, TOM-1, TOM-2 atau LEGACY-NMT' });
+  }
+  if (b.tomOptions?.ocimfCheck && !['ADVISORY', 'STOP', 'OFF'].includes(b.tomOptions.ocimfCheck)) {
+    return res.status(400).json({ error: 'tomOptions.ocimfCheck harus ADVISORY, STOP atau OFF' });
+  }
+  if (b.tomOptions?.tpProxy && !['SQRT', 'OCIMF_FETCH'].includes(b.tomOptions.tpProxy)) {
+    return res.status(400).json({ error: 'tomOptions.tpProxy harus SQRT atau OCIMF_FETCH' });
+  }
+  if (b.tomOptions?.fetchKm != null && b.tomOptions.fetchKm !== '' && !(Number(b.tomOptions.fetchKm) > 0 && Number(b.tomOptions.fetchKm) <= 1000)) {
+    return res.status(400).json({ error: 'tomOptions.fetchKm harus 1–1000 km' });
+  }
+  if (b.vwrmOptions !== undefined && (typeof b.vwrmOptions !== 'object' || Array.isArray(b.vwrmOptions) || b.vwrmOptions === null)) {
+    return res.status(400).json({ error: 'vwrmOptions harus berupa object' });
+  }
+  if (b.vwrmOptions?.mode && !['REV06', 'LEGACY'].includes(b.vwrmOptions.mode)) return res.status(400).json({ error: 'vwrmOptions.mode harus REV06 atau LEGACY' });
+  if (b.vwrmOptions?.scenario && !['S0', 'S1', 'S2', 'S3', 'S4'].includes(b.vwrmOptions.scenario)) return res.status(400).json({ error: 'vwrmOptions.scenario harus S0–S4' });
+  if (b.vwrmOptions?.basis && !['LPP', 'CAPACITY'].includes(b.vwrmOptions.basis)) return res.status(400).json({ error: 'vwrmOptions.basis harus LPP atau CAPACITY' });
+  if (b.vwrmOptions?.windAvoid && !['AVOID', 'REVIEW_ONLY'].includes(b.vwrmOptions.windAvoid)) return res.status(400).json({ error: 'vwrmOptions.windAvoid harus AVOID atau REVIEW_ONLY' });
+  if (b.vwrmOptions?.hsLimitSource && !['ROL', 'HSMAX', 'MIN'].includes(b.vwrmOptions.hsLimitSource)) return res.status(400).json({ error: 'vwrmOptions.hsLimitSource harus ROL, HSMAX atau MIN' });
+  if (b.vwrmOptions?.exceedAction && !['AUTO', 'REROUTE', 'SHELTER', 'WAIT', 'MANEUVER'].includes(b.vwrmOptions.exceedAction)) return res.status(400).json({ error: 'vwrmOptions.exceedAction harus AUTO, REROUTE, SHELTER, WAIT atau MANEUVER' });
+  if (b.vwrmOptions?.maneuverSpeedFactor != null && !(Number(b.vwrmOptions.maneuverSpeedFactor) >= 0.2 && Number(b.vwrmOptions.maneuverSpeedFactor) <= 0.9)) return res.status(400).json({ error: 'vwrmOptions.maneuverSpeedFactor harus 0,2–0,9' });
+  if (b.layer2MaxCandidates != null && b.layer2MaxCandidates !== 'ALL' && !(Number(b.layer2MaxCandidates) >= 1)) return res.status(400).json({ error: "layer2MaxCandidates harus 'ALL' atau angka ≥ 1" });
+  if (b.vwrmOptions?.vesselLimits && !['AUTO', 'RULES'].includes(b.vwrmOptions.vesselLimits)) return res.status(400).json({ error: 'vwrmOptions.vesselLimits harus AUTO (batas per kapal bila ada) atau RULES (aturan saja)' });
+  if (b.layer2WeatherSource && !['AUTO', 'CLIMATOLOGY'].includes(b.layer2WeatherSource)) return res.status(400).json({ error: 'layer2WeatherSource harus AUTO atau CLIMATOLOGY' });
+  if (b.layer2AnalogYear != null && b.layer2AnalogYear !== '' && !(Number.isInteger(Number(b.layer2AnalogYear)) && Number(b.layer2AnalogYear) >= 1990 && Number(b.layer2AnalogYear) <= 2100)) {
+    return res.status(400).json({ error: 'layer2AnalogYear harus tahun 1990–2100' });
+  }
+  if (b.layer2WeatherScenario && !['nominal', 'stress', 'both'].includes(b.layer2WeatherScenario)) {
+    return res.status(400).json({ error: 'layer2WeatherScenario harus nominal, stress atau both' });
+  }
+
   // Core required structure
   const requiredParams = [
     'harga_bbm','harga_lng','scf_lng','scf_mgo','loading_hour','maintenance_days',
@@ -194,6 +240,18 @@ function validateSupplyChainInput(req, res, next) {
     'bottomTypeOuter',
     'bottomTypeByLoc',
     'twin',
+    // Layer 2 operability (TOM/VWRM/inventori) — tidak mengubah hasil engine Layer 1
+    'serviceLevelTarget',
+    'tomOptions',
+    'layer2WeatherScenario',
+    'tankCapacityM3ByLoc',
+    'rcVariantByLoc',
+    'pairCompatibility',
+    'berthHeadingByLoc',
+    'fetchKmByLoc',
+    'vwrmOptions',
+    'layer2WeatherSource',
+    'layer2AnalogYear',
   ]);
   const canonicalParams = (b.params && typeof b.params === 'object' && !Array.isArray(b.params))
     ? Object.fromEntries(Object.entries(b.params).filter(([k]) => !RUNTIME_EPHEMERAL_PARAM_KEYS.has(k)))
