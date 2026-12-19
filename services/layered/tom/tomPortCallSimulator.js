@@ -158,8 +158,10 @@ function simulatePortCall(p) {
 
   // ── 2. Approach + berthing ──
   log(t, 'BERTHING', 'A01-B02', { force: true, note: `Pilot boarding → approach ${dur.approach_turning_hours} j → mooring ${dur.mooring_hours} j` });
-  ms('PILOT_BOARDING', 'Personnel transfer — pilot boarding', t, t + Math.min(0.5, dur.approach_turning_hours), { env: envNote(envAt(t, 'PBS')) });
-  ms('BERTHING', 'Approach & berthing (tunda)', t, t + dur.approach_turning_hours, { env: envNote(envAt(t)) });
+  // Berurutan (tidak tumpang tindih): pilot naik di PBS lalu approach & sandar; total tetap = approach_turning_hours
+  const pilotH = Math.min(0.5, dur.approach_turning_hours / 2);
+  ms('PILOT_BOARDING', 'Personnel transfer — pilot boarding (PBS)', t, t + pilotH, { env: envNote(envAt(t, 'PBS')) });
+  ms('BERTHING', 'Approach & berthing (tunda)', t + pilotH, t + dur.approach_turning_hours, { env: envNote(envAt(t + pilotH)) });
   ms('MOORING', 'Mooring — all fast', t + dur.approach_turning_hours, t + berthSeqH);
   t += berthSeqH;
 
@@ -295,16 +297,27 @@ function simulatePortCall(p) {
     log(t, 'DEPARTED', aborted ? 'CALL_ABORTED' : 'CALL_COMPLETED', { force: true, note: abortReason || undefined });
     ms('DEPARTURE', aborted ? 'Call dibatalkan — kapal pergi' : 'Kapal departed (pilot disembark)', t, t, { status: aborted ? 'FAIL' : 'OK', note: abortReason || undefined });
     // Nominal = non-cargo + ramp overhead (setengah laju selama ramp-up/down) + volume/laju; sama dengan hasil cuaca tenang.
+    // Deret cuaca per slot 3 jam selama kapal di lokasi (kondisi lokal di berth) — untuk log/rincian per tanggal
+    const envSeries = [];
+    for (let sH = Math.floor(arrivalH / 3) * 3; sH <= t + 1e-9 && envSeries.length < 120; sH += 3) {
+      const raw = weather(sH, 'BERTH');
+      const r = localizeEnv(raw, { siteLevel: site.level, interfaceType: profile.terminalType, siteCurrentMs: site.currentMs, missingPolicy: o.missingPolicy, location: 'BERTH', tpProxy: o.tpProxy, fetchKm: site.fetchKm || o.fetchKm || 100 });
+      const e = r.env || {};
+      let stopBreach = null;
+      try { const b = screen(getLimitSet(profileId, 'CARGO_CESSATION', o), e, 'STOP').breaches; stopBreach = b.length ? brief(b).join('; ') : null; } catch (_) { stopBreach = null; }
+      envSeries.push({ tH: sH, hs: r2(e.hs), offHs: r2(e.offshoreHs), tp: r2(e.tp), windMs: r2(e.windMs), currentMs: r2(e.currentMs), source: raw?.source || null, stopBreach });
+    }
     const fixed = dur.non_cargo_hours + (dur.ramp_overhead_hours ?? 0.5 * (dur.ramp_up_hours + dur.ramp_down_hours)) + (volumeM3 / qEff);
     return {
       profileId, profileStatus: profile.status, compatibility: profile.compatibility, sizeClass: profile.sizeClass, lngcClass: profile.lngcClass,
-      arrivalH, departAtH: +t.toFixed(2), portStayH: +(t - arrivalH).toFixed(2), nominalPortStayH: +fixed.toFixed(2),
+      // *RawH/*RawM3 = nilai tanpa pembulatan untuk kelanjutan simulasi horizon (pembulatan hanya untuk tampilan)
+      arrivalH, departAtH: +t.toFixed(2), departAtRawH: t, transferredRawM3: transferred, portStayH: +(t - arrivalH).toFixed(2), nominalPortStayH: +fixed.toFixed(2),
       weatherDelayH: +Math.max(0, t - arrivalH - fixed).toFixed(2),
       volumePlannedM3: +Number(volumeM3).toFixed(1), transferredM3: +transferred.toFixed(1), shortfallM3: +remaining.toFixed(1),
       aborted, abortReason, stats: { ...stats, assumedDataPct: stats.steps ? +(100 * stats.assumedSteps / stats.steps).toFixed(1) : 0 },
       ocimf: ocimfOn ? { ...oc, mode: o.ocimfCheck, headingKnown: Number.isFinite(site.headingDeg) } : null,
       vesselCaps: o.vesselCaps || null,
-      events, milestones,
+      events, milestones, envSeries,
     };
   }
 }

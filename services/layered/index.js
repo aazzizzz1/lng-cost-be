@@ -42,9 +42,11 @@ function normLayer2(b = {}) {
   const pairCompatibility = b.pairCompatibility && typeof b.pairCompatibility === 'object' ? b.pairCompatibility : undefined;
   // Batas VWRM sub-engine: bawaan Rev.06 (profil P1–P6 dari Lpp); mode LEGACY = tabel kelas ukuran lama.
   const vwrmPolicy = require('./tom/layer2Operability').normalizeVwrmPolicy(b.vwrmOptions);
-  return { serviceLevelTarget: sl, horizonDays, tomOptions, pairCompatibility, vwrmPolicy };
+  const l1Params = { filling_pct: Number(b.l1Params?.filling_pct) || undefined, unpumpable_pct: b.l1Params?.unpumpable_pct != null ? Number(b.l1Params.unpumpable_pct) : undefined };
+  const layer2InitialFillPct = Number(b.layer2InitialFillPct) > 0 && Number(b.layer2InitialFillPct) <= 1 ? Number(b.layer2InitialFillPct) : undefined;
+  return { serviceLevelTarget: sl, horizonDays, tomOptions, pairCompatibility, vwrmPolicy, l1Params, layer2InitialFillPct };
 }
-const layer2Key = (o) => JSON.stringify([o.serviceLevelTarget, o.horizonDays, o.tomOptions, o.pairCompatibility || null, o.vwrmPolicy || null]);
+const layer2Key = (o) => JSON.stringify([o.serviceLevelTarget, o.horizonDays, o.tomOptions, o.pairCompatibility || null, o.vwrmPolicy || null, o.l1Params || null, o.layer2InitialFillPct || null]);
 
 const runs = new LruCache('runs', 20);
 const BASELINE_DIR = path.join(__dirname, '../../data/layered/baselines');
@@ -83,7 +85,7 @@ async function prepare(body, profiler) {
     ...ctx, fc, profiler, params: shipOver, topK: params.topK, topologyMode: params.topologyMode, overrides: params.overrides, rasterStride: params.rasterStride, pool: getPool(),
     // Layer 2: target service level (bawaan 90 %), panjang time horizon (hari) dan opsi TOM Rev.03.1 → runLayer2
     serviceLevelTarget: params.serviceLevelTarget, horizonDays: params.horizonDays, tomOptions: params.tomOptions, pairCompatibility: params.pairCompatibility,
-    vwrmPolicy: params.vwrmPolicy,
+    vwrmPolicy: params.vwrmPolicy, l1Params: params.l1Params, layer2InitialFillPct: params.layer2InitialFillPct,
   }, fc };
 }
 
@@ -136,6 +138,8 @@ async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
       const originalAll = ctx.allVessels;
       const originalL1 = rec.l1;
       const picked = (await loadVessels()).filter((v) => allowed.has(v.name));
+      // Kapal dimuat ulang → tempel lagi batas per kapal (VesselWeatherLimit); tanpa ini sub-engine jatuh ke RULES
+      await require('./tom/vesselWeatherLimits').attachVesselWeatherLimits(require('../../config/db'), picked);
       let restriction = null;
       if (!picked.length) {
         restriction = { applied: false, reason: 'tidak ada kapal lolos engine yang tersedia di data kapal Layer 2/3' };

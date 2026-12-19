@@ -383,16 +383,17 @@ async function layer1Inner(body, snap) {
     // Kandidat Layer 2 = SEMUA kapal yang layak di salah satu skenario × topologi Layer 1 (biaya termurahnya),
     // urut: kapal Top Skenario dulu lalu termurah. Shortlist top-K tetap dipakai sub-engine (A* + forecast) yang lebih berat.
     const l2Candidates = [];
+    const fleetOf = (name) => { const m = String(name || '').match(/^\s*(\d+)x\s+/); return m ? Number(m[1]) : null; };
     const seenAll = new Set();
     for (const t of primaryRun?.all || primaryRun?.top || []) for (const vn of vesselNamesOf(t.vessel)) {
       if (seenAll.has(vn)) continue; seenAll.add(vn);
-      l2Candidates.push({ vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: primaryRun.sc, topology: primaryRun.topology, primary: true });
+      l2Candidates.push({ vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: primaryRun.sc, topology: primaryRun.topology, primary: true, fleetCount: fleetOf(t.vessel) });
     }
     const cheapestAll = new Map();
     for (const r of okRows) for (const t of r.all || r.top) for (const vn of vesselNamesOf(t.vessel)) {
       if (seenAll.has(vn)) continue;
       const cur = cheapestAll.get(vn);
-      if (!cur || t.costUsdMmbtu < cur.bestCostUsdMmbtu) cheapestAll.set(vn, { vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology, primary: false });
+      if (!cur || t.costUsdMmbtu < cur.bestCostUsdMmbtu) cheapestAll.set(vn, { vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology, primary: false, fleetCount: fleetOf(t.vessel) });
     }
     l2Candidates.push(...[...cheapestAll.values()].sort((a, b) => a.bestCostUsdMmbtu - b.bestCostUsdMmbtu));
     for (const r of cp1) delete r.all;
@@ -465,6 +466,9 @@ async function layeredBody(body, shortlist, infraPlan = []) {
     tomOptions: normalizeLayer2Options(body).tomOptions,
     pairCompatibility: body.pairCompatibility || undefined,
     vwrmOptions: body.vwrmOptions || undefined,
+    // Parameter tangki & muatan Layer 1 agar inventori sub-engine tidak melanggar asumsi L1
+    l1Params: { filling_pct: body.params?.filling_pct, unpumpable_pct: body.params?.unpumpable_pct, maintenance_days: body.params?.maintenance_days },
+    layer2InitialFillPct: body.layer2InitialFillPct,
   };
 }
 
@@ -515,7 +519,9 @@ function engineRouteMap(rows) {
 }
 
 async function weatherRerun(body, l1) {
-  const { sc, method, out } = await engineView(body, l1, { weather: true });
+  // Layer 2 menguji SEMUA kapal dengan cuaca 3 jam: early stopping engine (target 3 kapal layak / +8) dimatikan di sini saja;
+  // tombol Run & tampilan Layer 1 tetap memakai early stopping (paritas Code Layer 1). params ikut hash runKey → cache terpisah.
+  const { sc, method, out } = await engineView({ ...body, params: { ...(body.params || {}), exhaustiveVesselScan: true } }, l1, { weather: true });
   const pyears = Number(body.params?.Penyaluran) || 20;
   const rows = mainTable(out.tables);
   const clean = cleanVesselName;
@@ -584,6 +590,7 @@ async function runLayers(upTo, body = {}) {
       : await weatherRerun(base, rec.l1);
     const lb = await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan);
     const restrictVessels = engine.passedVessels?.length ? engine.passedVessels : null;
+    const l2SubT0 = Date.now();
     const lay = await L.runLayer(2, { ...lb, ...(restrictVessels ? { restrictVessels } : {}), ...(engine.engineRoutes && Object.keys(engine.engineRoutes).length ? { engineRoutes: engine.engineRoutes } : {}), ...(rec.layeredRunId ? { runId: rec.layeredRunId } : {}) });
     if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 1 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
@@ -592,7 +599,8 @@ async function runLayers(upTo, body = {}) {
     updateJobProgress({ stage: 'layer2_operability', message: 'Layer 2: simulasi TOM Rev.03.1 + VWRM + inventori sepanjang time horizon', detail: 'Port call per fase (start AND / stop OR), shelter/reroute, service level' });
     // Log perhitungan Layer 2: tampil di terminal backend + disimpan (GET /supplychain/layers/layer2-log/:runId)
     const L2LOG = require('./layered/layer2Log');
-    const l2log = L2LOG.start(rec.id, { dimulai: new Date().toISOString(), topologi: base.topologyMode || '-', horizonHari: base.horizonDays || base.layer2HorizonDays || '-', targetServiceLevel: base.serviceLevelTarget ?? 0.9, vwrmOptions: base.vwrmOptions || {}, tomOptions: base.tomOptions || {} });
+    const l2log = L2LOG.start(rec.id, { dimulai: new Date().toISOString(), topologi: base.topologyMode || '-', horizon: (() => { try { const hz = require('./layered/tom/horizonSimulator').resolveHorizon(base); return `${hz.days} hari · ${hz.startDate} s.d. ${hz.endDate} (sumber ${hz.source})`; } catch (_) { return '-'; } })(), targetServiceLevel: base.serviceLevelTarget ?? 0.9, vwrmOptions: base.vwrmOptions || {}, tomOptions: base.tomOptions || {} });
+    l2log.kv('Durasi sub-engine', `${((Date.now() - l2SubT0) / 1000).toFixed(1)} s (A* + forecast + TOM per lokasi, sebelum log ini)`);
     try { L2LOG.logSubEngine(l2log, lay.layer2, engine); } catch (e) { l2log.warn(`log sub-engine gagal: ${e.message}`); }
     let operability = null;
     try {
@@ -633,6 +641,12 @@ async function runLayers(upTo, body = {}) {
       vessel: chosen.vessel, horizon: op.horizon, serviceLevel: chosen.sim.serviceLevel, serviceLevelTarget: op.serviceLevelTarget,
       passedLayer2: op.selectedVessel === chosen.vessel, keyEvents: chosen.sim.keyEvents, ...chosen.sim.playback,
       stress: chosen.stress?.playback ? { serviceLevel: chosen.stress.serviceLevel, keyEvents: chosen.stress.keyEvents, ...chosen.stress.playback } : null,
+      // pilihan playback per kapal yang diuji Layer 2 (dimuat sesuai permintaan dari log run: GET /layers/layer2-playback/:runId)
+      runId: op.logId || rec.id,
+      candidates: (op.results || []).map((r) => ({
+        vessel: r.vessel, playbackAvailable: !!(r.playbackAvailable || r.sim?.playback), serviceLevel: r.sim?.serviceLevel ?? null,
+        status: op.comparison?.find((c) => c.vessel === r.vessel)?.l2?.status || null, selected: r.vessel === op.selectedVessel, error: r.error || null,
+      })),
     } : null;
     rec.l3 = { ...lay.layer3, metrics: lay.metrics, horizonPlayback };
     done.push(3);

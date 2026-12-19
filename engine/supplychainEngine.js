@@ -1406,6 +1406,8 @@ async function runSupplyChainModel(input) {
     ? Number(lookAheadMaxGap)
     : LOOKAHEAD_MAX_INDEX_GAP;
   const isP2P = method === 'point-to-point';
+  // Hitung ulang cuaca 3 jam Layer 2 (params.exhaustiveVesselScan): semua kapal dievaluasi, tanpa early stopping.
+  const exhaustiveScan = params?.exhaustiveVesselScan === true;
   const isWeatherActive = params?.weather_enabled === true || params?.weatherEnabled === true;
   const isSiteWeatherActive = params?.siteWeatherEnabled !== undefined ? Boolean(params.siteWeatherEnabled) : true;
 
@@ -1502,7 +1504,7 @@ async function runSupplyChainModel(input) {
     }
 
     // MEKANISME EARLY STOPPING: Berhenti setelah minimal N kapal berbeda lolos syarat (atau batas pengaman)!
-    if (shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
+    if (!exhaustiveScan && shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
       console.log(`[Engine] Stop di kapal ke-${i+1} (${vessel.name}): ${feasibleVesselCount} kapal layak sudah terkumpul.`);
       addLog('Batas Optimasi', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i+1} (${vessel.name}) karena target minimal ${effectiveLookAheadTarget} kapal layak (atau batas pengaman +${effectiveLookAheadGap}) tercapai.`);
       break; 
@@ -2596,6 +2598,7 @@ async function runSupplyChainModelRisk(input) {
     ? Number(lookAheadMaxGap)
     : LOOKAHEAD_MAX_INDEX_GAP;
   const isP2P = method === 'point-to-point';
+  const exhaustiveScan = params?.exhaustiveVesselScan === true; // lihat runSupplyChainModel
   const isWeatherActive = params?.weatherEnabled !== undefined ? Boolean(params.weatherEnabled) : false;
   const isSiteWeatherActive = params?.siteWeatherEnabled !== undefined ? Boolean(params.siteWeatherEnabled) : true;
 
@@ -2694,7 +2697,7 @@ async function runSupplyChainModelRisk(input) {
       continue;
     }
 
-    if (shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
+    if (!exhaustiveScan && shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
       console.log(`[Engine Risk] Stop di kapal ke-${i+1} (${vessel.name}): ${feasibleVesselCount} kapal layak sudah terkumpul.`);
       addLog('Batas Optimasi (Risk)', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i+1} (${vessel.name}) karena target minimal ${effectiveLookAheadTarget} kapal layak (atau batas pengaman +${effectiveLookAheadGap}) tercapai.`);
       break; 
@@ -3394,12 +3397,12 @@ async function runSupplyChainModelRisk(input) {
       total_fuel_cost = winningKey === 'C' ? fuel_cost_C : fuel_cost_A;
       const port_cost = winningKey === 'C' ? port_cost_C : port_cost_A;
       const total_capex = total_capex_A;
-      opex_oru = opex_oru_A;
+      const opex_oru = opex_oru_A; // sebelumnya tanpa deklarasi → variabel global tak sengaja (nilai hasil tidak berubah)
       const total_opex = winningKey === 'C' ? total_opex_C : total_opex_A;
       const capex_usd_mmbtu = capex_usd_mmbtu_A;
       const opex_usd_mmbtu = winningKey === 'C' ? opex_usd_mmbtu_C : opex_usd_mmbtu_A;
       const total_cost = winningKey === 'C' ? total_cost_C : total_cost_A;
-      lng_fuel_cost = total_fuel_cost;
+      const lng_fuel_cost = total_fuel_cost; // idem
 
       // Hitung komponen OPEX riil fasilitas darat (3%) & laut (5%) dengan pengali risiko
       const total_capex_loc_winner = total_capex_locations_A;

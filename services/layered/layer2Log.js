@@ -10,6 +10,9 @@
  *
  * Terminal: setiap baris diawali "[L2 hh:mm:ss]". Variabel lingkungan LAYER2_LOG=quiet mematikan cetak ke terminal
  * (log tetap disimpan); LAYER2_LOG_DETAIL=full mencetak semua kunjungan/leg (bawaan: semua yang tidak normal + contoh).
+ * Sumber: FC = frame Copernicus forecast, HIST = history, F3H = WeatherForecast3h, ANALOG = tanggal sama tahun history,
+ * INTERP = interpolasi celah ≤ 24 j, KLIM = klimatologi.
+ * File unduhan SELALU lengkap: semua leg & kunjungan + deret cuaca per slot 3 jam (log.detail → hanya file, kecuali FULL).
  */
 const fs = require('fs');
 const path = require('path');
@@ -27,25 +30,30 @@ const pad = (s, w) => String(s ?? '').padEnd(w).slice(0, w);
 
 function start(runId, meta = {}) {
   const id = String(runId || `l2-${Date.now()}`);
-  const rec = { id, lines: [], meta, startedAt: new Date().toISOString(), finishedAt: null, file: null };
+  const rec = { id, lines: [], meta, startedAt: new Date().toISOString(), finishedAt: null, file: null, excel: {}, playback: {} };
   store.set(id, rec);
   while (store.size > MAX_RUNS) store.delete(store.keys().next().value);
-  const write = (text) => {
+  const write = (text, fileOnly = false) => {
     for (const t of String(text).split('\n')) {
       if (rec.lines.length >= MAX_LINES) return;
       const line = `[L2 ${hh()}] ${t}`;
       rec.lines.push(line);
-      if (!QUIET) console.log(line);
+      if (!QUIET && (!fileOnly || FULL)) console.log(line);
     }
   };
   const log = {
     id,
-    line: write,
+    line: (t) => write(t),
+    detail: (t) => write(t, true), // hanya ke file unduhan (terminal hanya bila LAYER2_LOG_DETAIL=full)
     section: (title) => write(`\n══════ ${title} ${'═'.repeat(Math.max(3, 70 - String(title).length))}`),
     sub: (title) => write(`── ${title}`),
     kv: (label, value) => write(`   ${pad(label, 34)}: ${value}`),
     calc: (label, formula, result) => write(`   ${pad(label, 34)}: ${formula} = ${result}`),
     warn: (text) => write(`   ⚠ ${text}`),
+    /** Snapshot input + cuaca per kapal untuk unduhan Excel perhitungan (layer2Excel). */
+    attachExcel: (vessel, snap) => { if (vessel && snap) rec.excel[vessel] = snap; },
+    /** Playback horizon per kapal yang diuji (pilihan playback per kapal di peta). Ditulis ke <id>.playback.json saat finish. */
+    attachPlayback: (vessel, entry) => { if (vessel && entry) rec.playback[vessel] = entry; },
     finish: (summary) => {
       if (summary) { log.section('RINGKASAN'); for (const [k, v] of Object.entries(summary)) log.kv(k, v); }
       rec.finishedAt = new Date().toISOString();
@@ -54,6 +62,9 @@ function start(runId, meta = {}) {
         fs.mkdirSync(LOG_DIR, { recursive: true });
         rec.file = path.join(LOG_DIR, `${id.replace(/[^\w.-]/g, '_')}.log`);
         fs.writeFileSync(rec.file, text(id), 'utf8');
+        if (Object.keys(rec.excel).length) fs.writeFileSync(path.join(LOG_DIR, `${id.replace(/[^\w.-]/g, '_')}.excel.json`), JSON.stringify({ meta: rec.meta, excel: rec.excel }), 'utf8');
+        // playback semua kapal cukup besar (track 3 jam setahun per kapal) → disimpan di file, dilepas dari memori
+        if (Object.keys(rec.playback).length) { fs.writeFileSync(path.join(LOG_DIR, `${id.replace(/[^\w.-]/g, '_')}.playback.json`), JSON.stringify({ meta: rec.meta, playback: rec.playback }), 'utf8'); rec.playback = {}; }
       } catch (e) { if (!QUIET) console.warn(`[L2] log tidak dapat ditulis ke file: ${e.message}`); }
       return rec;
     },
@@ -68,6 +79,8 @@ function header(rec) {
     `# Log perhitungan Layer 2 — run ${rec.id}`,
     `# Mulai ${rec.startedAt}${rec.finishedAt ? ` · selesai ${rec.finishedAt}` : ' · (masih berjalan)'}`,
     '# Format: [L2 jam UTC] isi. Satuan: Hs m, angin kn (VWRM) / m/s (TOM), waktu jam sejak awal horizon (H+), volume m³.',
+    '# Sumber cuaca per slot: FC = Copernicus forecast, HIST = history, F3H = WeatherForecast3h, ANALOG = tanggal sama tahun history, INTERP = interpolasi, KLIM = klimatologi.',
+    '# Downtime cuaca = tunggu/stop TOM + shelter/tunda berangkat VWRM. Speed loss/dibatasi/reroute = tambahan waktu layar (bukan downtime).',
     '',
   ].join('\n');
 }
@@ -85,6 +98,25 @@ function get(runId) {
   const t = text(runId);
   if (t) return t;
   try { return fs.readFileSync(path.join(LOG_DIR, `${String(runId).replace(/[^\w.-]/g, '_')}.log`), 'utf8'); } catch { return null; }
+}
+/** Snapshot Excel per kapal: { vessels: [...], get(vessel) } dari memori atau file (setelah restart). */
+function excelSnapshots(runId) {
+  let ex = store.get(runId)?.excel;
+  if (!ex || !Object.keys(ex).length) {
+    try { ex = JSON.parse(fs.readFileSync(path.join(LOG_DIR, `${String(runId).replace(/[^\w.-]/g, '_')}.excel.json`), 'utf8')).excel; } catch { ex = null; }
+  }
+  return ex || null;
+}
+/** Playback per kapal { [vessel]: entry } dari memori (run belum selesai) atau file. Satu file terakhir di-cache. */
+let pbCache = { id: null, data: null };
+function playbacks(runId) {
+  const mem = store.get(String(runId))?.playback;
+  if (mem && Object.keys(mem).length) return mem;
+  if (pbCache.id === String(runId)) return pbCache.data;
+  let pb = null;
+  try { pb = JSON.parse(fs.readFileSync(path.join(LOG_DIR, `${String(runId).replace(/[^\w.-]/g, '_')}.playback.json`), 'utf8')).playback; } catch { pb = null; }
+  if (pb) pbCache = { id: String(runId), data: pb };
+  return pb;
 }
 function list() {
   return [...store.values()].map((r) => ({ id: r.id, startedAt: r.startedAt, finishedAt: r.finishedAt, lines: r.lines.length }));
@@ -116,28 +148,96 @@ function logCandidate(log, out, i, total, extra = {}) {
     if (!sim) continue;
     const sd = sim.horizon?.startDate;
     log.sub(`Simulasi horizon ${label} — ${sim.horizon?.days} hari, ${sim.fleetSize} kapal, ${sim.trips} trip, respons batas ${sim.exceedAction}`);
-    log.kv('Cuaca', `${sim.weather?.mode || '-'} · sumber ${JSON.stringify(sim.weather?.stats?.bySource || {})}`);
+    log.kv('Cuaca', `${sim.weather?.mode || '-'} · sampel per sumber ${JSON.stringify(sim.weather?.stats?.bySource || {})}`);
     log.calc('Service level', `MIN availability lokasi (${(sim.sites || []).map((s) => `${s.name} ${n(s.availability * 100, 1)}%`).join(', ')})`, `${n(sim.serviceLevel * 100, 2)}% vs target ${n(sim.serviceLevelTarget * 100, 0)}% → ${sim.pass ? 'LOLOS' : 'GAGAL'}`);
     log.calc('Fill rate', 'konsumsi ÷ demand', `${n(sim.fillRate * 100, 2)}%`);
-    log.calc('Availability kapal', `1 − (downtime cuaca ${n(sim.weatherDowntimeH, 1)} j + maintenance) ÷ jam armada`, `${n(sim.vesselAvailability * 100, 2)}%`);
+    const db = sim.downtimeBreakdownH;
+    if (db) {
+      log.calc('Availability kapal', `1 − (perawatan ${n(db.maintenance, 1)} + tunggu/stop TOM ${n(db.tomWait, 1)} + shelter/tunda berangkat VWRM ${n(db.vwrmStop, 1)}) j ÷ ${n(sim.fleetHours, 0)} jam-kapal`, `${n(sim.vesselAvailability * 100, 2)}%`);
+      log.kv('Tambahan waktu layar (cuaca)', `${n(sim.weatherSlowH, 1)} j — speed loss gelombang/angin, dibatasi Z2, reroute, manuver; kapal tetap berlayar → memperpanjang siklus, BUKAN downtime`);
+    } else log.calc('Availability kapal', `1 − (downtime cuaca ${n(sim.weatherDowntimeH, 1)} j + maintenance) ÷ jam armada`, `${n(sim.vesselAvailability * 100, 2)}%`);
+    const tb = sim.timeBudgetH || {};
+    log.kv('Anggaran waktu armada', `berlayar ${n(tb.sailingH, 1)} · di pelabuhan ${n(tb.portH, 1)} (termasuk tunggu TOM ${n(tb.tomWaitH, 1)}) · shelter/tunda ${n(tb.vwrmStopH, 1)} · perawatan ${n(tb.maintenanceH, 1)} · idle ${n(tb.idleH, 1)} j`);
+    for (const st of sim.sites || []) log.kv(`Inventori ${st.name}`, `tangki ${st.tankCapM3} m³ · demand ${n(st.demandM3Day, 1)} m³/hari · ${st.calls} bongkar · tersalur ${st.deliveredM3} m³ · stockout ${n(st.stockoutH, 1)} j · fill ${n(st.fillRate * 100, 2)}%`);
     const v = sim.vwrm || {};
-    log.kv('VWRM total', `${v.legs} leg · shelter ${v.shelters}× ${n(v.shelterH, 1)} j · reroute ${v.reroutes}× +${n(v.rerouteNm, 0)} NM · tunda berangkat ${n(v.delayDepartureH, 1)} j · dibatasi ${n(v.restrictedH, 1)} j · manuver ${v.maneuvers || 0}× ${n(v.maneuverH, 1)} j · contingency ${n(v.contingencyH, 1)} j · Hs maks ${n(v.maxHs)} m`);
+    log.kv('VWRM total', `${v.legs} leg · shelter ${v.shelters}× ${n(v.shelterH, 1)} j · reroute ${v.reroutes}× +${n(v.rerouteNm, 0)} NM · tunda berangkat ${n(v.delayDepartureH, 1)} j · dibatasi ${n(v.restrictedH, 1)} j · manuver ${v.maneuvers || 0}× ${n(v.maneuverH, 1)} j · contingency ${n(v.contingencyH, 1)} j · Hs maks ${n(v.maxHs)} m · angin maks ${n(v.maxWindKt, 1)} kn`);
+    if (v.zoneH) log.kv('VWRM jam per zona', Object.entries(v.zoneH).filter(([, h]) => h > 0).map(([z, h]) => `${z} ${n(h, 1)} j`).join(' · ') || '-');
     const t = sim.tom || {};
     log.kv('TOM total', `${t.calls} call · tunggu berthing ${n(t.waitBerthH, 1)} j · tunggu connect ${n(t.waitConnectH, 1)} j · cargo stop ${t.stops}× ${n(t.stoppedH, 1)} j · restart ${t.restarts} · tunggu berangkat ${n(t.departureWaitH, 1)} j · aborted ${t.aborted}`);
+
+    // ── VWRM per leg: terminal = tidak normal + 2 pertama; file = semua leg + deret per slot 3 jam ──
     const legs = sim.vwrmLegs || [];
-    const shownLegs = FULL ? legs : legs.filter((l) => l.status !== 'NORMAL' || l.n <= 2);
-    log.sub(`VWRM per leg (${legs.length} leg${FULL ? '' : `; ditampilkan ${shownLegs.length}: tidak normal + 2 pertama`})`);
-    for (const l of shownLegs) {
-      log.line(`   #${pad(l.n, 4)} ${pad(l.unit, 18)} ${pad(`${l.from} → ${l.to}`, 34)} ${Hfmt(l.startH, sd)} → ${Hfmt(l.endH, sd)} · ${n(l.sailedNm, 0)} NM · ${n(l.durationH, 1)} j (nominal ${n(l.nominalH, 1)}, +${n(l.extraH, 1)}) · ${l.status} · Hs maks ${n(l.stats.maxHs)} m / ${n(l.stats.maxWindKt, 0)} kn`);
-      for (const e of l.events || []) log.line(`         ${Hfmt(e.tH, sd)} ${pad(e.mode, 16)} ${pad(e.zone || '', 4)} Hs ${n(e.hs)} m · ${n(e.windKt, 0)} kn @ ${e.lat},${e.lon}${e.note ? ` — ${e.note}` : ''}`);
+    const shownLegs = new Set((FULL ? legs : legs.filter((l) => l.status !== 'NORMAL' || l.n <= 2)).map((l) => l.n));
+    log.sub(`VWRM per leg (${legs.length} leg${FULL ? '' : `; terminal ${shownLegs.size}: tidak normal + 2 pertama · file unduhan: semua leg + cuaca per 3 jam`})`);
+    for (const l of legs) {
+      const out1 = shownLegs.has(l.n) ? log.line : log.detail;
+      out1(`   #${pad(l.n, 4)} ${pad(l.unit, 18)} ${pad(`${l.from} → ${l.to}`, 34)} ${Hfmt(l.startH, sd)} → ${Hfmt(l.endH, sd)} · ${n(l.sailedNm, 0)} NM · ${n(l.durationH, 1)} j (nominal ${n(l.nominalH, 1)}, +${n(l.extraH, 1)}) · ${l.status} · Hs maks ${n(l.stats.maxHs)} m / ${n(l.stats.maxWindKt, 1)} kn`);
+      for (const e of l.events || []) out1(`         ${Hfmt(e.tH, sd)} ${pad(e.mode, 16)} ${pad(e.zone || '', 4)} Hs ${n(e.hs)} m · ${n(e.windKt, 1)} kn @ ${e.lat},${e.lon}${e.note ? ` — ${e.note}` : ''}`);
+      logTrack(log, l.track, sd);
     }
+
+    // ── TOM per kunjungan: terminal = tidak BERHASIL + 2 pertama; file = semua + milestone + cuaca lokal per 3 jam ──
     const calls = sim.tomCalls || [];
-    const shownCalls = FULL ? calls : calls.filter((c) => c.status !== 'BERHASIL' || c.n <= 2);
-    log.sub(`TOM per kunjungan (${calls.length} call; BERHASIL ${calls.filter((c) => c.status === 'BERHASIL').length}, TERTUNDA ${calls.filter((c) => c.status === 'TERTUNDA').length}, GAGAL ${calls.filter((c) => c.status === 'GAGAL').length}${FULL ? '' : `; ditampilkan ${shownCalls.length}`})`);
-    for (const c of shownCalls) {
-      log.line(`   #${pad(c.n, 4)} ${pad(c.unit, 18)} ${pad(`${c.role === 'LOAD' ? 'MUAT' : 'BONGKAR'} ${c.site}`, 30)} ${pad(c.profileId, 8)} ${Hfmt(c.arrivalH, sd)} → ${Hfmt(c.departAtH, sd)} · ${n(c.portStayH, 1)} j (nominal ${n(c.nominalH, 1)}, tunda ${n(c.weatherDelayH, 1)}) · ${c.volumeM3}/${c.plannedM3} m³ · ${c.status}${c.abortReason ? ` — ${c.abortReason}` : ''}`);
-      for (const m of c.milestones || []) log.line(`         ${Hfmt(m.startH, sd)} → ${Hfmt(m.endH, sd)} ${pad(m.label, 42)} ${n(m.durH, 2)} j ${m.status !== 'OK' ? `[${m.status}]` : ''}${m.note ? ` ${m.note}` : ''}${m.env ? ` · ${m.env}` : ''}`);
+    const shownCalls = new Set((FULL ? calls : calls.filter((c) => c.status !== 'BERHASIL' || c.n <= 2)).map((c) => c.n));
+    log.sub(`TOM per kunjungan (${calls.length} call; BERHASIL ${calls.filter((c) => c.status === 'BERHASIL').length}, TERTUNDA ${calls.filter((c) => c.status === 'TERTUNDA').length}, GAGAL ${calls.filter((c) => c.status === 'GAGAL').length}${FULL ? '' : `; terminal ${shownCalls.size} · file unduhan: semua`})`);
+    for (const c of calls) {
+      const out1 = shownCalls.has(c.n) ? log.line : log.detail;
+      out1(`   #${pad(c.n, 4)} ${pad(c.unit, 18)} ${pad(`${c.role === 'LOAD' ? 'MUAT' : 'BONGKAR'} ${c.site}`, 30)} ${pad(c.profileId, 8)} ${Hfmt(c.arrivalH, sd)} → ${Hfmt(c.departAtH, sd)} · ${n(c.portStayH, 1)} j (nominal ${n(c.nominalH, 1)}, tunda ${n(c.weatherDelayH, 1)}) · ${c.volumeM3}/${c.plannedM3} m³ · ${c.status}${c.abortReason ? ` — ${c.abortReason}` : ''}`);
+      for (const m of c.milestones || []) out1(`         ${Hfmt(m.startH, sd)} → ${Hfmt(m.endH, sd)} ${pad(m.label, 44)} ${n(m.durH, 2)} j ${m.status !== 'OK' ? `[${m.status}]` : ''}${m.note ? ` ${m.note}` : ''}${m.env ? ` · ${m.env}` : ''}`);
+      logEnvSeries(log, c.envSeries, sd);
     }
+  }
+}
+
+const SRC_SHORT = { 'copernicus-forecast': 'FC', 'copernicus-history': 'HIST', 'copernicus-forecast3h': 'F3H', 'copernicus-analog': 'ANALOG', 'copernicus-interp': 'INTERP', climatology: 'KLIM', forecast: 'FC-win' };
+const srcShort = (x) => (x ? SRC_SHORT[x] || x : '-');
+const slotFmt = (h, sd) => (sd ? new Date(new Date(sd).getTime() + h * 3600e3).toISOString().slice(0, 16).replace('T', ' ') : `H+${n(h, 1)}`);
+
+/** Deret per slot 3 jam satu leg (posisi, jarak tempuh, Hs, angin, zona, kecepatan, mode, sumber data) — hanya ke file. */
+function logTrack(log, track, sd) {
+  if (!Array.isArray(track) || !track.length) return;
+  log.detail(`           ┌ waktu UTC (1/slot)  posisi              NM     Hs m   angin kn  zona  kn     mode        sumber`);
+  for (const p of track) {
+    log.detail(`           │ ${pad(slotFmt(p.tH, sd), 18)} ${pad(`${n(p.lat, 3)},${n(p.lon, 3)}`, 19)} ${pad(n(p.sNm, 0), 6)} ${pad(n(p.hs), 6)} ${pad(n(p.windKt, 1), 9)} ${pad(p.zone || '-', 5)} ${pad(n(p.speedKt, 1), 6)} ${pad(p.mode, 11)} ${srcShort(p.src)}${p.heldH ? ` · shelter ${p.heldH} j` : ''}`);
+  }
+  log.detail(`           └`);
+}
+
+/** Cuaca lokal di berth per slot 3 jam selama kunjungan + apakah batas STOP (cargo cessation) terlampaui — hanya ke file. */
+function logEnvSeries(log, es, sd) {
+  if (!Array.isArray(es) || !es.length) return;
+  log.detail(`           ┌ slot 3 jam UTC      Hs lokal  Hs offshore  Tp s   angin m/s  arus m/s  sumber   batas STOP cargo`);
+  for (const e of es) log.detail(`           │ ${pad(slotFmt(e.tH, sd), 18)} ${pad(n(e.hs), 9)} ${pad(n(e.offHs), 12)} ${pad(n(e.tp, 1), 6)} ${pad(n(e.windMs), 10)} ${pad(n(e.currentMs), 9)} ${pad(srcShort(e.source), 8)} ${e.stopBreach ? `LEWAT: ${e.stopBreach}` : 'aman'}`);
+  log.detail(`           └`);
+}
+
+/**
+ * Deret cuaca Copernicus per tanggal untuk tiap lokasi (8 slot 3 jam per baris: Hs m / angin kn + sumber).
+ * Terminal: ringkasan per lokasi; file: semua tanggal horizon.
+ */
+function logLocationSeries(log, series, locs, startDate, days) {
+  if (!log || !series?.sample || !locs?.length) return;
+  log.sub(`Cuaca Copernicus per lokasi — sel grid terdekat (offshore), ${days} hari × 8 slot 3 jam`);
+  const base = new Date(startDate).getTime();
+  for (const L of locs) {
+    let maxHs = 0, maxW = 0, at = null; const src = {};
+    const rows = [];
+    for (let d = 0; d < days; d++) {
+      const cells = [];
+      for (let k = 0; k < 8; k++) {
+        const tH = d * 24 + k * 3;
+        const w = series.sample(tH, L.latitude, L.longitude);
+        if (!w) { cells.push('  -  /  - '); continue; }
+        src[w.source] = (src[w.source] || 0) + 1;
+        if (w.wave > maxHs) { maxHs = w.wave; at = tH; }
+        maxW = Math.max(maxW, w.windKt);
+        cells.push(`${n(w.wave)}/${pad(n(w.windKt, 0), 2)}`);
+      }
+      rows.push(`      ${new Date(base + d * 864e5).toISOString().slice(0, 10)} │ ${cells.join(' ')}`);
+    }
+    log.kv(`Cuaca ${L.name}`, `Hs maks ${n(maxHs)} m (${at != null ? slotFmt(at, startDate) : '-'}) · angin maks ${n(maxW, 1)} kn · slot per sumber ${JSON.stringify(Object.fromEntries(Object.entries(src).map(([k, c]) => [srcShort(k), c])))}`);
+    log.detail(`      tanggal    │ Hs m/angin kn per slot UTC: 00     03     06     09     12     15     18     21`);
+    for (const r of rows) log.detail(r);
   }
 }
 
@@ -146,6 +246,9 @@ function logSubEngine(log, layer2, engine) {
   if (!log || !layer2) return;
   log.section('SUB-ENGINE LAYER 2 (A* dua arah + deret Copernicus + TOM per lokasi)');
   log.kv('Engine pembanding', `${engine?.scenario || '-'} · ${engine?.method || '-'} · lolos ${(engine?.passedVessels || []).length} kapal`);
+  log.kv('Catatan urutan', 'Kandidat sub-engine diurut biaya tahunan sub-engine (CAPEX/thn + OPEX + BBM per fase); daftar "Kapal i/N" di simulasi horizon diurut USD/MMBtu Layer 1 — basis berbeda, urutan bisa berbeda.');
+  const dropped = engine?.vesselFilter?.dropped || [];
+  if (dropped.length) log.kv('Engine: tidak lolos / tidak diuji', dropped.map((d) => `${d.vessel} (${/tidak\s+diuji|target minimal/i.test(d.reason || '') ? 'tidak diuji — bukan gagal' : d.reason || 'ditolak'})`).join(' · '));
   for (const c of layer2.candidates || []) {
     log.sub(`Kandidat #${c.rank} ${c.primaryVessel} — annual ${n(c.annualUsd / 1e6, 2)} jt USD (L1 ${n((c.layer1AnnualUsd || 0) / 1e6, 2)} jt) · LCOS ${n(c.lcosUsdPerMmbtu, 2)} USD/MMBtu · ${c.feasible ? 'layak' : 'tidak layak'}`);
     for (const cl of c.clusters || []) {
@@ -170,4 +273,4 @@ function logSubEngine(log, layer2, engine) {
   }
 }
 
-module.exports = { start, get, latest, list, logCandidate, logSubEngine, LOG_DIR };
+module.exports = { start, get, latest, list, excelSnapshots, playbacks, logCandidate, logSubEngine, logLocationSeries, LOG_DIR };

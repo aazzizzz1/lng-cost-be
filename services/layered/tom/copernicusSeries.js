@@ -58,11 +58,14 @@ function latestFullYear(hist) {
 }
 
 /** Baca kolom sel tertentu dari frame dalam rentang waktu; cb(tsMs, kind, cellPos, waveM, windKt). */
-async function readCells(prisma, cellIdx, fromMs, toMs, cb, chunk = 60) {
+// Kinerja: get_byte() langsung pada kolom bytea TOAST men-detoast (dan dekompresi) SELURUH frame pada setiap pemanggilan
+// (2 × 2 × jumlah sel per baris) — penyebab Layer 2 lambat ±8 menit. Subquery "OFFSET 0" + `wave || ''::bytea` memaksa
+// detoast SEKALI per baris; get_byte kemudian membaca nilai di memori (uji lokal: ±40× lebih cepat).
+async function readCells(prisma, cellIdx, fromMs, toMs, cb, chunk = 250) {
   for (let c = 0; c < cellIdx.length; c += chunk) {
     const part = cellIdx.slice(c, c + chunk);
-    const cols = part.map((idx, k) => `get_byte("wave", ${idx * 2}) + get_byte("wave", ${idx * 2 + 1}) * 256 AS w${k}, get_byte("wind", ${idx * 2}) + get_byte("wind", ${idx * 2 + 1}) * 256 AS s${k}`).join(', ');
-    const sql = `SELECT "timestamp", "kind", ${cols} FROM "WeatherGridFrame" WHERE "timestamp" >= $1::timestamp AND "timestamp" <= $2::timestamp ORDER BY "timestamp"`;
+    const cols = part.map((idx, k) => `get_byte(w, ${idx * 2}) + get_byte(w, ${idx * 2 + 1}) * 256 AS w${k}, get_byte(v, ${idx * 2}) + get_byte(v, ${idx * 2 + 1}) * 256 AS s${k}`).join(', ');
+    const sql = `SELECT "timestamp", "kind", ${cols} FROM (SELECT "timestamp", "kind", "wave" || ''::bytea AS w, "wind" || ''::bytea AS v FROM "WeatherGridFrame" WHERE "timestamp" >= $1::timestamp AND "timestamp" <= $2::timestamp OFFSET 0) f ORDER BY "timestamp"`;
     const rows = await prisma.$queryRawUnsafe(sql, new Date(fromMs).toISOString(), new Date(toMs).toISOString());
     for (const r of rows) {
       const ts = new Date(r.timestamp).getTime();

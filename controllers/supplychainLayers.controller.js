@@ -191,9 +191,10 @@ exports.weatherCell = async (req, res) => {
     const from = new Date(ts.getTime() - hours * 3600e3), to = new Date(ts.getTime() + hours * 3600e3);
     const rows = await prisma.$queryRawUnsafe(
       `SELECT "timestamp", "kind",
-         get_byte("wave", $1::int) + get_byte("wave", $2::int) * 256 AS w,
-         get_byte("wind", $1::int) + get_byte("wind", $2::int) * 256 AS s
-       FROM "WeatherGridFrame" WHERE "timestamp" >= $3::timestamp AND "timestamp" <= $4::timestamp ORDER BY "timestamp"`,
+         get_byte(wv, $1::int) + get_byte(wv, $2::int) * 256 AS w,
+         get_byte(wd, $1::int) + get_byte(wd, $2::int) * 256 AS s
+       FROM (SELECT "timestamp", "kind", "wave" || ''::bytea AS wv, "wind" || ''::bytea AS wd FROM "WeatherGridFrame"
+             WHERE "timestamp" >= $3::timestamp AND "timestamp" <= $4::timestamp OFFSET 0) f ORDER BY "timestamp"`,
       idx * 2, idx * 2 + 1, from.toISOString(), to.toISOString(),
     );
     const signed = (v) => (v >= 32768 ? v - 65536 : v);
@@ -251,6 +252,41 @@ exports.layer2Log = async (req, res) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="layer2-log-${String(id).replace(/[^\w.-]/g, '_')}.txt"`);
   res.send(txt);
+};
+
+/**
+ * Unduh workbook Excel perhitungan Layer 2 untuk satu kapal dari run tertentu.
+ * GET /layers/layer2-excel/:runId?vessel=Nama   (runId 'latest' = run terakhir; tanpa vessel → kapal pertama yang tersedia)
+ * Workbook berisi seluruh simulasi horizon dalam RUMUS Excel + Hasil_Kode (engine kode, input & cuaca sama) + Pembanding.
+ */
+exports.layer2Excel = async (req, res) => {
+  try {
+    const X = require('../services/layered/layer2Excel');
+    if (req.query.list) return res.json(X.listLayer2Excel(req.params.runId));
+    const out = X.generateLayer2Excel(req.params.runId, req.query.vessel);
+    if (!out) return res.status(404).json({ error: 'Data Excel Layer 2 tidak ditemukan untuk run ini — jalankan ulang Layer 2' });
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    res.send(out.buffer);
+  } catch (e) { sendError(res, e); }
+};
+
+/**
+ * Playback horizon satu kapal yang diuji Layer 2. GET /layers/layer2-playback/:runId?vessel=Nama
+ * Tanpa vessel → daftar kapal yang punya playback. runId 'latest' = run terakhir.
+ */
+exports.layer2Playback = async (req, res) => {
+  try {
+    const L2LOG = require('../services/layered/layer2Log');
+    const id = req.params.runId === 'latest' ? L2LOG.latest() : req.params.runId;
+    const all = id ? L2LOG.playbacks(id) : null;
+    if (!all) return res.status(404).json({ error: 'Playback Layer 2 tidak ditemukan untuk run ini — jalankan ulang Layer 2' });
+    if (!req.query.vessel) return res.json({ runId: id, vessels: Object.values(all).map((e) => ({ vessel: e.vessel, status: e.status, serviceLevel: e.serviceLevel, selected: !!e.selected })) });
+    const pb = require('../services/layered/tom/layer2Operability').horizonPlaybackOf(all[req.query.vessel]);
+    if (!pb) return res.status(404).json({ error: `Playback kapal ${req.query.vessel} tidak ada di run ini` });
+    res.json(pb);
+  } catch (e) { sendError(res, e); }
 };
 
 exports.tomCatalog = async (req, res) => { await require('../services/layered/tom/tomLimits').loadTomLimitsFromDb(); const TL = require('../services/layered/tom/tomLimits'); res.json({ source: TL.tomLimitSource(), table51: table51(), profiles: PROFILES, activities: ACTIVITIES, vwrmLimits: DEFAULT_VWRM_LIMITS, sources: require('../services/layered/tom/tomSources').sourceReport(TL.getLimitSet), ocimf: require('../services/layered/tom/ocimfSts').catalog(), vwrm: require('../services/layered/tom/vwrmPolicy').catalog() }); };

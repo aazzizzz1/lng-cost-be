@@ -52,11 +52,14 @@ function simulateHorizon(cfg) {
   if (cfg.topology === 'hub-spoke') notes.push('Hub-spoke disimulasikan sebagai milk-run (mother vessel) pada horizon simulation; transfer STS hub belum dimodelkan.');
 
   const terminal = { ...cfg.terminal };
-  const termProfile = resolveProfile(vesselSpec, { rc: 'RC1', unknownPolicy: tomOpt.unknownPolicy });
+  // cfg.profileFor (opsional): paksa profil TOM per lokasi (validasi Excel); bawaan resolusi otomatis dari RC & kelas kapal
+  const termProfile = cfg.profileFor ? cfg.profileFor(null) : resolveProfile(vesselSpec, { rc: 'RC1', unknownPolicy: tomOpt.unknownPolicy });
+  // Batas isi tangki penerima = filling_pct Layer 1 (sama dengan sizing storage L1); heel = unpumpable_pct
+  const fillMax = Number(p.filling_pct) > 0 && Number(p.filling_pct) <= 1 ? Number(p.filling_pct) : 0.98;
   const sites = cfg.stops.map((s) => {
-    const prof = resolveProfile(vesselSpec, { rc: s.rc || 'RC1', rcVariant: s.rcVariant, pair: s.pair, unknownPolicy: tomOpt.unknownPolicy });
+    const prof = cfg.profileFor ? cfg.profileFor(s) : resolveProfile(vesselSpec, { rc: s.rc || 'RC1', rcVariant: s.rcVariant, pair: s.pair, unknownPolicy: tomOpt.unknownPolicy });
     const demandM3h = (Number(s.demandM3Day) || 0) / 24;
-    return { ...s, profile: prof, demandM3h, ocimf: null, inv: Number(s.initialM3), lastT: 0, stockoutH: 0, unmetM3: 0, consumedM3: 0, deliveredM3: 0, daily: [], dayAcc: { min: Infinity, so: 0 }, calls: 0, maxStockoutRunH: 0, curRunH: 0 };
+    return { ...s, maxM3: s.tankCapM3 * fillMax, profile: prof, demandM3h, ocimf: null, inv: Math.min(Number(s.initialM3), s.tankCapM3 * fillMax), lastT: 0, stockoutH: 0, unmetM3: 0, consumedM3: 0, deliveredM3: 0, daily: [], dayAcc: { min: Infinity, so: 0 }, calls: 0, maxStockoutRunH: 0, curRunH: 0 };
   });
 
   const legKey = (a, b) => `${a}|${b}`;
@@ -66,6 +69,14 @@ function simulateHorizon(cfg) {
     const fromPos = posOf(a), toPos = posOf(b);
     if (L && Array.isArray(L.waypoints) && L.waypoints.length > 1) return { from: a, to: b, nm: L.nm, waypoints: L.waypoints, fromPos, toPos, source: 'engine-A*' };
     return { from: a, to: b, nm: (L?.nm) || nmBetween(fromPos, toPos) * 1.15, waypoints: [fromPos, toPos], fromPos, toPos, source: L?.nm ? 'engine-nm' : 'haversine×1.15' };
+  };
+  // Geometri rute per leg untuk playback (rute Layer 1/2 yang sama dengan yang dilayari VWRM), maks 600 titik per leg
+  const playbackRoutes = {};
+  const keepRoute = (leg) => {
+    const k = legKey(leg.from, leg.to);
+    if (playbackRoutes[k]) return;
+    const w = leg.waypoints, step = Math.max(1, Math.ceil(w.length / 600));
+    playbackRoutes[k] = { nm: +Number(leg.nm).toFixed(1), source: leg.source, waypoints: w.filter((_, i) => i % step === 0 || i === w.length - 1).map(([la, lo]) => [+Number(la).toFixed(4), +Number(lo).toFixed(4)]) };
   };
 
   // ── inventori ──
@@ -91,7 +102,7 @@ function simulateHorizon(cfg) {
       }
     }
   }
-  const deliver = (site, t, m3) => { advance(site, t); const room = Math.max(0, site.tankCapM3 - site.inv); const v = Math.min(room, m3); site.inv += v; site.deliveredM3 += v; return v; };
+  const deliver = (site, t, m3) => { advance(site, t); const room = Math.max(0, site.maxM3 - site.inv); const v = Math.min(room, m3); site.inv += v; site.deliveredM3 += v; return v; };
 
   // ── kapal ──
   const cap = Number(vesselSpec.capacityM3) || 5000;
@@ -101,7 +112,7 @@ function simulateHorizon(cfg) {
   const qShip = getCappedVesselPumpRate(vesselSpec);
   const vessels = Array.from({ length: nV }, (_, i) => ({
     id: i + 1, name: nV > 1 ? `${vesselSpec.name} #${i + 1}` : vesselSpec.name, cargo: 0, at: terminal.name, t: 0,
-    budget: { sailingH: 0, portH: 0, tomWaitH: 0, vwrmWeatherH: 0, maintenanceH: 0, idleH: 0 },
+    budget: { sailingH: 0, portH: 0, tomWaitH: 0, vwrmWeatherH: 0, vwrmStopH: 0, vwrmSlowH: 0, maintenanceH: 0, idleH: 0 },
     maintenanceDone: p.maintenance_days <= 0, segments: [], trips: 0, p2pIndex: i,
   }));
   const agg = { tom: { ocimf: { evaluatedH: 0, screenH: 0, alertH: 0, exceedH: 0, beamRiskH: 0, stops: 0, worst: null }, calls: 0, waitBerthH: 0, waitConnectH: 0, stoppedH: 0, stops: 0, restarts: 0, plannedEarlyStops: 0, aborted: 0, unknownHoldH: 0, contingencyH: 0, departureWaitH: 0, disconnectsUnderWeather: 0, assumedSteps: 0, steps: 0 }, vwrm: { legs: 0, shelterH: 0, shelters: 0, restrictedH: 0, rerouteNm: 0, reroutes: 0, delayDepartureH: 0, weatherExtraH: 0, maxHs: 0, maxWindKt: 0, contingencyH: 0, unknownH: 0, zoneH: {}, policy: null } };
@@ -120,7 +131,8 @@ function simulateHorizon(cfg) {
       site: role === 'LOAD'
         ? { level: terminal.siteLevel || 'MS2', currentMs: terminal.siteCurrentMs, headingDeg: terminal.headingDeg, fetchKm: terminal.fetchKm }
         : { level: site.siteLevel, currentMs: site.siteCurrentMs, headingDeg: site.headingDeg, fetchKm: site.fetchKm },
-      weather: (tH, loc) => { const w = wx.sample(tH, lat, lon); return w ? { hs: w.wave, windKt: w.windKt, windDirDeg: w.windDirDeg, waveDirDeg: w.waveDirDeg, currentDirDeg: w.currentDirDeg } : null; },
+      // samplePort (opsional): penyedia cuaca per lokasi (mis. validasi Excel) — bawaan sampel grid di koordinat lokasi
+      weather: (tH, loc) => { const w = wx.samplePort ? wx.samplePort(tH, role === 'LOAD' ? terminal.name : site.name) : wx.sample(tH, lat, lon); return w ? { hs: w.wave, windKt: w.windKt, windDirDeg: w.windDirDeg, waveDirDeg: w.waveDirDeg, currentDirDeg: w.currentDirDeg, source: w.source } : null; },
       options: tomOpt,
     });
     const a = agg.tom; a.calls++;
@@ -140,23 +152,29 @@ function simulateHorizon(cfg) {
       n: tomCalls.length + 1, unit: v.name, role, site: role === 'LOAD' ? terminal.name : site.name, profileId: pc.profileId,
       arrivalH: pc.arrivalH, departAtH: pc.departAtH, portStayH: pc.portStayH, nominalH: pc.nominalPortStayH, weatherDelayH: pc.weatherDelayH,
       volumeM3: Math.round(pc.transferredM3), plannedM3: Math.round(pc.volumePlannedM3), stops: pc.stats.stops, restarts: pc.stats.restarts,
-      status: pc.aborted ? 'GAGAL' : (pc.weatherDelayH > 0.5 || pc.stats.stops) ? 'TERTUNDA' : 'BERHASIL', abortReason: pc.abortReason, milestones: pc.milestones,
+      status: pc.aborted ? 'GAGAL' : (pc.weatherDelayH > 0.5 || pc.stats.stops) ? 'TERTUNDA' : 'BERHASIL', abortReason: pc.abortReason, milestones: pc.milestones, envSeries: pc.envSeries,
     });
     if (pc.weatherDelayH > 1 || pc.aborted || pc.stats.stops) pushEvt({ tH: pc.arrivalH, vessel: v.name, layer: 'TOM', site: role === 'LOAD' ? terminal.name : site.name, profile: pc.profileId, summary: `${role === 'LOAD' ? 'Muat' : 'Bongkar'}: tunda cuaca ${pc.weatherDelayH} j, stop ${pc.stats.stops}, restart ${pc.stats.restarts}${pc.aborted ? `, ABORT: ${pc.abortReason}` : ''}`, decisions: tomEvents.slice(0, 6).map((e) => `${e.decision}${e.breaches ? ` (${e.breaches.join(', ')})` : ''}`) });
-    v.t = pc.departAtH;
+    v.t = pc.departAtRawH ?? pc.departAtH; // waktu tanpa pembulatan (pembulatan 0,01 j hanya untuk tampilan)
     return pc;
   };
 
   const sail = (v, to) => {
     const leg = legOf(v.at, to);
-    const res = simulateLeg({ vessel: vesselSpec, leg, startH: v.t, weather: (tH, lat, lon) => wx.sample(tH, lat, lon), limits: cfg.vwrmLimits, options: cfg.vwrmOptions, policy: cfg.vwrmPolicy });
+    // sampleLeg (opsional): cuaca per leg (validasi Excel); speedModel (opsional): model kecepatan eksplisit
+    const res = simulateLeg({ vessel: vesselSpec, leg, startH: v.t, weather: (tH, lat, lon) => (wx.sampleLeg ? wx.sampleLeg(tH, leg.from, leg.to, lat, lon) : wx.sample(tH, lat, lon)), limits: cfg.vwrmLimits, options: cfg.vwrmOptions, policy: cfg.vwrmPolicy, speedModel: cfg.speedModel });
     const a = agg.vwrm; a.legs++;
     a.shelterH += res.stats.shelterH; a.shelters += res.stats.shelters; a.restrictedH += res.stats.restrictedH; a.rerouteNm += res.stats.rerouteNm; a.reroutes += res.stats.reroutes; a.delayDepartureH += res.stats.delayDepartureH; a.weatherExtraH += res.weatherExtraH; a.maxHs = Math.max(a.maxHs, res.stats.maxHs);
     a.contingencyH += res.stats.contingencyH || 0; a.unknownH += res.stats.unknownH || 0; a.maxWindKt = Math.max(a.maxWindKt, res.stats.maxWindKt || 0);
     if (res.zoneH) for (const [z, h] of Object.entries(res.zoneH)) a.zoneH[z] = (a.zoneH[z] || 0) + h;
     if (res.policy && !a.policy) a.policy = { profile: res.policy.profile, limits: res.policy.limits, scenario: res.policy.scenario, basis: res.policy.basis, windAvoid: res.policy.windAvoid, hsLimitSource: res.policy.hsLimitSource || 'ROL', hsMax: res.policy.hsMax };
-    v.budget.sailingH += res.durationH - res.stats.delayDepartureH; v.budget.vwrmWeatherH += res.weatherExtraH + res.stats.delayDepartureH;
-    v.segments.push({ type: 'SAIL', from: leg.from, to: leg.to, startH: res.startH, endH: res.endH, nm: res.sailedNm, routeSource: leg.source, laden: v.cargo > heelOnboard + 1, track: cfg.recordTrack === false ? undefined : res.track, events: res.events.filter((e) => e.mode !== 'NORMAL') });
+    // Waktu tambahan cuaca dipisah: BERHENTI (shelter + tunda berangkat → downtime) vs LAMBAT (speed loss, dibatasi, reroute,
+    // manuver, contingency → kapal tetap berlayar; memperpanjang siklus, bukan downtime). weatherExtraH sudah mencakup tunda berangkat.
+    const stopH = (res.stats.shelterH || 0) + (res.stats.delayDepartureH || 0);
+    v.budget.sailingH += res.durationH - stopH; v.budget.vwrmWeatherH += res.weatherExtraH;
+    v.budget.vwrmStopH += stopH; v.budget.vwrmSlowH += Math.max(0, res.weatherExtraH - stopH);
+    if (cfg.recordTrack !== false) keepRoute(leg);
+    v.segments.push({ type: 'SAIL', from: leg.from, to: leg.to, startH: res.startH, endH: res.endH, nm: res.sailedNm, nominalNm: res.nm, routeSource: leg.source, laden: v.cargo > heelOnboard + 1, track: cfg.recordTrack === false ? undefined : res.track, events: res.events.filter((e) => e.mode !== 'NORMAL') });
     a.maneuverH = (a.maneuverH || 0) + (res.stats.maneuverH || 0); a.maneuvers = (a.maneuvers || 0) + (res.stats.maneuvers || 0);
     if (vwrmLegs.length < MAX_DETAIL) {
       const st = res.stats;
@@ -165,13 +183,14 @@ function simulateHorizon(cfg) {
         n: vwrmLegs.length + 1, unit: v.name, from: leg.from, to: leg.to, laden: v.cargo > heelOnboard + 1, routeSource: leg.source,
         startH: res.startH, endH: res.endH, durationH: res.durationH, nominalH: res.nominalH, extraH: res.weatherExtraH, nm: res.nm, sailedNm: res.sailedNm,
         stats: { shelters: st.shelters, shelterH: st.shelterH, reroutes: st.reroutes, rerouteNm: st.rerouteNm, delayDepartureH: st.delayDepartureH, restrictedH: st.restrictedH, maneuvers: st.maneuvers || 0, maneuverH: st.maneuverH || 0, contingencyH: st.contingencyH, unknownH: st.unknownH, maxHs: st.maxHs, maxWindKt: st.maxWindKt },
-        status, events: res.events.filter((e) => !['CONTINUE', 'NORMAL'].includes(e.mode)).slice(0, 40),
+        status, events: res.events.filter((e) => !['CONTINUE', 'NORMAL'].includes(e.mode)).slice(0, 40), track: res.track,
       });
     }
     if (res.stats.shelters || res.stats.reroutes || res.stats.delayDepartureH || res.stats.contingencyH) pushEvt({ tH: res.startH, vessel: v.name, layer: 'VWRM', site: `${leg.from} → ${leg.to}`, summary: `Shelter ${res.stats.shelters}× (${res.stats.shelterH} j), reroute ${res.stats.reroutes}× (+${res.stats.rerouteNm} NM), tunda berangkat ${res.stats.delayDepartureH} j${res.stats.contingencyH ? `, contingency ${res.stats.contingencyH} j` : ''}`, decisions: res.events.filter((e) => !['NORMAL', 'CONTINUE', 'DEPART'].includes(e.mode)).slice(0, 6).map((e) => `${e.zone ? `${e.zone} ` : ''}${e.mode}: ${e.note || `Hs ${e.hs} m`}`) });
     // BOG susut selama pelayaran (laden)
-    if (v.cargo > heelOnboard) v.cargo = Math.max(heelOnboard, v.cargo - cap * borDay * (res.durationH / 24));
-    v.at = to; v.t = res.endH;
+    const endT = res.endRawH ?? res.endH; // waktu tanpa pembulatan
+    if (v.cargo > heelOnboard) v.cargo = Math.max(heelOnboard, v.cargo - cap * borDay * ((endT - res.startH) / 24));
+    v.at = to; v.t = endT;
   };
 
   const projectedCover = (s, t) => { advance(s, Math.min(t, H)); return s.demandM3h > 0 ? (s.inv - s.heelM3) / s.demandM3h : Infinity; };
@@ -204,8 +223,8 @@ function simulateHorizon(cfg) {
       const leadH = nominalCycleH * 0.4;
       let waited = 0;
       while (v.t + waited < H && waited < 24 * 60) {
-        const room = targets.reduce((a, s) => { advance(s, Math.min(H, v.t + waited)); return a + Math.max(0, s.tankCapM3 - (s.inv - s.demandM3h * leadH)); }, 0);
-        if (room >= 0.8 * Math.min(deliverable, targets.reduce((a, s) => a + s.tankCapM3, 0))) break;
+        const room = targets.reduce((a, s) => { advance(s, Math.min(H, v.t + waited)); return a + Math.max(0, s.maxM3 - (s.inv - s.demandM3h * leadH)); }, 0);
+        if (room >= 0.8 * Math.min(deliverable, targets.reduce((a, s) => a + s.maxM3 - s.heelM3, 0))) break;
         waited += 6;
       }
       if (waited > 0) { v.segments.push({ type: 'IDLE', site: terminal.name, lat: terminal.lat, lon: terminal.lon, startH: v.t, endH: v.t + waited, note: 'Menunggu ruang tangki di lokasi penerima' }); v.t += waited; v.budget.idleH += waited; }
@@ -232,11 +251,11 @@ function simulateHorizon(cfg) {
       const deliverable = Math.max(0, v.cargo - heelOnboard);
       const share = k === order.length - 1 ? deliverable : deliverable * (s.demandM3h / remainingDem);
       const nominalStay = 12;
-      const room = Math.max(0, s.tankCapM3 - s.inv + s.demandM3h * nominalStay);
+      const room = Math.max(0, s.maxM3 - s.inv + s.demandM3h * nominalStay);
       const vol = Math.min(share, room);
       const pc = portCall(v, s, 'UNLOAD', vol, s.qShoreM3h);
       s.calls++;
-      const got = deliver(s, Math.max(pc.arrivalH, pc.departAtH - 2), pc.transferredM3);
+      const got = deliver(s, Math.max(pc.arrivalH, (pc.departAtRawH ?? pc.departAtH) - 2), pc.transferredRawM3 ?? pc.transferredM3);
       v.cargo -= got; // kelebihan (tangki penuh) dianggap tidak dibongkar → tetap di kapal
       if (v.t >= H) break;
     }
@@ -263,7 +282,10 @@ function simulateHorizon(cfg) {
   const totCons = sites.reduce((a, s) => a + s.consumedM3, 0);
   const fleetH = H * nV;
   const budget = vessels.reduce((acc, v) => { for (const k of Object.keys(v.budget)) acc[k] = (acc[k] || 0) + v.budget[k]; return acc; }, {});
-  const weatherDowntimeH = (budget.tomWaitH || 0) + (budget.vwrmWeatherH || 0);
+  // Downtime cuaca = kapal TIDAK produktif karena cuaca: tunggu/stop TOM di pelabuhan + shelter/tunda berangkat VWRM.
+  // Speed loss / dibatasi / reroute tidak dihitung downtime (kapal tetap berlayar) — dilaporkan terpisah (weatherSlowH).
+  const weatherDowntimeH = (budget.tomWaitH || 0) + (budget.vwrmStopH || 0);
+  const weatherSlowH = budget.vwrmSlowH || 0;
   const vesselAvailability = 1 - (weatherDowntimeH + (budget.maintenanceH || 0)) / fleetH;
   const r1 = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(2) : v]));
   const compatHold = sites.some((s) => s.profile.compatibility === 'UNKNOWN' && (tomOpt.unknownPolicy === 'HOLD'));
@@ -274,11 +296,12 @@ function simulateHorizon(cfg) {
     serviceLevelTarget: target, serviceLevel: +serviceLevel.toFixed(4), fillRate: totDem ? +(totCons / totDem).toFixed(4) : 1, pass,
     vesselAvailability: +vesselAvailability.toFixed(4), inputVesselAvailability: p.vessel_availability ?? null,
     trips: vessels.reduce((a, v) => a + v.trips, 0), nominalCycleH: +nominalCycleH.toFixed(1),
-    timeBudgetH: r1(budget), weatherDowntimeH: +weatherDowntimeH.toFixed(1),
+    timeBudgetH: r1(budget), weatherDowntimeH: +weatherDowntimeH.toFixed(1), weatherSlowH: +weatherSlowH.toFixed(1), fleetHours: fleetH,
+    downtimeBreakdownH: { maintenance: +(budget.maintenanceH || 0).toFixed(1), tomWait: +(budget.tomWaitH || 0).toFixed(1), vwrmStop: +(budget.vwrmStopH || 0).toFixed(1) },
     tom: { ...r1({ ...agg.tom, assumedDataPct: agg.tom.steps ? 100 * agg.tom.assumedSteps / agg.tom.steps : 0 }), ocimf: roundOc(agg.tom.ocimf) }, vwrm: { ...r1(agg.vwrm), zoneH: r1(agg.vwrm.zoneH), policy: agg.vwrm.policy, mode: cfg.vwrmPolicy?.mode || 'LEGACY' }, abortsByReason,
     terminalProfile: { profileId: termProfile.profileId, status: termProfile.status, domainCheck: termProfile.domainCheck, ocimf: agg.ocimfTerminal ? roundOc(agg.ocimfTerminal) : null },
     sites: siteKpi, keyEvents, notes, tomCalls, vwrmLegs, exceedAction: cfg.vwrmPolicy?.exceedAction || 'AUTO',
-    playback: { vessels: vessels.map((v) => ({ id: v.id, name: v.name, segments: v.segments })), locations: [{ name: terminal.name, lat: terminal.lat, lon: terminal.lon, type: 'terminal' }, ...sites.map((s) => ({ name: s.name, lat: s.lat, lon: s.lon, type: 'plant' }))], daily: siteKpi.map((s) => ({ name: s.name, tankCapM3: s.tankCapM3, series: s.daily })) },
+    playback: { exceedAction: cfg.vwrmPolicy?.exceedAction || 'AUTO', exceedActions: require('./exceedResponses').responsesFor(cfg.vwrmPolicy || {}).list, routes: playbackRoutes, vessels: vessels.map((v) => ({ id: v.id, name: v.name, segments: v.segments })), locations: [{ name: terminal.name, lat: terminal.lat, lon: terminal.lon, type: 'terminal' }, ...sites.map((s) => ({ name: s.name, lat: s.lat, lon: s.lon, type: 'plant' }))], daily: siteKpi.map((s) => ({ name: s.name, tankCapM3: s.tankCapM3, series: s.daily })) },
   };
 }
 

@@ -49,12 +49,16 @@ function normalizeLayer2Options(body = {}) {
     rcVariantByLoc: body.rcVariantByLoc || {},
     pairCompatibility: body.pairCompatibility || {}, // { [vessel|location]: { restricted_departure_envelope, compatibility_study_id } }
     tankCapacityM3ByLoc: body.tankCapacityM3ByLoc || {},
+    // Isi tangki penerima di awal horizon (fraksi kapasitas). Bawaan = filling_pct Layer 1 (98%).
+    initialFillPct: Number(body.layer2InitialFillPct) > 0 && Number(body.layer2InitialFillPct) <= 1 ? Number(body.layer2InitialFillPct)
+      : (Number(body.params?.filling_pct) > 0 && Number(body.params?.filling_pct) <= 1 ? Number(body.params.filling_pct) : 0.98),
     // Semua kapal Layer 1 diuji (bawaan 'ALL', maks 60); angka = batasi N kapal termurah
     maxCandidates: body.layer2MaxCandidates == null || body.layer2MaxCandidates === 'ALL' || !(Number(body.layer2MaxCandidates) > 0) ? 60 : Math.min(60, Math.floor(Number(body.layer2MaxCandidates))),
   };
 }
 
 /** VWRM: 'REV06' (bawaan v6, Rev.06 terkoreksi) atau 'LEGACY' (batas kelas kecil/menengah/besar layer2Defaults). */
+const RSP = require('./exceedResponses');
 const EXCEED_ACTIONS = ['AUTO', 'REROUTE', 'SHELTER', 'WAIT', 'MANEUVER'];
 const EXCEED_ACTION_LABEL = {
   AUTO: 'Otomatis Rev.06 §9 (reroute → shelter → contingency)',
@@ -68,12 +72,15 @@ function normalizeVwrmPolicy(v = {}) {
   const x = v && typeof v === 'object' ? v : {};
   const vesselLimits = VWL.normMode(x.vesselLimits);
   // Respons bila Hs/angin ≥ batas hindari (pilihan pengguna) + kecepatan manuver (fraksi kecepatan dinas)
-  const exceedAction = EXCEED_ACTIONS.includes(x.exceedAction) ? x.exceedAction : 'AUTO';
+  // exceedActions = respons yang dicentang; exceedAction lalu hanya menjadi labelnya (mis. 'REROUTE+SHELTER')
+  const exceedActions = RSP.isValidList(x.exceedActions) ? RSP.canonical(x.exceedActions) : undefined;
+  const exceedAction = exceedActions ? exceedActions.join('+') : EXCEED_ACTIONS.includes(x.exceedAction) ? x.exceedAction : 'AUTO';
+  const picked = exceedActions ? { exceedActions } : {};
   const maneuverSpeedFactor = Number(x.maneuverSpeedFactor) >= 0.2 && Number(x.maneuverSpeedFactor) <= 0.9 ? Number(x.maneuverSpeedFactor) : 0.5;
-  if (x.mode === 'LEGACY') return { mode: 'LEGACY', vesselLimits, exceedAction, maneuverSpeedFactor };
+  if (x.mode === 'LEGACY') return { mode: 'LEGACY', vesselLimits, exceedAction, ...picked, maneuverSpeedFactor };
   return {
     mode: 'REV06',
-    exceedAction, maneuverSpeedFactor,
+    exceedAction, ...picked, maneuverSpeedFactor,
     vesselLimits, // AUTO = batas per kapal bila ada (VesselWeatherLimit), selain itu aturan; RULES = selalu aturan
     scenario: ['S0', 'S1', 'S2', 'S3', 'S4'].includes(x.scenario) ? x.scenario : 'S2',
     basis: x.basis === 'CAPACITY' ? 'CAPACITY' : 'LPP',
@@ -167,6 +174,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
   const window = await maybeForecastWindow(horizon, W);
   // Copernicus 3 jam untuk seluruh lokasi + titik rute engine semua kandidat (satu kali, dipakai bersama semua kapal)
   let series = null, seriesError = null;
+  const tWx0 = Date.now();
   if (opts.weatherSource === 'AUTO') {
     try {
       let gridSvc = null;
@@ -192,6 +200,8 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     log.kv('Kebijakan VWRM', JSON.stringify(opts.vwrmPolicy));
     log.kv('Opsi TOM', JSON.stringify(opts.tomOptions));
     log.kv('Data cuaca', series ? `Copernicus 3 jam ${JSON.stringify(series.describe())}` : `klimatologi${seriesError ? ` (${seriesError})` : ''}`);
+    log.kv('Durasi muat cuaca', `${((Date.now() - tWx0) / 1000).toFixed(1)} s (${series ? `${series.describe().cells} sel × ${series.describe().slots} slot` : 'tanpa deret'})`);
+    if (series) { try { L2LOG.logLocationSeries(log, series, [terminalLoc, ...stopLocs], horizon.startDate, horizon.days); } catch (e) { log.warn(`log cuaca lokasi gagal: ${e.message}`); } }
   }
   // Rute engine per pasangan lokasi dari kapal mana pun (geometri sama) — dipakai bila kapal ini tidak punya rute engine sendiri
   const anyRoute = {};
@@ -237,7 +247,8 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       const tankCapM3 = userTank > 0 ? userTank : (rcRow?.storageM3 > 0 ? rcRow.storageM3 : Math.max(3 * demandM3Day, demandM3Day * cover * (Number(p.gross_storage_pct) || 1.1)) + demandM3Day);
       const heelM3 = tankCapM3 * (Number(p.unpumpable_pct) || 0.05);
       return {
-        name: l.name, lat: l.latitude, lon: l.longitude, demandM3Day, tankCapM3, heelM3, initialM3: tankCapM3, // awal horizon: tangki penuh setelah commissioning cargo (asumsi)
+        // Awal horizon: isi tangki = layer2InitialFillPct (bawaan = filling_pct Layer 1), sama dengan sub-engine
+        name: l.name, lat: l.latitude, lon: l.longitude, demandM3Day, tankCapM3, heelM3, initialM3: tankCapM3 * opts.initialFillPct,
         tankSource: userTank > 0 ? 'input pengguna' : rcRow?.storageM3 > 0 ? `${pl.rc} storage Layer 1` : 'estimasi siklus × gross_storage_pct',
         siteLevel: pl.level || site?.detected?.level || 'MS3', rc: pl.rc || 'RC-1', rcVariant: opts.rcVariantByLoc[l.name],
         pair: opts.pairCompatibility[`${vName}|${l.name}`] || opts.pairCompatibility[vName],
@@ -249,7 +260,8 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     // Jumlah kapal: dari nama armada engine ("3x Nama Kapal") bila ada, lalu numVessels input, P2P = satu kapal per lokasi.
     const rawNames = (l1.criticalPoints?.cp1_scenario?.scenarios || []).flatMap((sc) => (sc.top || []).map((t) => String(t.vessel || '')));
     const multi = rawNames.map((n) => n.match(/^\s*(\d+)x\s+(.+)$/)).find((m) => m && clean(m[2]) === vName);
-    const fleetSize = topology === 'point-to-point' ? stopLocs.length : Math.max(1, multi ? Number(multi[1]) : (Number(base.numVessels) || 1));
+    // Jumlah kapal mengikuti hasil Layer 1 kapal ini ("Nx Nama" dari seluruh run L1), bukan hanya daftar top-5
+    const fleetSize = topology === 'point-to-point' ? stopLocs.length : Math.max(1, Number(sl.fleetCount) > 0 ? Number(sl.fleetCount) : multi ? Number(multi[1]) : (Number(base.numVessels) || 1));
     const common = {
       startDate: horizon.startDate, horizonDays: horizon.days, vessel, fleetSize, topology,
       terminal: { name: terminalLoc.name, lat: terminalLoc.latitude, lon: terminalLoc.longitude, siteLevel: 'MS2' },
@@ -258,8 +270,11 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     };
     // Status engine cuaca 3 jam: REJECTED hanya bila engine memberi evaluasi gagal untuk kapal ini. Kapal yang sekadar tidak
     // muncul di tabel re-run (re-run hanya memakai skenario/topologi utama) BUKAN gagal — ditandai NOT_LISTED (catatan).
-    const engineStatus = !passedSet ? 'NOT_RUN' : passedSet.has(vName) ? 'PASSED' : droppedMap.has(vName) ? 'REJECTED' : 'NOT_LISTED';
-    const out = { vessel: vName, l1: l1Info, engineStatus, engineDropped: engineStatus === 'REJECTED', engineReason: droppedMap.get(vName), engineScenario: engine?.scenario, engineMethod: engine?.method };
+    // Alasan "Tidak diuji karena target minimal N kapal layak sudah terpenuhi" = engine berhenti lebih awal, BUKAN gagal → NOT_TESTED.
+    const dropReason = droppedMap.get(vName);
+    const notTested = dropReason && /tidak\s+diuji|not\s+tested|target minimal/i.test(dropReason);
+    const engineStatus = !passedSet ? 'NOT_RUN' : passedSet.has(vName) ? 'PASSED' : droppedMap.has(vName) ? (notTested ? 'NOT_TESTED' : 'REJECTED') : 'NOT_LISTED';
+    const out = { vessel: vName, l1: l1Info, engineStatus, engineDropped: engineStatus === 'REJECTED', engineReason: dropReason, engineScenario: engine?.scenario, engineMethod: engine?.method };
     out.vesselLimit = vesselLimitBlock(vessel, opts);
     try {
       if (opts.weatherScenario !== 'stress') {
@@ -278,6 +293,25 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       }
     } catch (e) { out.error = e.message; }
     out.routeNote = routeNote;
+    // Snapshot input + cuaca 3 jam untuk unduhan "Excel perhitungan" (layer2Excel) — disimpan di record log run ini
+    if (log?.attachExcel && out.sim) {
+      // Point-to-point > 1 lokasi: tiap unit kapal dedicated ke satu lokasi (horizonSimulator) → satu workbook per lokasi tujuan
+      // (1 unit, Terminal → lokasi → Terminal). Milk-run / hub-spoke: satu workbook untuk seluruh rute.
+      const parts = topology === 'point-to-point' && stops.length > 1
+        ? stops.map((s) => ({ key: `${vName} → ${s.name}`, common: { ...common, stops: [s] }, fleet: 1, p2p: { site: s.name, sites: stops.length, fleet: fleetSize } }))
+        : [{ key: vName, common, fleet: fleetSize, p2p: null }];
+      out.excelKeys = [];
+      const why = [];
+      for (const pt of parts) {
+        try {
+          const snap = require('../layer2Excel/snapshot').buildSnapshot({ vName, vessel, fleetSize: pt.fleet, topology, common: pt.common, out, opts, horizon, p2p: pt.p2p,
+            wxFactory: () => createWeatherProvider({ startDate: horizon.startDate, seed: `${runKey}`, window, series, monthlyHs }) });
+          if (snap.unsupported) why.push(snap.unsupported); else { log.attachExcel(pt.key, snap); out.excelKeys.push(pt.key); }
+        } catch (e) { why.push(`snapshot gagal: ${e.message}`); log.warn(`snapshot Excel ${pt.key} gagal: ${e.message}`); }
+      }
+      out.excelAvailable = out.excelKeys.length > 0;
+      if (why.length) out.excelNote = [...new Set(why)].join('; ');
+    }
     candidates.push(out);
     try { L2LOG.logCandidate(log, out, i, shortlist.length, { routeNote }); } catch (e) { log?.warn(`log kapal ${vName} gagal: ${e.message}`); }
     if (onProgress) onProgress({ index: i + 1, total: shortlist.length, vessel: vName, pass: out.sim?.pass });
@@ -288,20 +322,33 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
   const selected = passing[0]?.vessel || null;
   // payload ringan: playback penuh hanya untuk kandidat terpilih (atau kandidat pertama bila tidak ada yang lolos)
   const keepTrack = selected || candidates.find((c) => c.sim)?.vessel;
+  // Playback lengkap SEMUA kapal yang diuji → file log run (GET /layers/layer2-playback/:runId?vessel=...), bukan di respons
+  if (log?.attachPlayback) {
+    for (const c of candidates) {
+      if (!c.sim?.playback) continue;
+      const status = comparison.find((r) => r.vessel === c.vessel)?.l2?.status || null;
+      log.attachPlayback(c.vessel, {
+        vessel: c.vessel, status, passedLayer2: status === 'LOLOS L2', selected: c.vessel === selected, horizon, serviceLevelTarget: opts.serviceLevelTarget,
+        serviceLevel: c.sim.serviceLevel, keyEvents: c.sim.keyEvents, playback: c.sim.playback,
+        stress: c.stress?.playback ? { serviceLevel: c.stress.serviceLevel, keyEvents: c.stress.keyEvents, playback: c.stress.playback } : null,
+      });
+    }
+  }
   const results = candidates.map((c) => {
     // Payload ringan: playback hanya kandidat terpilih; untuk kapal lain milestone TOM hanya pada kunjungan tidak normal
     // (+3 pertama) dan event VWRM hanya pada leg tidak normal. Detail lengkap tetap ada di log Layer 2.
     const full = c.vessel === keepTrack;
     const strip = (s) => (s ? {
       ...s, playback: full ? s.playback : undefined,
-      tomCalls: full ? s.tomCalls : (s.tomCalls || []).map((x) => (x.status === 'BERHASIL' && x.n > 3 ? { ...x, milestones: undefined } : x)),
-      vwrmLegs: full ? s.vwrmLegs : (s.vwrmLegs || []).map((x) => (x.status === 'NORMAL' && x.n > 3 ? { ...x, events: undefined } : x)),
+      // deret per 3 jam (track leg / envSeries kunjungan) hanya di log; track leg sudah ada di playback kandidat terpilih
+      tomCalls: (s.tomCalls || []).map((x) => (full ? { ...x, envSeries: undefined } : x.status === 'BERHASIL' && x.n > 3 ? { ...x, milestones: undefined, envSeries: undefined } : { ...x, envSeries: undefined })),
+      vwrmLegs: (s.vwrmLegs || []).map((x) => (full ? { ...x, track: undefined } : x.status === 'NORMAL' && x.n > 3 ? { ...x, events: undefined, track: undefined } : { ...x, track: undefined })),
     } : s);
-    return { vessel: c.vessel, l1: c.l1, engineStatus: c.engineStatus, engineDropped: c.engineDropped, error: c.error, routeNote: c.routeNote, sim: strip(c.sim), stress: strip(c.stress), vesselLimit: c.vesselLimit || null };
+    return { vessel: c.vessel, l1: c.l1, engineStatus: c.engineStatus, engineDropped: c.engineDropped, error: c.error, routeNote: c.routeNote, excelAvailable: !!c.excelAvailable, excelKeys: c.excelKeys || (c.excelAvailable ? [c.vessel] : []), excelNote: c.excelNote || null, playbackAvailable: !!c.sim?.playback, sim: strip(c.sim), stress: strip(c.stress), vesselLimit: c.vesselLimit || null };
   });
   return {
-    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v11)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
-    exceedAction: opts.vwrmPolicy?.exceedAction || 'AUTO', exceedActionLabel: EXCEED_ACTION_LABEL, vesselLimitMode: opts.tomOptions.vesselLimits, vesselLimitRules: VWL.RULE_TEXT, tomLimitSource: tomLimitSource(), horizon, serviceLevelTarget: opts.serviceLevelTarget, tomOptions: opts.tomOptions, weatherScenario: opts.weatherScenario,
+    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v13)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
+    exceedAction: opts.vwrmPolicy?.exceedAction || 'AUTO', exceedActionLabel: opts.vwrmPolicy?.exceedActions ? { ...EXCEED_ACTION_LABEL, [opts.vwrmPolicy.exceedAction]: RSP.describe(opts.vwrmPolicy.exceedActions) } : EXCEED_ACTION_LABEL, vesselLimitMode: opts.tomOptions.vesselLimits, vesselLimitRules: VWL.RULE_TEXT, tomLimitSource: tomLimitSource(), horizon, serviceLevelTarget: opts.serviceLevelTarget, tomOptions: opts.tomOptions, weatherScenario: opts.weatherScenario,
     vwrmLimits, tomTable51: table51(), sources: sourceReport(getLimitSet), ocimfCatalog: ocimf.catalog(), comparison,
     vwrmPolicy: opts.vwrmPolicy, vwrmCatalog: { ...vwrmPolicy.catalog(), hsMaxValidation: require('./vesselHsMax').VALIDATION },
     weatherData: { requested: opts.weatherSource, copernicus: series ? series.describe() : null, error: seriesError, analogYear: opts.analogYear, climatologyFromDb: !!monthlyHs, forecastWindowHours: window?.hours || 0 }, passedVessels: passing.map((r) => r.vessel), selectedVessel: selected,
@@ -316,9 +363,19 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       'Pemeriksaan OCIMF STS 2022 (konfigurasi 23–24 LNGC–LNGC, hlm.70–74) untuk profil SBS bersifat indikatif: kapal desain 174.000 m³; tanpa arah haluan tertambat dievaluasi pada gelombang dari samping (BEAM_RISK, tidak menghentikan transfer).',
       'Batas SBS-S berlaku untuk domain Toscana SSLNG 5.000–9.000 m³ / LOA 95–120 m (Rev.01 §2.3 hlm.11–12); kapal di luar domain ditandai compatibility belum ada.',
       'Biaya L2 indikatif = biaya L1 ÷ fill rate; tidak menambah biaya BBM detour/shelter.',
-      'Awal horizon: tangki penerima penuh; kapasitas tangki dari input, storage RC Layer 1, atau estimasi siklus × gross_storage_pct.',
+      'Awal horizon: isi tangki penerima = filling_pct Layer 1 (atau layer2InitialFillPct); batas isi = filling_pct, heel = unpumpable_pct; kapasitas tangki dari input, storage RC Layer 1, atau estimasi siklus × gross_storage_pct.',
     ],
   };
 }
 
-module.exports = { runLayer2Operability, normalizeLayer2Options, validateLayer2Options, normalizeVwrmPolicy };
+/** Bentuk horizonPlayback (dipakai Layer 3 & endpoint playback per kapal) dari entri playback satu kapal. */
+function horizonPlaybackOf(e) {
+  if (!e?.playback) return null;
+  return {
+    vessel: e.vessel, horizon: e.horizon, serviceLevel: e.serviceLevel, serviceLevelTarget: e.serviceLevelTarget, passedLayer2: !!e.passedLayer2, status: e.status || null,
+    keyEvents: e.keyEvents, ...e.playback,
+    stress: e.stress?.playback ? { serviceLevel: e.stress.serviceLevel, keyEvents: e.stress.keyEvents, ...e.stress.playback } : null,
+  };
+}
+
+module.exports = { runLayer2Operability, normalizeLayer2Options, validateLayer2Options, normalizeVwrmPolicy, horizonPlaybackOf };

@@ -37,6 +37,8 @@ router.get('/layers/weather/cell', layersCtrl.weatherCell);
 router.get('/layers/vessel-weather-limits', layersCtrl.vesselWeatherLimits);
 router.get('/layers/layer2-log', layersCtrl.layer2Log);
 router.get('/layers/layer2-log/:runId', layersCtrl.layer2Log);
+router.get('/layers/layer2-excel/:runId', layersCtrl.layer2Excel);
+router.get('/layers/layer2-playback/:runId', layersCtrl.layer2Playback);
  
 // Sensitivity analysis (Tornado Chart)
 router.post('/sensitivity', runCtrl.runSensitivity);

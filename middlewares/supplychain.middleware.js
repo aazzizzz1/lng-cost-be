@@ -79,7 +79,9 @@ function validateSupplyChainInput(req, res, next) {
   if (b.vwrmOptions?.basis && !['LPP', 'CAPACITY'].includes(b.vwrmOptions.basis)) return res.status(400).json({ error: 'vwrmOptions.basis harus LPP atau CAPACITY' });
   if (b.vwrmOptions?.windAvoid && !['AVOID', 'REVIEW_ONLY'].includes(b.vwrmOptions.windAvoid)) return res.status(400).json({ error: 'vwrmOptions.windAvoid harus AVOID atau REVIEW_ONLY' });
   if (b.vwrmOptions?.hsLimitSource && !['ROL', 'HSMAX', 'MIN'].includes(b.vwrmOptions.hsLimitSource)) return res.status(400).json({ error: 'vwrmOptions.hsLimitSource harus ROL, HSMAX atau MIN' });
-  if (b.vwrmOptions?.exceedAction && !['AUTO', 'REROUTE', 'SHELTER', 'WAIT', 'MANEUVER'].includes(b.vwrmOptions.exceedAction)) return res.status(400).json({ error: 'vwrmOptions.exceedAction harus AUTO, REROUTE, SHELTER, WAIT atau MANEUVER' });
+  const exceedActions = b.vwrmOptions?.exceedActions;
+  if (exceedActions != null && !require('../services/layered/tom/exceedResponses').isValidList(exceedActions)) return res.status(400).json({ error: 'vwrmOptions.exceedActions harus berisi minimal satu dari REROUTE, WAIT, SHELTER, MANEUVER' });
+  if (exceedActions == null && b.vwrmOptions?.exceedAction && !['AUTO', 'REROUTE', 'SHELTER', 'WAIT', 'MANEUVER'].includes(b.vwrmOptions.exceedAction)) return res.status(400).json({ error: 'vwrmOptions.exceedAction harus AUTO, REROUTE, SHELTER, WAIT atau MANEUVER' });
   if (b.vwrmOptions?.maneuverSpeedFactor != null && !(Number(b.vwrmOptions.maneuverSpeedFactor) >= 0.2 && Number(b.vwrmOptions.maneuverSpeedFactor) <= 0.9)) return res.status(400).json({ error: 'vwrmOptions.maneuverSpeedFactor harus 0,2–0,9' });
   if (b.layer2MaxCandidates != null && b.layer2MaxCandidates !== 'ALL' && !(Number(b.layer2MaxCandidates) >= 1)) return res.status(400).json({ error: "layer2MaxCandidates harus 'ALL' atau angka ≥ 1" });
   if (b.vwrmOptions?.vesselLimits && !['AUTO', 'RULES'].includes(b.vwrmOptions.vesselLimits)) return res.status(400).json({ error: 'vwrmOptions.vesselLimits harus AUTO (batas per kapal bila ada) atau RULES (aturan saja)' });

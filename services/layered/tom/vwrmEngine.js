@@ -162,11 +162,11 @@ function simulateLeg(p) {
     const dt = ds / v;
     s += ds; t += dt;
     if (restricted) stats.restrictedH += dt; else stats.normalH += dt;
-    if (track.length === 0 || t - track[track.length - 1].tH >= 3 || s >= distNm) track.push({ tH: +t.toFixed(2), lat: +w.lat.toFixed(4), lon: +w.lon.toFixed(4), mode: restricted ? 'RESTRICTED' : rerouted ? 'REROUTE' : 'NORMAL', speedKt: +v.toFixed(2), hs: +w.hs.toFixed(2) });
+    if (track.length === 0 || t - track[track.length - 1].tH >= 3 || s >= distNm) track.push({ tH: +t.toFixed(2), lat: +w.lat.toFixed(4), lon: +w.lon.toFixed(4), mode: restricted ? 'RESTRICTED' : rerouted ? 'REROUTE' : 'NORMAL', speedKt: +v.toFixed(2), hs: +w.hs.toFixed(2), windKt: +w.windKt.toFixed(1) });
   }
   const nominalH = path.lengthNm / V0;
   return {
-    from: leg.from, to: leg.to, nm: +path.lengthNm.toFixed(1), sailedNm: +distNm.toFixed(1), startH, endH: +t.toFixed(2),
+    from: leg.from, to: leg.to, nm: +path.lengthNm.toFixed(1), sailedNm: +distNm.toFixed(1), startH, endH: +t.toFixed(2), endRawH: t,
     durationH: +(t - startH).toFixed(2), nominalH: +nominalH.toFixed(2), weatherExtraH: +Math.max(0, t - startH - nominalH).toFixed(2),
     stats: Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, +Number(v).toFixed(2)])), events, track, sizeClass: sizeClassOf(vessel.capacityM3),
   };
@@ -190,9 +190,10 @@ function simulateLegRev06(p) {
   //   SHELTER  — tanpa reroute; di laut berlindung/hold, di pelabuhan tunda berangkat
   //   WAIT     — tunda berangkat sampai window aman; bila tetap kena di laut → shelter
   //   MANEUVER — tanpa reroute/shelter: kurangi kecepatan & atur haluan ke ombak (heave-to), tetap bergerak (≠ 0 kn)
-  const act = ['AUTO', 'REROUTE', 'SHELTER', 'WAIT', 'MANEUVER'].includes(pol.exceedAction) ? pol.exceedAction : 'AUTO';
-  pol.allowReroute = pol.allowReroute && ['AUTO', 'REROUTE'].includes(act);
-  pol.allowShelter = pol.allowShelter && act !== 'MANEUVER';
+  // atau exceedActions = kumpulan respons yang dicentang pengguna; urutan pemilihan: lihat exceedResponses.js
+  const rsp = require('./exceedResponses').responsesFor(pol);
+  pol.allowReroute = pol.allowReroute && rsp.reroute;
+  pol.allowShelter = pol.allowShelter && rsp.shelter;
   const prof = P.profileFor(vessel, { basis: pol.basis });
   const hm = require('./vesselHsMax').vesselHsMax(vessel);
   // Aturan Rev.06 -> batas per kapal (VesselWeatherLimit, bila ada & vesselLimits AUTO) -> sumber Hs (ROL/HSMAX/MIN)
@@ -224,8 +225,8 @@ function simulateLegRev06(p) {
     const hsL = level === 'avoid' ? lim.hsAvoid : lim.hsWarn, wL = level === 'avoid' ? lim.windAvoidKt : lim.windWarnKt;
     const parts = [];
     if (isNum(w.hs) && w.hs >= hsL) parts.push(`Hs ${w.hs.toFixed(2)} m ≥ ${hsL} m`);
-    if (wL != null && isNum(w.windKt) && w.windKt >= wL) parts.push(`angin ${w.windKt.toFixed(0)} kn ≥ ${wL} kn`);
-    return parts.length ? parts.join(' & ') : `Hs ${isNum(w.hs) ? w.hs.toFixed(2) : '-'} m / angin ${isNum(w.windKt) ? w.windKt.toFixed(0) : '-'} kn`;
+    if (wL != null && isNum(w.windKt) && w.windKt >= wL) parts.push(`angin ${w.windKt.toFixed(1)} kn ≥ ${wL} kn`);
+    return parts.length ? parts.join(' & ') : `Hs ${isNum(w.hs) ? w.hs.toFixed(2) : '-'} m / angin ${isNum(w.windKt) ? w.windKt.toFixed(1) : '-'} kn`;
   };
   const zoneAt = (w, frac = 0) => P.zoneOf({ hs: w.hs, windKt: w.windKt, lim, speedLossFrac: frac });
   // Zona terburuk di depan (forecast lookahead) pada rute langsung / terlindung
@@ -243,8 +244,8 @@ function simulateLegRev06(p) {
   };
 
   // ── Belum berangkat: DEPART | REROUTE | WAIT_DEPARTURE ──
-  // SHELTER / MANEUVER: kapal berangkat sesuai jadwal dan menerapkan respons pilihan saat bertemu batas di laut.
-  if (lim && !['SHELTER', 'MANEUVER'].includes(act)) {
+  // Tanpa REROUTE & WAIT: kapal berangkat sesuai jadwal dan menerapkan respons pilihan saat bertemu batas di laut.
+  if (lim && (rsp.reroute || rsp.wait)) {
     const transitH = Math.min(48, distNm / V0);
     while (true) {
       const direct = aheadWorst(t, 0, V0, transitH, false);
@@ -257,6 +258,7 @@ function simulateLegRev06(p) {
         mark('REROUTE', alt.zone, w0, `Rute langsung Z3 (Hs ${direct.maxHs.toFixed(1)} m) → rute terlindung +${extra.toFixed(0)} NM`);
         break;
       }
+      if (!rsp.wait) { mark('DEPART', zoneAt(w0), w0, 'Rute langsung & terlindung Z3; tunda berangkat tidak dipilih — berangkat sesuai jadwal'); break; }
       if (stats.delayDepartureH >= o.maxDelayDepartureH) { mark('DEPART', 'Z4', w0, 'Batas tunggu berangkat tercapai — berangkat dengan contingency'); break; }
       mark('WAIT_DEPARTURE', 'Z3', w0, `Semua rute Z3 (Hs ${direct.maxHs.toFixed(1)} m ≥ avoid ${lim.hsAvoid} m)`);
       stats.delayDepartureH += 3; t += 3;
@@ -281,12 +283,13 @@ function simulateLegRev06(p) {
     }
     let zone = zoneAt(w);
     let maneuvering = false;
-    if (zone === 'Z3' && act === 'MANEUVER') {
+    const startManeuver = () => {
       // Manuver: haluan ke ombak, kecepatan diturunkan (tidak pernah 0 di laut terbuka — IMO A.893(21) §3.2.9)
       maneuvering = true;
       if (lastKey !== 'MANEUVER|Z3') stats.maneuvers++;
       mark('MANEUVER', 'Z3', w, `Hindari: ${trig(w, 'avoid')} — kurangi kecepatan ke ${Math.round(pol.maneuverSpeedFactor * 100)}% & atur haluan ke ombak`);
-    } else if (zone === 'Z3') {
+    };
+    if (zone === 'Z3') {
       if (pol.allowShelter) {
         stats.shelters++;
         mark('SEEK_SHELTER', 'Z3', w, `Hindari: ${trig(w, 'avoid')} — menuju shelter (${cls.shelterTransitHours} j)`);
@@ -300,12 +303,13 @@ function simulateLegRev06(p) {
         }
         t += cls.shelterTransitHours; held += cls.shelterTransitHours;
         stats.shelterH += held; zoneH.Z3 += held;
-        track.push({ tH: +t.toFixed(2), lat: +w.lat.toFixed(4), lon: +w.lon.toFixed(4), mode: 'SHELTER', speedKt: 0, hs: +w.hs.toFixed(2) });
+        track.push({ tH: +t.toFixed(2), lat: +w.lat.toFixed(4), lon: +w.lon.toFixed(4), sNm: +s.toFixed(1), mode: 'SHELTER', zone: 'Z3', speedKt: 0, hs: isNum(w.hs) ? +w.hs.toFixed(2) : null, windKt: isNum(w.windKt) ? +w.windKt.toFixed(1) : null, src: w.src, heldH: +held.toFixed(1) });
         w = eff(wxAt(t, s));
         mark('RESUME', zoneAt(w), w, `Weather window < warning ${lim.hsWarn} m selama ≥ 3 j (tinggal ${held.toFixed(1)} j)`);
         zone = zoneAt(w);
-        if (zone === 'Z3') zone = 'Z4';
-      } else zone = 'Z4';
+        if (zone === 'Z3') { if (rsp.maneuver) startManeuver(); else zone = 'Z4'; }
+      } else if (rsp.maneuver) startManeuver();
+      else zone = 'Z4';
     }
     let v = speedOf(vessel, isNum(w.hs) ? w.hs : 0, isNum(w.windKt) ? w.windKt : 0);
     if (!Number.isFinite(v) || v <= 0) v = V0 * 0.5;
@@ -318,17 +322,19 @@ function simulateLegRev06(p) {
     if (!maneuvering) mark(decision, zone, w, zone === 'Z4' ? 'Tidak ada alternatif yang terbukti layak — disrupsi dicatat' : zone === 'UNKNOWN' ? 'Data cuaca tidak tersedia' : zone === 'Z2' ? `Waspada: ${trig(w, 'warn')} — kecepatan dibatasi ${Math.round(pol.restrictSpeedFactor * 100)}%` : undefined);
     const ds = Math.min(distNm - s, v * o.stepH);
     const dt = ds / v;
+    // Rekam satu titik per slot 3 jam UTC (kondisi saat sampel diambil) → rincian per tanggal di log & playback
+    const lastTr = track[track.length - 1];
+    if (!lastTr || Math.floor(t / 3) > Math.floor(lastTr.tH / 3)) track.push({ tH: +t.toFixed(2), lat: +w.lat.toFixed(4), lon: +w.lon.toFixed(4), sNm: +s.toFixed(1), mode: maneuvering ? 'MANEUVER' : zone === 'Z2' ? 'RESTRICTED' : rerouted ? 'REROUTE' : 'NORMAL', zone, speedKt: +v.toFixed(2), hs: isNum(w.hs) ? +w.hs.toFixed(2) : null, windKt: isNum(w.windKt) ? +w.windKt.toFixed(1) : null, src: w.src });
     s += ds; t += dt;
     zoneH[zone] += dt;
     if (maneuvering) stats.maneuverH += dt; else if (zone === 'Z2') stats.restrictedH += dt; else stats.normalH += dt;
     if (zone === 'Z4') stats.contingencyH += dt;
     if (zone === 'UNKNOWN') stats.unknownH += dt;
-    if (track.length === 0 || t - track[track.length - 1].tH >= 3 || s >= distNm) track.push({ tH: +t.toFixed(2), lat: +w.lat.toFixed(4), lon: +w.lon.toFixed(4), mode: maneuvering ? 'MANEUVER' : zone === 'Z2' ? 'RESTRICTED' : rerouted ? 'REROUTE' : 'NORMAL', zone, speedKt: +v.toFixed(2), hs: isNum(w.hs) ? +w.hs.toFixed(2) : null });
   }
   zoneH.Z3 += stats.delayDepartureH;
   const nominalH = path.lengthNm / V0;
   return {
-    from: leg.from, to: leg.to, nm: +path.lengthNm.toFixed(1), sailedNm: +distNm.toFixed(1), startH, endH: +t.toFixed(2),
+    from: leg.from, to: leg.to, nm: +path.lengthNm.toFixed(1), sailedNm: +distNm.toFixed(1), startH, endH: +t.toFixed(2), endRawH: t,
     durationH: +(t - startH).toFixed(2), nominalH: +nominalH.toFixed(2), weatherExtraH: +Math.max(0, t - startH - nominalH).toFixed(2),
     stats: Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, +Number(v).toFixed(2)])), zoneH: Object.fromEntries(Object.entries(zoneH).map(([k, v]) => [k, +v.toFixed(2)])),
     events, track, sizeClass: sizeClassOf(vessel.capacityM3), policy: { mode: 'REV06', ...pol, profile: prof, limits: lim, hsMax: hm },

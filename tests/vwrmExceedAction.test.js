@@ -37,3 +37,42 @@ test('AUTO tetap memakai urutan Rev.06 (event tercatat dengan catatan)', () => {
   assert.ok(r.events.length > 0);
   assert.ok(r.events.every((e) => typeof e.tH === 'number'));
 });
+
+// ── exceedActions: beberapa respons dicentang sekaligus ──
+const runSet = (exceedActions, weather = storm) => simulateLeg({ vessel: ship(), leg, startH: 0, weather, policy: { mode: 'REV06', exceedActions } });
+const always = () => ({ wave: 9, windKt: 30, source: 'test' }); // Z3 di semua rute, termasuk rute terlindung
+
+test('Centang setara memberi hasil sama dengan exceedAction lama', () => {
+  for (const [old, set] of [['AUTO', ['REROUTE', 'WAIT', 'SHELTER']], ['SHELTER', ['SHELTER']], ['WAIT', ['SHELTER', 'WAIT']], ['MANEUVER', ['MANEUVER']]]) {
+    const a = run(old), b = runSet(set);
+    assert.deepStrictEqual(b.stats, a.stats, old);
+    assert.strictEqual(b.endH, a.endH, old);
+  }
+});
+
+test('Respons yang tidak dicentang tidak pernah dipakai', () => {
+  const r = runSet(['REROUTE'], always);
+  assert.strictEqual(r.stats.shelters, 0);
+  assert.strictEqual(r.stats.delayDepartureH, 0);
+  assert.strictEqual(r.stats.maneuverH, 0);
+  assert.ok(r.stats.contingencyH > 0, 'tanpa alternatif layak → contingency');
+  const m = runSet(['REROUTE', 'MANEUVER'], always);
+  assert.strictEqual(m.stats.shelters, 0);
+  assert.ok(m.stats.maneuverH > 0);
+  assert.strictEqual(m.stats.contingencyH, 0);
+});
+
+test('Angin saja melewati batas sudah memicu respons', () => {
+  const wind = (tH) => ({ wave: 0.8, windKt: tH > 6 && tH < 18 ? 60 : 8, source: 'test' });
+  assert.ok(runSet(['SHELTER'], wind).stats.shelters >= 1);
+  assert.ok(runSet(['MANEUVER'], wind).stats.maneuverH > 0);
+});
+
+test('normalizeVwrmPolicy: urutan centang tidak mengubah kebijakan; daftar tidak valid → AUTO', () => {
+  const { normalizeVwrmPolicy } = require('../services/layered/tom/layer2Operability');
+  const a = normalizeVwrmPolicy({ exceedActions: ['SHELTER', 'REROUTE'] });
+  assert.deepStrictEqual(a, normalizeVwrmPolicy({ exceedActions: ['REROUTE', 'SHELTER'] }));
+  assert.strictEqual(a.exceedAction, 'REROUTE+SHELTER');
+  assert.deepStrictEqual(normalizeVwrmPolicy(a), a, 'kebijakan hasil normalisasi dapat dikirim ulang');
+  assert.strictEqual(normalizeVwrmPolicy({ exceedActions: [] }).exceedAction, 'AUTO');
+});

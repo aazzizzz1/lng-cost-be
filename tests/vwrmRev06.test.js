@@ -87,7 +87,7 @@ function mockDb({ frames }) {
     weatherGridFrame: { groupBy: async () => [{ kind: 'history', _min: { timestamp: new Date('2020-01-01T00:00:00Z') }, _max: { timestamp: new Date('2025-12-31T21:00:00Z') }, _count: { _all: 1 } }, { kind: 'forecast', _min: { timestamp: new Date('2026-12-15T00:00:00Z') }, _max: { timestamp: new Date('2026-12-25T00:00:00Z') }, _count: { _all: 1 } }] },
     weatherForecast3h: { findMany: async () => [] },
     async $queryRawUnsafe(sql, from, to) {
-      const idx = [...sql.matchAll(/get_byte\("wave", (\d+)\) \+/g)].map((m) => Number(m[1]) / 2);
+      const idx = [...sql.matchAll(/get_byte\(w, (\d+)\) \+/g)].map((m) => Number(m[1]) / 2);
       const a = Date.parse(from), b = Date.parse(to);
       return frames.filter((f) => f.t >= a && f.t <= b).map((f) => {
         const row = { timestamp: new Date(f.t), kind: f.kind };
