@@ -32,7 +32,13 @@ function buildConfig(inp, weather) {
   if (Number.isFinite(Number(inp.v_transit_hs)) && inp.v_transit_hs !== '' && inp.v_transit_hs != null) {
     vessel.weatherLimit = { transitHsM: num(inp.v_transit_hs), transitWindKt: inp.v_transit_wind === '' || inp.v_transit_wind == null ? null : num(inp.v_transit_wind), vwrmProfile: inp.v_vwrm_profile || null, source: 'Layer2_Validasi_Excel' };
   }
-  const params = { filling_pct: num(inp.fill_pct, 0.98), unpumpable_pct: num(inp.unpump_pct, 0.05), maintenance_days: num(inp.maint_days, 10) };
+  const topoRaw = String(inp.topology || 'milk-run').toLowerCase();
+  const topology = topoRaw.includes('hub') ? 'hub-spoke' : topoRaw.includes('point') ? 'point-to-point' : 'milk-run';
+  // Parity Excel: untuk milk-run/P2P sheet rumus "Sim" TIDAK memodelkan BOR tangki (hanya BOG kapal/CBOG) →
+  // kunci storage_bor_pct_day = 0 agar KPI engine sama persis dengan rumus. Hub-spoke = engine-truth (belum ada
+  // rumus tandingan di workbook) → pakai nilai input apa adanya.
+  const storageBor = topology === 'hub-spoke' ? num(inp.storage_bor_pct_day, 0.04) : 0;
+  const params = { filling_pct: num(inp.fill_pct, 0.98), unpumpable_pct: num(inp.unpump_pct, 0.05), maintenance_days: num(inp.maint_days, 10), storage_bor_pct_day: storageBor };
   const fillMax = params.filling_pct;
   const locs = [0, 1, 2, 3].map((i) => ({
     name: String(loc('loc_name', i, `Lokasi ${i}`)), lat: num(loc('loc_lat', i, 0), 0), lon: num(loc('loc_lon', i, 0), 0),
@@ -83,9 +89,11 @@ function buildConfig(inp, weather) {
   const speedModel = (v, hs, windKt) => { const V = v.speedKnot || 14; return V * (1 - Math.min(0.6, 0.02 * hs * hs + 0.0004 * windKt * windKt)); };
 
   return {
-    meta: { K, days, startDate, NS, act, limMode },
+    meta: { K, days, startDate, NS, act, limMode, topology },
     cfg: {
-      horizonDays: days, startDate, params, serviceLevelTarget: num(inp.sl_target, 0.92), vessel, fleetSize: 1, topology: 'milk-run',
+      horizonDays: days, startDate, params, serviceLevelTarget: num(inp.sl_target, 0.92), vessel, fleetSize: 1, topology,
+      hub: topology === 'hub-spoke' ? (inp.hub_location ? { location: inp.hub_location } : true) : undefined,
+      warmupDays: num(inp.warmup_days, 0),
       terminal, stops, legs, weather: wx, tomOptions, vwrmPolicy, vwrmOptions: { lookaheadH: 12, stepH: 0.5, maxDelayDepartureH: 168 }, profileFor, speedModel, recordTrack: false,
     },
   };
@@ -113,11 +121,38 @@ function toRows(meta, sim) {
     ['tom_stopped_h', sim.tom.stoppedH], ['tom_restarts', sim.tom.restarts], ['tom_depwait_h', sim.tom.departureWaitH], ['tom_aborted', sim.tom.aborted],
     ['vwrm_hs_warn', sim.vwrm.policy?.limits?.hsWarn], ['vwrm_hs_avoid', sim.vwrm.policy?.limits?.hsAvoid], ['vwrm_wind_warn', sim.vwrm.policy?.limits?.windWarnKt], ['vwrm_wind_avoid', sim.vwrm.policy?.limits?.windAvoidKt ?? ''],
   ];
-  sim.sites.forEach((s, k) => kpi.push([`site${k + 1}_availability`, s.availability], [`site${k + 1}_stockout_h`, s.stockoutH], [`site${k + 1}_delivered_m3`, s.deliveredM3], [`site${k + 1}_calls`, s.calls]));
+  (sim.sites || []).forEach((s, k) => kpi.push([`site${k + 1}_availability`, s.availability], [`site${k + 1}_stockout_h`, s.stockoutH], [`site${k + 1}_delivered_m3`, s.deliveredM3], [`site${k + 1}_calls`, s.calls]));
+
+  // ── Output P0-P1 (engine-truth; muncul di Hasil_Kode & KPI) ─────────────────────────────────────────────────────────
+  const push = (k, v) => { if (v != null && (typeof v === 'string' || Number.isFinite(Number(v)))) kpi.push([k, typeof v === 'string' ? v : +Number(v).toFixed(4)]); };
+  push('topology', meta.topology);
+  push('pass', sim.pass ? 'LOLOS' : 'GAGAL');
+  if (Array.isArray(sim.passReasons) && sim.passReasons.length) push('pass_reasons', sim.passReasons.join('; '));
+  push('hub_spoke_modeled', sim.hubSpokeModeled === true ? 'YA' : sim.hubSpokeModeled === false ? 'TIDAK' : '');
+  const kp = sim.kpi || {};
+  for (const [k, kk] of [['energy_service_level', 'energyServiceLevel'], ['supply_availability', 'supplyAvailability'], ['trip_reliability', 'tripReliability'],
+    ['planned_trips', 'plannedTrips'], ['disrupted_trips', 'disruptedTrips'], ['unserved_energy_m3', 'unservedEnergyM3'], ['demand_energy_m3', 'demandEnergyM3'],
+    ['max_stockout_h', 'maxStockoutHours'], ['recovery_h', 'recoveryHours'], ['bor_storage_m3', 'borStorageM3'], ['bog_vessel_m3', 'bogVesselM3']]) push(k, kp[kk]);
+  const eb = sim.energyBalanceM3 || {};
+  for (const [k, kk] of [['eb_loaded_m3', 'loaded'], ['eb_delivered_m3', 'delivered'], ['eb_consumed_m3', 'consumed'], ['eb_bor_storage_m3', 'borStorage'],
+    ['eb_bog_vessel_m3', 'bogVessel'], ['eb_init_inv_m3', 'initialInventory'], ['eb_end_inv_m3', 'endInventory'], ['eb_cargo_onboard_end_m3', 'cargoOnboardEnd'],
+    ['eb_site_residual_m3', 'siteResidual'], ['eb_vessel_residual_m3', 'vesselResidual'], ['eb_system_residual_m3', 'systemResidual'],
+    ['eb_hub_mother_in_m3', 'hubMotherIn'], ['eb_hub_feeder_out_m3', 'hubFeederOut']]) push(k, eb[kk]);
+  const vv = sim.vwrmValidation || {};
+  for (const [k, kk] of [['vwrm_service_speed_kt', 'serviceSpeedKnot'], ['vwrm_realized_speed_kt', 'realizedSpeedKnot'], ['vwrm_speed_loss_pct', 'speedLossPct'],
+    ['vwrm_sailed_nm', 'totalSailedNm'], ['vwrm_nominal_nm', 'totalNominalNm'], ['vwrm_detour_nm', 'detourNm']]) push(k, vv[kk]);
+  const rs = sim.resilience || {};
+  for (const [k, kk] of [['resilience_index', 'index'], ['resilience_loss', 'loss'], ['resilience_recovery_h', 'recoveryH'], ['resilience_delta_ens_m3', 'deltaEnsM3']]) push(k, rs[kk]);
+  if (sim.hub) {
+    const h = sim.hub;
+    for (const [k, kk] of [['hub_name', 'name'], ['hub_storage_m3', 'storageM3'], ['hub_init_inv_m3', 'initialInventoryM3'], ['hub_end_inv_m3', 'endInventoryM3'], ['hub_min_inv_m3', 'minInventoryM3'],
+      ['hub_mother_in_m3', 'motherDeliveredM3'], ['hub_feeder_out_m3', 'feederLoadedM3'], ['hub_local_consumed_m3', 'localConsumedM3'], ['hub_stockout_h', 'stockoutH'],
+      ['hub_mother_count', 'motherCount'], ['hub_feeder_count', 'feederCount'], ['hub_feeder_vessel', 'feederVessel'], ['hub_feeder_cap_m3', 'feederCapacityM3']]) push(k, h[kk]);
+  }
   const calls = [['n', 'lokasi', 'peran', 'tiba_h', 'berangkat_h', 'durasi_h', 'nominal_h', 'tunda_cuaca_h', 'volume_m3', 'rencana_m3', 'stop', 'restart', 'status']];
-  for (const c of sim.tomCalls) calls.push([c.n, c.site, c.role === 'LOAD' ? 'MUAT' : 'BONGKAR', c.arrivalH, c.departAtH, c.portStayH, c.nominalH, c.weatherDelayH, c.volumeM3, c.plannedM3, c.stops, c.restarts, c.status]);
+  for (const c of sim.tomCalls || []) calls.push([c.n, c.site, c.role === 'LOAD' ? 'MUAT' : 'BONGKAR', c.arrivalH, c.departAtH, c.portStayH, c.nominalH, c.weatherDelayH, c.volumeM3, c.plannedM3, c.stops, c.restarts, c.status]);
   const legs = [['n', 'dari', 'ke', 'mulai_h', 'tiba_h', 'durasi_h', 'nominal_h', 'tambahan_h', 'jarak_nm', 'shelter_h', 'reroute_nm', 'tunda_brkt_h', 'dibatasi_h', 'manuver_h', 'status']];
-  for (const l of sim.vwrmLegs) legs.push([l.n, l.from, l.to, l.startH, l.endH, l.durationH, l.nominalH, l.extraH, l.sailedNm, l.stats.shelterH, l.stats.rerouteNm, l.stats.delayDepartureH, l.stats.restrictedH, l.stats.maneuverH, l.status]);
+  for (const l of sim.vwrmLegs || []) legs.push([l.n, l.from, l.to, l.startH, l.endH, l.durationH, l.nominalH, l.extraH, l.sailedNm, l.stats?.shelterH, l.stats?.rerouteNm, l.stats?.delayDepartureH, l.stats?.restrictedH, l.stats?.maneuverH, l.status]);
   const nRows = Math.max(kpi.length, calls.length, legs.length);
   const out = [];
   for (let i = 0; i < nRows; i++) {

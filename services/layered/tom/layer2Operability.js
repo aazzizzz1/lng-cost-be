@@ -49,6 +49,15 @@ function normalizeLayer2Options(body = {}) {
     rcVariantByLoc: body.rcVariantByLoc || {},
     pairCompatibility: body.pairCompatibility || {}, // { [vessel|location]: { restricted_departure_envelope, compatibility_study_id } }
     tankCapacityM3ByLoc: body.tankCapacityM3ByLoc || {},
+    // L2-06: jumlah berth/jetty per lokasi (membatasi operasi simultan). Bawaan 1 di engine bila tidak diisi.
+    berthsByLoc: body.berthsByLoc && typeof body.berthsByLoc === 'object' ? body.berthsByLoc : {},
+    // L2-10: profil demand pembangkit per lokasi (baseload/follower/peaker) atau global; null = konstan.
+    demandProfileByLoc: body.demandProfileByLoc && typeof body.demandProfileByLoc === 'object' ? body.demandProfileByLoc : {},
+    demandProfile: ['baseload', 'follower', 'peaker'].includes(body.demandProfile) ? body.demandProfile : null,
+    // L2-11: warm-up (hari) untuk menurunkan inventori awal dari periode sebelumnya (0 = pakai initialFillPct).
+    warmupDays: Number(body.layer2WarmupDays) > 0 ? Math.min(90, Math.floor(Number(body.layer2WarmupDays))) : 0,
+    // L2-01: kontrak data Hub-and-Spoke (opsional). Bila null, simulator H&S pakai auto-default (hub=storage terbesar, feeder≈35%).
+    hub: body.hub && typeof body.hub === 'object' ? body.hub : null,
     // Isi tangki penerima di awal horizon (fraksi kapasitas). Bawaan = filling_pct Layer 1 (98%).
     initialFillPct: Number(body.layer2InitialFillPct) > 0 && Number(body.layer2InitialFillPct) <= 1 ? Number(body.layer2InitialFillPct)
       : (Number(body.params?.filling_pct) > 0 && Number(body.params?.filling_pct) <= 1 ? Number(body.params.filling_pct) : 0.98),
@@ -255,6 +264,8 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
         siteCurrentMs: Number.isFinite(site?.detected?.currentKt) ? site.detected.currentKt * 0.514444 : undefined,
         headingDeg: Number.isFinite(Number(opts.berthHeadingByLoc[l.name])) && opts.berthHeadingByLoc[l.name] !== '' ? Number(opts.berthHeadingByLoc[l.name]) : undefined,
         fetchKm: Number(opts.fetchKmByLoc[l.name]) > 0 ? Number(opts.fetchKmByLoc[l.name]) : undefined,
+        demandProfile: opts.demandProfileByLoc[l.name] || opts.demandProfile || null, // L2-10
+        berths: Number(opts.berthsByLoc[l.name]) > 0 ? Number(opts.berthsByLoc[l.name]) : undefined, // L2-06
       };
     });
     // Jumlah kapal: dari nama armada engine ("3x Nama Kapal") bila ada, lalu numVessels input, P2P = satu kapal per lokasi.
@@ -267,6 +278,9 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       terminal: { name: terminalLoc.name, lat: terminalLoc.latitude, lon: terminalLoc.longitude, siteLevel: 'MS2' },
       stops, legs, params: p, serviceLevelTarget: opts.serviceLevelTarget, tomOptions: opts.tomOptions, vwrmLimits,
       vwrmPolicy: opts.vwrmPolicy.mode === 'REV06' ? opts.vwrmPolicy : null,
+      berthsByLoc: opts.berthsByLoc, // L2-06: kapasitas berth per lokasi (antrean multikapal)
+      warmupDays: opts.warmupDays, // L2-11: warm-up inventori awal
+      hub: opts.hub || undefined, // L2-01: kontrak hub (opsional) untuk topologi hub-spoke
     };
     // Status engine cuaca 3 jam: REJECTED hanya bila engine memberi evaluasi gagal untuk kapal ini. Kapal yang sekadar tidak
     // muncul di tabel re-run (re-run hanya memakai skenario/topologi utama) BUKAN gagal — ditandai NOT_LISTED (catatan).
@@ -317,9 +331,19 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     if (onProgress) onProgress({ index: i + 1, total: shortlist.length, vessel: vName, pass: out.sim?.pass });
   }
 
-  const comparison = buildComparison(candidates, opts.serviceLevelTarget);
-  const passing = comparison.filter((r) => r.l2.status === 'LOLOS L2').sort((a, b) => (a.l2.costUsdMmbtuIndicative ?? Infinity) - (b.l2.costUsdMmbtuIndicative ?? Infinity));
+  const comparison = buildComparison(candidates, opts.serviceLevelTarget, require('./layer2Cost').ratesFromParams(p));
+  // L2-16: peringkat memakai biaya AKTUAL; seri dipecah oleh skor disrupsi (kandidat paling sedikit gangguan diunggulkan).
+  const passing = comparison.filter((r) => r.l2.status === 'LOLOS L2').sort((a, b) =>
+    ((a.l2.costUsdMmbtuActual ?? a.l2.costUsdMmbtuIndicative ?? Infinity) - (b.l2.costUsdMmbtuActual ?? b.l2.costUsdMmbtuIndicative ?? Infinity))
+    || ((a.l2.disruptionScore ?? 0) - (b.l2.disruptionScore ?? 0)));
   const selected = passing[0]?.vessel || null;
+  // L2-17: audit trail & versioning — stempel versi engine, waktu run, dan hash input (reproducibility).
+  const inputDigest = {
+    startDate: horizon.startDate, days: horizon.days, target: opts.serviceLevelTarget, tomOptions: opts.tomOptions, vwrmPolicy: opts.vwrmPolicy,
+    berthsByLoc: opts.berthsByLoc, demandProfileByLoc: opts.demandProfileByLoc, demandProfile: opts.demandProfile, warmupDays: opts.warmupDays,
+    initialFillPct: opts.initialFillPct, tankCapacityM3ByLoc: opts.tankCapacityM3ByLoc, locations: [terminalLoc.name, ...stopLocs.map((l) => l.name)], demand: base.demand,
+  };
+  const inputHash = require('crypto').createHash('sha256').update(JSON.stringify(inputDigest)).digest('hex').slice(0, 16);
   // payload ringan: playback penuh hanya untuk kandidat terpilih (atau kandidat pertama bila tidak ada yang lolos)
   const keepTrack = selected || candidates.find((c) => c.sim)?.vessel;
   // Playback lengkap SEMUA kapal yang diuji → file log run (GET /layers/layer2-playback/:runId?vessel=...), bukan di respons
@@ -347,7 +371,11 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     return { vessel: c.vessel, l1: c.l1, engineStatus: c.engineStatus, engineDropped: c.engineDropped, error: c.error, routeNote: c.routeNote, excelAvailable: !!c.excelAvailable, excelKeys: c.excelKeys || (c.excelAvailable ? [c.vessel] : []), excelNote: c.excelNote || null, playbackAvailable: !!c.sim?.playback, sim: strip(c.sim), stress: strip(c.stress), vesselLimit: c.vesselLimit || null };
   });
   return {
-    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v13)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
+    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v14: audit P0-P1)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
+    // L2-17: audit trail & versioning untuk reproducibility penelitian.
+    audit: { engineVersion: 'Layer2 v14 (audit L2 P0-P1)', runAt: new Date().toISOString(), inputHash, nodeVersion: process.version, weatherSource: series ? 'copernicus-3h' : 'climatology', warmupDays: opts.warmupDays, storageBorPctDay: Number(p.storage_bor_pct_day ?? 0.04) },
+    // L2-14: kalibrasi TOM — sumber batas & proxy yang dipakai (assumedDataPct per kandidat di sim.tom.assumedDataPct).
+    tomCalibration: { limitSource: tomLimitSource(), tpProxy: opts.tomOptions.tpProxy, missingPolicy: opts.tomOptions.missingPolicy, unknownPolicy: opts.tomOptions.unknownPolicy, note: 'Batas TOM per profil/aktivitas/fase (Rev.03.1); START=AND, STOP=OR, missing≠PASS. Proxy Tp/current/visibility dipakai bila data Copernicus hanya Hs & angin.' },
     exceedAction: opts.vwrmPolicy?.exceedAction || 'AUTO', exceedActionLabel: opts.vwrmPolicy?.exceedActions ? { ...EXCEED_ACTION_LABEL, [opts.vwrmPolicy.exceedAction]: RSP.describe(opts.vwrmPolicy.exceedActions) } : EXCEED_ACTION_LABEL, vesselLimitMode: opts.tomOptions.vesselLimits, vesselLimitRules: VWL.RULE_TEXT, tomLimitSource: tomLimitSource(), horizon, serviceLevelTarget: opts.serviceLevelTarget, tomOptions: opts.tomOptions, weatherScenario: opts.weatherScenario,
     vwrmLimits, tomTable51: table51(), sources: sourceReport(getLimitSet), ocimfCatalog: ocimf.catalog(), comparison,
     vwrmPolicy: opts.vwrmPolicy, vwrmCatalog: { ...vwrmPolicy.catalog(), hsMaxValidation: require('./vesselHsMax').VALIDATION },

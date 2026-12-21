@@ -5,11 +5,26 @@
  * KODE, PENJELASAN (kenapa) dan REKOMENDASI (bagaimana memperbaikinya).
  */
 
+const { reconcileLayer2Cost } = require('./layer2Cost');
 const pct = (v) => `${(v * 100).toFixed(1)}%`;
+
+/** L2-09: bila sim tidak lulus (keputusan tunggal) tapi diagnose tidak memuat FAIL (mis. compatibility HOLD), sintesis alasan FAIL untuk tampilan. */
+function passReasonFailure(s) {
+  const r = (s.passReasons || [])[0];
+  const map = {
+    SERVICE_LEVEL_BELOW_TARGET: { code: 'L2-SERVICE-LEVEL', layer: 'Inventori', why: `Service level (availability) ${pct(s.serviceLevel)} di bawah target.` },
+    COMPATIBILITY_HOLD: { code: 'L2-TOM-COMPATIBILITY', layer: 'TOM (profil)', why: 'Compatibility kapal–terminal UNKNOWN dengan kebijakan HOLD → port call ditahan.' },
+    PORT_CALL_ABORTED: { code: 'L2-TOM-ABORT', layer: 'TOM (port)', why: `Ada ${s.tom?.aborted || 0} port call aborted (compatibility/window cuaca).` },
+  };
+  const m = map[r];
+  return m ? { ...m, severity: 'FAIL' } : null;
+}
 
 function diagnose(sim, { engineDropped, engineReason, engineStatus, engineScenario, engineMethod, l1, target }) {
   const f = [];
   const H = sim.horizon.hours;
+  // L2-01: Hub-and-Spoke yang belum dimodelkan fisik (dijalankan sebagai milk-run) tidak sah untuk menguji resilience H&S.
+  if (sim.hubSpokeModeled === false) f.push({ code: 'L2-TOPOLOGY-HS', layer: 'Topologi (H&S)', severity: 'WARN', why: 'Hub-and-Spoke belum dimodelkan secara fisik — run ini memakai mekanisme milk-run (mother vessel tunggal); transshipment & inventori hub tidak dimodelkan, sehingga hasil tidak sah untuk menguji hipotesis resilience H&S (H2).', how: 'Definisikan kontrak hub (lokasi, storage hub, spec & jumlah feeder) agar simulator mother→hub→feeder dijalankan.' });
   if (engineStatus === 'NOT_LISTED') f.push({ code: 'L2-ENGINE-NOT-LISTED', layer: 'Engine cuaca 3 jam', severity: 'WARN', why: `Kapal tidak muncul di tabel re-run engine dengan cuaca 3 jam (re-run hanya memakai skenario ${engineScenario || 'utama'} · ${engineMethod || '-'}; kandidat ini berasal dari ${l1?.sc || '-'} · ${l1?.topology || '-'}). Engine tidak memberi alasan penolakan, jadi kapal tidak dianggap gagal.`, how: 'Untuk kepastian, jalankan Layer 2 dengan skenario/topologi kandidat ini sebagai skenario utama (input skenario) atau batasi armada ke kapal ini.' });
   if (engineStatus === 'NOT_TESTED') f.push({ code: 'L2-ENGINE-NOT-TESTED', layer: 'Engine cuaca 3 jam', severity: 'WARN', why: `Engine cuaca 3 jam tidak menguji kapal ini (${engineReason || 'kuota kapal layak engine sudah terpenuhi'}). Ini bukan penolakan; kelayakan diputuskan oleh simulasi horizon VWRM + TOM + inventori di bawah.`, how: 'Bila perlu kepastian draft/UKC dari engine, batasi armada ke kapal ini lalu jalankan ulang.' });
   if (engineDropped) f.push({ code: 'L2-ENGINE-WEATHER', layer: 'Engine cuaca 3 jam', severity: 'FAIL', why: engineReason || 'Kapal tidak lolos run ulang engine Layer 1 dengan jendela cuaca 3 jam (draft/UKC, speed loss atau jetty).', how: 'Periksa draft vs kedalaman berth/rute (UKC), pilih kapal dengan draft lebih kecil atau ubah RC/lokasi berth.' });
@@ -51,13 +66,16 @@ function diagnose(sim, { engineDropped, engineReason, engineStatus, engineScenar
 /**
  * @param {Array} candidates  [{ vessel, l1: {rank, costUsdMmbtu, sc, topology, primary}, sim, engineDropped, engineReason }]
  */
-function buildComparison(candidates, target) {
+function buildComparison(candidates, target, costRates = {}) {
   return candidates.map((c) => {
     const s = c.sim;
     const failures = s ? diagnose(s, { engineDropped: c.engineDropped, engineReason: c.engineReason, engineStatus: c.engineStatus, engineScenario: c.engineScenario, engineMethod: c.engineMethod, l1: c.l1, target }) : [{ code: 'L2-SIM-ERROR', layer: 'Simulasi', severity: 'FAIL', why: c.error || 'Simulasi gagal', how: 'Periksa data kapal/lokasi.' }];
-    const hardFail = failures.some((f) => f.severity === 'FAIL');
+    // L2-09: verdikt operasional memakai keputusan TUNGGAL sim.pass (evaluatePass) + drop engine cuaca L1,
+    // sehingga aplikasi, Excel (sim.pass) dan tabel komparasi tidak pernah berbeda status.
+    const opFail = s ? !s.pass : true;
+    const hardFail = opFail || !!c.engineDropped;
     const warn = failures.some((f) => f.severity === 'WARN');
-    const main = failures.find((f) => f.severity === 'FAIL') || failures.find((f) => f.severity === 'WARN') || null;
+    const main = failures.find((f) => f.severity === 'FAIL') || (hardFail && s && !s.pass ? passReasonFailure(s) : null) || failures.find((f) => f.severity === 'WARN') || null;
     const fill = s?.fillRate || 0;
     return {
       vessel: c.vessel,
@@ -66,6 +84,8 @@ function buildComparison(candidates, target) {
         status: hardFail ? 'GAGAL L2' : 'LOLOS L2', verdict: hardFail ? 'GAGAL' : warn ? 'LOLOS_CATATAN' : 'LOLOS',
         mainReason: main ? { code: main.code, severity: main.severity, layer: main.layer, why: main.why } : null,
         engineStatus: c.engineStatus || 'NOT_RUN', serviceLevel: s.serviceLevel, fillRate: s.fillRate, vesselAvailability: s.vesselAvailability,
+        // KPI proposal (L2-07/08): service level energi (pers. 4), ketersediaan pasokan (A_i), trip reliability (pers. 5)
+        energyServiceLevel: s.kpi?.energyServiceLevel ?? s.fillRate, supplyAvailability: s.kpi?.supplyAvailability ?? s.serviceLevel, tripReliability: s.kpi?.tripReliability ?? null,
         stockoutDays: +s.sites.reduce((a, x) => a + x.stockoutDays, 0).toFixed(2), trips: s.trips, sizeClass: s.sizeClass,
         tomProfiles: [...new Set(s.sites.map((x) => `${x.profileId}${x.compatibility !== 'PASS' ? '*' : ''}`))].join(', '),
         tomWaitH: +(s.tom.waitBerthH + s.tom.waitConnectH + s.tom.departureWaitH).toFixed(1), cargoStops: s.tom.stops, aborts: s.tom.aborted,
@@ -73,8 +93,10 @@ function buildComparison(candidates, target) {
         vwrmProfile: s.vwrm.policy?.profile ? `${s.vwrm.policy.profile.profileId}${s.vwrm.policy.profile.changedFromRev06 ? '*' : ''}` : s.sizeClass,
         waitDepartureH: s.vwrm.delayDepartureH, contingencyH: s.vwrm.contingencyH || 0,
         copernicusPct: (() => { const b = s.weather?.stats?.bySource; if (!b) return null; const tot = Object.values(b).reduce((x, y) => x + y, 0) || 1; return +(Object.entries(b).filter(([k]) => k.startsWith('copernicus')).reduce((x, [, v]) => x + v, 0) / tot).toFixed(3); })(),
-        // Indikatif: biaya tetap per tahun tersebar ke volume yang benar-benar tersalurkan
-        costUsdMmbtuIndicative: c.l1.costUsdMmbtu && fill > 0 ? +(c.l1.costUsdMmbtu / fill).toFixed(4) : null,
+        // L2-16: rekonsiliasi biaya aktual (komponen + skor disrupsi). Indikatif tetap dipertahankan untuk kontinuitas.
+        ...(() => { const cst = reconcileLayer2Cost({ costL1UsdMmbtu: c.l1.costUsdMmbtu, fillRate: fill, sim: s, rates: costRates }); return { costUsdMmbtuIndicative: cst.costUsdMmbtuBase, costUsdMmbtuActual: cst.costUsdMmbtuActual, costBasis: cst.basis, costComponents: cst.components, disruptionScore: cst.disruptionScore }; })(),
+        // L2-15: resilience/recovery (dalam run + perbandingan nominal vs stress bila dijalankan)
+        resilience: (() => { const bs = s.kpi, st = c.stress?.kpi; const base = { maxStockoutHours: s.resilience?.maxStockoutHours ?? bs.maxStockoutHours, recoveryHours: s.resilience?.recoveryHours ?? bs.recoveryHours }; if (!st) return base; return { ...base, stressServiceLevel: st.energyServiceLevel, resilienceLoss: +(bs.energyServiceLevel - st.energyServiceLevel).toFixed(4), resilienceIndex: bs.energyServiceLevel > 0 ? +(st.energyServiceLevel / bs.energyServiceLevel).toFixed(4) : null, deltaUnservedEnergyM3: Math.round((st.unservedEnergyM3 || 0) - (bs.unservedEnergyM3 || 0)), stressRecoveryHours: c.stress.resilience?.recoveryHours ?? null }; })(),
       } : { status: 'GAGAL L2', verdict: 'GAGAL', mainReason: failures[0] ? { code: failures[0].code, severity: 'FAIL', layer: failures[0].layer, why: failures[0].why } : null },
       failures,
       transition: hardFail ? `L1 ✓ → L2 ✗ (${failures.filter((f) => f.severity === 'FAIL').map((f) => f.code).join(', ')})` : 'L1 ✓ → L2 ✓',

@@ -165,6 +165,26 @@ function logCandidate(log, out, i, total, extra = {}) {
     const t = sim.tom || {};
     log.kv('TOM total', `${t.calls} call · tunggu berthing ${n(t.waitBerthH, 1)} j · tunggu connect ${n(t.waitConnectH, 1)} j · cargo stop ${t.stops}× ${n(t.stoppedH, 1)} j · restart ${t.restarts} · tunggu berangkat ${n(t.departureWaitH, 1)} j · aborted ${t.aborted}`);
 
+    // ── Output P0-P1 (topologi, KPI proposal, neraca energi, validasi VWRM, resilience, hub) ──
+    if (label === 'NOMINAL') {
+      log.kv('Topologi', `${sim.topologyRequested || sim.topology || '-'}${sim.hubSpokeModeled != null ? ` · hub-spoke fisik ${sim.hubSpokeModeled ? 'YA' : 'TIDAK'}` : ''}`);
+      if (Array.isArray(sim.passReasons) && sim.passReasons.length) log.warn(`Alasan tidak lolos: ${sim.passReasons.join('; ')}`);
+      const kp = sim.kpi || {};
+      if (kp.energyServiceLevel != null) log.calc('KPI proposal', 'energy SL (eq.4) / availability Aᵢ / trip reliability (eq.5)', `${n(kp.energyServiceLevel * 100, 2)}% / ${n(kp.supplyAvailability * 100, 2)}% / ${n(kp.tripReliability * 100, 2)}%`);
+      if (kp.plannedTrips != null) log.kv('Trip', `direncanakan ${kp.plannedTrips} · terganggu ${kp.disruptedTrips} · stockout maks ${n(kp.maxStockoutHours, 1)} j · pemulihan ${n(kp.recoveryHours, 1)} j`);
+      const eb = sim.energyBalanceM3;
+      if (eb) {
+        const resid = eb.systemResidual != null ? `residual sistem ${n(eb.systemResidual, 1)} m³` : `residual lokasi ${n(eb.siteResidual, 1)} · kapal ${n(eb.vesselResidual, 1)} m³`;
+        log.calc('Neraca energi (m³)', `pasokan ${n(eb.loaded, 0)} + inv awal ${n(eb.initialInventory, 0)} = konsumsi ${n(eb.consumed, 0)} + BOR tangki ${n(eb.borStorage, 0)} + BOG kapal ${n(eb.bogVessel, 0)} + inv akhir ${n(eb.endInventory, 0)} + onboard ${n(eb.cargoOnboardEnd, 0)}`, `${resid} (≈0 = konservatif)`);
+      }
+      const vv = sim.vwrmValidation;
+      if (vv) log.calc('Validasi VWRM', `kecepatan dinas ${n(vv.serviceSpeedKnot, 2)} → realisasi ${n(vv.realizedSpeedKnot, 2)} kn`, `speed loss ${n(vv.speedLossPct, 2)}% · dilayari ${n(vv.totalSailedNm, 0)} / nominal ${n(vv.totalNominalNm, 0)} NM · detour ${n(vv.detourNm, 0)} NM`);
+    }
+    const rs = sim.resilience;
+    if (rs && label === 'STRESS') log.calc('Resilience (stress)', 'indeks / kehilangan / pemulihan', `${n(rs.index, 3)} / ${n(rs.loss, 3)} / ${n(rs.recoveryH, 1)} j · Δ energi tak terlayani ${n(rs.deltaEnsM3, 0)} m³`);
+    const hub = sim.hub;
+    if (hub) log.kv(`Hub ${hub.name || ''}`, `storage ${n(hub.storageM3, 0)} m³ · inv akhir ${n(hub.endInventoryM3, 0)} · min ${n(hub.minInventoryM3, 0)} · masuk mother ${n(hub.motherDeliveredM3, 0)} m³ · keluar feeder ${n(hub.feederLoadedM3, 0)} m³ · mother ${hub.motherCount ?? '-'}/feeder ${hub.feederCount ?? '-'} (${hub.feederVessel || '-'}) · stockout ${n(hub.stockoutH, 1)} j`);
+
     // ── VWRM per leg: terminal = tidak normal + 2 pertama; file = semua leg + deret per slot 3 jam ──
     const legs = sim.vwrmLegs || [];
     const shownLegs = new Set((FULL ? legs : legs.filter((l) => l.status !== 'NORMAL' || l.n <= 2)).map((l) => l.n));

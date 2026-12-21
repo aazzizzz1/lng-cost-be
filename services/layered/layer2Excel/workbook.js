@@ -26,7 +26,7 @@ const POINT_LABEL = ['L0', 'L1', 'L2', 'L3', 'S01', 'S12', 'S23', 'SR'];
  *   codeRows : baris Hasil_Kode (validationRun.toRows) · app: ringkasan hasil aplikasi (opsional) · meta: { runId, vessel, createdAt, notes[] }
  *   refs     : konstanta kode (snapshot.codeConstants()) · nSim: baris trace (opsional)
  */
-function buildWorkbook({ input, weather, codeRows, app, meta = {}, refs, nSim }) {
+function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nSim }) {
   const wb = new Workbook();
   if (input.vw_rr == null) input = { ...input, ...require('../tom/exceedResponses').toInput({ exceedAction: input.vw_action }) }; // snapshot lama
   const H = Number(input.horizon_days) * 24 || 4368;
@@ -573,6 +573,51 @@ function buildWorkbook({ input, weather, codeRows, app, meta = {}, refs, nSim })
     K(`site${k}_delivered_m3`, `Diterima L${k} (m³)`, `IF(${k}<=p_K,${lastv(`IDL${k}`)},"")`, '', '#,##0');
     K(`site${k}_calls`, `Bongkar L${k} (kali)`, `IF(${k}<=p_K,COUNTIFS(s_DEC,"CE_U",s_P,${k}),"")`);
   }
+  // ── Hasil engine P0-P1 (ikut topologi asli; nilai dari Hasil_Kode, belum ada rumus tandingan non-milk-run) ──
+  // KE = baris nilai engine murni (dari Hasil_Kode). TIDAK masuk KROWS: belum ada rumus tandingan di Sim,
+  // jadi tidak diikutkan pada parity Pembanding (menghindari #NAME? pada named range o_<key> yang tak dibuat).
+  const KE = (key, label, note = '', fmt = null) => {
+    const v = codeKpi.get(key);
+    if (v === undefined || v === '' || v == null) return;
+    wk.set(kr, 1, key, ST.KEY).set(kr, 2, label)
+      .set(kr, 3, { f: `IFERROR(INDEX(h_KPIV,MATCH("${key}",h_KPIK,0)),"")`, v }, sty({ b: true, border: true }, fmt))
+      .set(kr, 4, note, ST.S);
+    kr += 1;
+  };
+  Ksec('Hasil engine P0-P1 (ikut topologi; nilai = Hasil_Kode)');
+  KE('topology', 'Topologi dijalankan', 'milk-run / point-to-point / hub-spoke');
+  KE('hub_spoke_modeled', 'Hub-spoke dimodelkan fisik', 'YA = mother→hub→feeder');
+  KE('pass_reasons', 'Alasan tidak lolos', 'kosong = lolos');
+  KE('energy_service_level', 'Energy service level (eq.4)', 'energi tersalur / permintaan', '0.00%');
+  KE('supply_availability', 'Supply availability Aᵢ (eq.ketersediaan)', '', '0.00%');
+  KE('trip_reliability', 'Trip reliability (eq.5)', 'trip berhasil / trip direncanakan', '0.00%');
+  KE('planned_trips', 'Trip direncanakan'); KE('disrupted_trips', 'Trip terganggu');
+  KE('max_stockout_h', 'Stockout maksimum (j)', '', '0.0'); KE('recovery_h', 'Durasi pemulihan (j)', '', '0.0');
+  Ksec('Neraca energi (m³) — konservasi massa');
+  KE('eb_loaded_m3', 'Dimuat', '', '#,##0'); KE('eb_delivered_m3', 'Tersalur ke tangki', '', '#,##0');
+  KE('eb_consumed_m3', 'Dikonsumsi lokasi', '', '#,##0'); KE('eb_bor_storage_m3', 'BOR tangki storage', '', '#,##0');
+  KE('eb_bog_vessel_m3', 'BOG kapal', '', '#,##0'); KE('eb_init_inv_m3', 'Inventori awal', '', '#,##0');
+  KE('eb_end_inv_m3', 'Inventori akhir', '', '#,##0'); KE('eb_cargo_onboard_end_m3', 'Kargo di kapal akhir', '', '#,##0');
+  KE('eb_site_residual_m3', 'Residual neraca lokasi', '≈ 0 bila konservatif', '#,##0.0'); KE('eb_vessel_residual_m3', 'Residual neraca kapal', '≈ 0 bila konservatif', '#,##0.0');
+  KE('eb_system_residual_m3', 'Residual neraca sistem (hub-spoke)', '≈ 0 bila konservatif', '#,##0.0');
+  KE('eb_hub_mother_in_m3', 'Hub: masuk dari mother', '', '#,##0'); KE('eb_hub_feeder_out_m3', 'Hub: keluar ke feeder', '', '#,##0');
+  Ksec('Validasi VWRM');
+  KE('vwrm_service_speed_kt', 'Kecepatan dinas (kn)', '', '0.00'); KE('vwrm_realized_speed_kt', 'Kecepatan realisasi (kn)', '', '0.00');
+  KE('vwrm_speed_loss_pct', 'Speed loss (%)', '', '0.00'); KE('vwrm_sailed_nm', 'Jarak dilayari total (NM)', '', '#,##0');
+  KE('vwrm_nominal_nm', 'Jarak nominal total (NM)', '', '#,##0'); KE('vwrm_detour_nm', 'Detour total (NM)', '', '#,##0');
+  Ksec('Resilience (nominal vs stress)');
+  KE('resilience_index', 'Indeks resilience', '', '0.000'); KE('resilience_loss', 'Kehilangan resilience', '', '0.000');
+  KE('resilience_recovery_h', 'Pemulihan (j)', '', '0.0'); KE('resilience_delta_ens_m3', 'Δ energi tak terlayani (m³)', '', '#,##0');
+  if (codeKpi.has('hub_name') || codeKpi.has('hub_storage_m3')) {
+    Ksec('Hub (hanya topologi hub-spoke)');
+    KE('hub_name', 'Lokasi hub'); KE('hub_storage_m3', 'Kapasitas storage hub (m³)', '', '#,##0');
+    KE('hub_init_inv_m3', 'Inventori hub awal (m³)', '', '#,##0'); KE('hub_end_inv_m3', 'Inventori hub akhir (m³)', '', '#,##0');
+    KE('hub_min_inv_m3', 'Inventori hub minimum (m³)', '', '#,##0'); KE('hub_stockout_h', 'Stockout hub (j)', '', '0.0');
+    KE('hub_mother_in_m3', 'Masuk dari mother (m³)', '', '#,##0'); KE('hub_feeder_out_m3', 'Keluar ke feeder (m³)', '', '#,##0');
+    KE('hub_local_consumed_m3', 'Konsumsi lokal hub (m³)', '', '#,##0');
+    KE('hub_mother_count', 'Jumlah mother'); KE('hub_feeder_count', 'Jumlah feeder');
+    KE('hub_feeder_vessel', 'Kapal feeder'); KE('hub_feeder_cap_m3', 'Kapasitas feeder (m³)', '', '#,##0');
+  }
   wk.freeze(4, 1);
 
   // ════════════════ Hasil_Kode ════════════════
@@ -658,6 +703,31 @@ function buildWorkbook({ input, weather, codeRows, app, meta = {}, refs, nSim })
     ['Indikator', 'Nilai', 'Catatan'].forEach((h, k) => hdr(wa, 4, 1 + k, h));
     let ar = 5;
     for (const [k, v, note] of app) { wa.set(ar, 1, k).set(ar, 2, v ?? '', typeof v === 'number' && Math.abs(v) <= 1 && /level|rate|availability/i.test(k) ? { fmt: '0.00%' } : null).set(ar, 3, note || '', ST.S); ar += 1; }
+  }
+
+  // ════════════════ Hub_Inventori (hanya topologi hub-spoke) — inventori hub per hari dari engine ════════════════
+  const topo = String(input.topology || '').toLowerCase();
+  if (topo.includes('hub') && sim && sim.hub && Array.isArray(sim.hub.daily) && sim.hub.daily.length) {
+    const hh = sim.hub;
+    const whub = wb.sheet('Hub_Inventori');
+    whub.set(1, 1, `INVENTORI HUB PER HARI — ${hh.name || 'Hub'} (engine hub-spoke fisik mother→hub→feeder)`, ST.T);
+    whub.set(2, 1, `Storage ${Math.round(hh.storageM3 || 0).toLocaleString('id-ID')} m³ · heel ${Math.round(hh.heelM3Floor ?? hh.heelM3 ?? 0).toLocaleString('id-ID')} m³ · masuk dari mother ${Math.round(hh.motherDeliveredM3 || 0).toLocaleString('id-ID')} m³ · keluar ke feeder ${Math.round(hh.feederLoadedM3 || 0).toLocaleString('id-ID')} m³ · mother ${hh.motherCount}/feeder ${hh.feederCount} (${hh.feederVessel || '-'}).`, { ...ST.S, wrap: true });
+    whub.set(3, 1, 'Nilai = keluaran engine (bukan rumus): inventori hub menyangga satelit saat pasokan mother terganggu. Trace rumus feeder hub⇄satelit menyusul di versi berikutnya.', { ...ST.S, color: 'C00000', wrap: true });
+    whub.merge('A2:F2'); whub.merge('A3:F3'); whub.height(2, 30); whub.height(3, 28);
+    ['Hari', 'Tanggal', 'Inventori akhir (m³)', 'Inventori minimum (m³)', 'Stockout (j)', 'Kapasitas (m³)'].forEach((h, k) => hdr(whub, 5, 1 + k, h, k === 1 ? 16 : 18));
+    const cap = Math.round(hh.maxM3 || hh.storageM3 || 0);
+    hh.daily.forEach((d, i) => {
+      const rw = 6 + i;
+      whub.set(rw, 1, d.day).set(rw, 2, { f: `p_START+${d.day}` }, { fmt: 'yyyy-mm-dd' })
+        .set(rw, 3, Math.round(d.endM3), { color: '0000FF', fmt: '#,##0' })
+        .set(rw, 4, Math.round(d.minM3), { fmt: '#,##0' })
+        .set(rw, 5, +Number(d.stockoutH || 0).toFixed(2), { fmt: '0.00' })
+        .set(rw, 6, cap, ST.S);
+    });
+    const lastRw = 5 + hh.daily.length;
+    whub.set(lastRw + 2, 1, 'Inventori hub akhir (engine)', ST.B).set(lastRw + 2, 3, Math.round(hh.endInventoryM3 || 0), { ...ST.B, fmt: '#,##0' });
+    whub.set(lastRw + 3, 1, 'Inventori hub minimum (engine)', ST.B).set(lastRw + 3, 3, Math.round(hh.minInventoryM3 || 0), { ...ST.B, fmt: '#,##0' });
+    whub.freeze(6, 3);
   }
 
   // ════════════════ Petunjuk ════════════════

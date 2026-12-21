@@ -63,8 +63,14 @@ function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFact
   const pol = opts.vwrmPolicy || {};
   const tom = opts.tomOptions || {};
   const pad4 = (arr, fill) => [0, 1, 2, 3].map((i) => (arr[i] === undefined ? fill : arr[i]));
+  const hub = common.hub || opts.hub || null;
   const input = {
     start_date: horizon.startDate, horizon_days: horizon.days, sl_target: opts.serviceLevelTarget,
+    topology: topology || 'milk-run',
+    hub_location: hub?.location || hub?.name || null,
+    storage_bor_pct_day: Number(p.storage_bor_pct_day ?? 0.04),
+    warmup_days: Number(opts.warmupDays ?? common.warmupDays ?? 0),
+    demand_profile: pad4([null, ...stops.map((s) => s.demandProfile || null)], null),
     v_name: vName, v_cap: Number(vessel.capacityM3) || 0, v_speed: Number(vessel.speedKnot) || 14, v_rate: Number(vessel.transferRateM3H) || null, v_bor: Number(vessel.borPctDay) || 0.15,
     v_lpp: P.lppOf(vessel).lpp || null, v_limits_mode: pol.vesselLimits === 'RULES' ? 'RULES' : 'AUTO',
     v_transit_hs: Number.isFinite(wl?.transitHsM) ? wl.transitHsM : null, v_transit_wind: Number.isFinite(wl?.transitWindKt) ? wl.transitWindKt : null, v_vwrm_profile: wl?.vwrmProfile || null,
@@ -120,7 +126,7 @@ function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFact
   ];
   const notes = [];
   if (p2p) notes.push(`Point-to-point ${p2p.sites} lokasi: tiap unit kapal dedicated ke satu lokasi, jadi workbook dibuat per lokasi tujuan. Workbook ini = ${p2p.site}. Service level aplikasi (sheet Aplikasi) adalah lokasi terburuk dari semua lokasi.`);
-  if (topology === 'hub-spoke') notes.push('Hub-spoke disimulasikan sebagai milk-run (mother vessel) — sama dengan engine kode; transfer STS di hub belum dimodelkan.');
+  if (topology === 'hub-spoke') notes.push('Topologi HUB-SPOKE: sheet Hasil_Kode & KPI menjalankan engine fisik hub-spoke (mother→hub→feeder, inventori hub). Sheet rumus "Sim" masih model referensi milk-run mother (Terminal⇄Hub); trace rumus feeder hub⇄satelit ada di sheet terpisah. Cocokkan parity di sheet Pembanding setelah Enable Editing.');
   if (fleetSize > 1) notes.push(`Aplikasi memakai armada ${fleetSize} kapal; workbook & Hasil_Kode memodelkan 1 unit (service level bisa lebih rendah).`);
   if ((tom.tomMode || 'TOM-1') !== 'TOM-1' || (tom.ocimfCheck && tom.ocimfCheck !== 'OFF') || (tom.tpProxy && tom.tpProxy !== 'SQRT')) notes.push(`Aplikasi memakai ${tom.tomMode || 'TOM-1'}, OCIMF ${tom.ocimfCheck || 'ADVISORY'}, Tp ${tom.tpProxy || 'SQRT'}; workbook memakai TOM-1, OCIMF OFF, Tp SQRT.`);
   if (pol.mode && pol.mode !== 'REV06') notes.push('Aplikasi memakai kebijakan VWRM lama (kelas ukuran); workbook memakai VWRM Rev.06.');

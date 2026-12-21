@@ -21,7 +21,7 @@ function generateLayer2Excel(runId, vesselName) {
   const t0 = Date.now();
   const { meta, sim } = run(snap.input, snap.weather);
   const { buffer, nSim } = buildWorkbook({
-    input: snap.input, weather: snap.weather, codeRows: toRows(meta, sim), app: snap.app, refs: codeConstants(),
+    input: snap.input, weather: snap.weather, codeRows: toRows(meta, sim), sim, app: snap.app, refs: codeConstants(),
     meta: {
       runId: id, vessel, createdAt: new Date().toISOString(), notes: snap.notes, pointNames: snap.pointNames,
       seaRule: 'maksimum Hs & angin di 16 titik sepanjang rute A* leg pada slot yang sama',
