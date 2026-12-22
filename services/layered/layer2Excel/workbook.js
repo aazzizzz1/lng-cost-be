@@ -141,7 +141,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   reftable('Pita kapasitas → profil (Rev.06 §3)', ['Kapasitas batas bawah m³', 'Profil'], refs.capBands, 'r_CAPP', 'r_CAPB');
   reftable('Kelas ukuran (layer2Defaults + DETOUR_EXTRA)', ['Kelas', 'Transit shelter j', 'Tinggal min shelter j', 'Faktor Hs rute terlindung', 'Faktor jarak rute terlindung'], refs.classes, 'r_CLS', 'r_CLSK', 'kecil < 30.000 m³ · menengah ≤ 100.000 · besar');
   reftable('Durasi aktivitas port call (portOperationService)', ['Kelas|RC', 'Approach', 'Mooring', 'Connect', 'Cooldown', 'Ramp-up', 'Ramp-down', 'Purge', 'Disconnect', 'Unmooring', 'Non-cargo', 'Ramp overhead'], refs.durations, 'r_DUR', 'r_DURK', 'jam');
-  reftable('Batas TOM efektif (tomLimits.getLimitSet; kosong = parameter tidak ada). START lolos bila ≤ batas; STOP/DEPARTURE aksi bila ≥ batas', ['Profil|Set', 'Hs m', 'Tp s', 'Angin m/s', 'Arus m/s'], refs.tomLimits, 'r_TOM', 'r_TOMK', 'Visibility proxy 10.000 m selalu lolos. PILOT diukur di PBS (Hs offshore)');
+  reftable('Batas TOM efektif (tomLimits.getLimitSet; kosong = parameter tidak ada). START lolos bila ≤ batas (visibilitas: lolos bila ≥ batas); STOP/DEPARTURE aksi bila ≥ batas', ['Profil|Set', 'Hs m', 'Tp s', 'Angin m/s', 'Arus m/s', 'Visibilitas m'], refs.tomLimits, 'r_TOM', 'r_TOMK', 'Visibilitas (PILOT/BERTHING) dari curah hujan grid; kosong = selalu lolos. PILOT diukur di PBS (Hs offshore)');
   reftable('Faktor Hs offshore → lokal berth (LOCAL_HS_FACTOR)', ['Kelas site', 'Faktor'], refs.localFactors, 'r_FAC', 'r_FACK');
   const kTop = reftable('Konstanta kode', ['Konstanta', 'Nilai'], [
     ['restrictSpeedFactor Z2', 0.85], ['contingencySpeedFactor Z4', 0.6], ['stepH VWRM & TOM', 0.5], ['maxDelayDepartureH', 168], ['shelter maks (21 hari)', 504],
@@ -225,10 +225,11 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   PV('CSEQ', 'Conn seq = connect + cooldown + ramp-up', (c, n) => `INDEX(p_CONN,1,${n})+INDEX(p_COOL,1,${n})+INDEX(p_RUP,1,${n})`);
   PV('SHUT', 'Shutdown = ramp-down + purge + disconnect + unmooring + 1', (c, n) => `INDEX(p_RDN,1,${n})+INDEX(p_PURGE,1,${n})+INDEX(p_DISC,1,${n})+INDEX(p_UNM,1,${n})+1`, 'margin 1 j (asumsi kode)');
   const SETS = [['PIL', 'PILOT'], ['BS', 'BERTHING_START'], ['CS', 'CONNECTION_START'], ['ST', 'CARGO_CESSATION'], ['DP', 'DEPARTURE']];
-  const PARS = [['HS', 1, 'Hs'], ['TP', 2, 'Tp'], ['W', 3, 'angin m/s'], ['C', 4, 'arus']];
+  const PARS = [['HS', 1, 'Hs'], ['TP', 2, 'Tp'], ['W', 3, 'angin m/s'], ['C', 4, 'arus'], ['VIS', 5, 'visibilitas m']];
   for (const [sk, sname] of SETS) for (const [pk, col, plab] of PARS) {
     PV(`T_${sk}_${pk}`, `Batas ${sname} ${plab}`, (c, n) => {
       const base = `INDEX(r_TOM,MATCH(INDEX(p_PROFL,1,${n})&"|${sname}",r_TOMK,0),${col})`;
+      if (pk === 'VIS') return `IF(ISNUMBER(${base}),${base},0)`; // tanpa batas visibilitas → 0 (vis ≥ 0 selalu lolos)
       if ((sk === 'PIL' || sk === 'BS') && pk === 'HS') return `IF(ISNUMBER(${base}),IF(${base}<=p_CAPHS,${base},p_CAPHS),k_BIG)`;
       if ((sk === 'PIL' || sk === 'BS') && pk === 'W') return `IF(ISNUMBER(${base}),IF(${base}<=p_CAPW,${base},p_CAPW),k_BIG)`;
       return `IF(ISNUMBER(${base}),${base},k_BIG)`;
@@ -250,14 +251,18 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
 
   // ════════════════ Cuaca_3jam ════════════════
   const wc = wb.sheet('Cuaca_3jam');
-  wc.set(1, 1, 'DERET CUACA PER SLOT 3 JAM (UTC) — Hs offshore m, angin knot', ST.T);
-  wc.set(2, 1, meta.weatherNote || 'L0..L3 = sel grid di lokasi; S01/S12/S23/SR = titik laut representatif tiap leg. Baris berurutan tanpa lubang mulai slot 0.', ST.S);
-  wc.set(3, 1, 'Cuaca di laut tidak bergantung posisi kapal dalam leg (satu titik laut per leg) — sama dengan konfigurasi validasi di kode.', ST.S);
+  wc.set(1, 1, 'DERET CUACA PER SLOT 3 JAM (UTC) — Hs offshore m, angin knot, arus m/s, curah hujan mm/3jam', ST.T);
+  wc.set(2, 1, meta.weatherNote || 'L0..L3 = sel grid di lokasi (Hs, angin, arus, hujan); S01/S12/S23/SR = titik laut representatif tiap leg (Hs, angin). Baris berurutan tanpa lubang mulai slot 0.', ST.S);
+  wc.set(3, 1, 'Arus & curah hujan = grid Copernicus (kolom current/precip); 0 = kolom grid kosong → workbook pakai arus input statis & visibilitas 10.000 m. Cuaca laut satu titik per leg.', ST.S);
   hdr(wc, 5, 1, 'Slot', 7); hdr(wc, 5, 2, 'Waktu UTC', 17);
   const ptNames = meta.pointNames || POINT_LABEL;
+  // L0..L3 (k<4) = 4 kolom; titik laut S01..SR = 2 kolom. Offset kolom awal tiap titik: lokasi 3+4k, laut 19+2(k-4).
+  const colOf = (k) => (k < 4 ? 3 + 4 * k : 19 + 2 * (k - 4));
   POINT_LABEL.forEach((p, k) => {
-    hdr(wc, 4, 3 + 2 * k, `${p}${ptNames[k] && ptNames[k] !== p ? ` · ${ptNames[k]}` : ''}`); wc.set(4, 4 + 2 * k, null, ST.H); wc.merge(`${CL(3 + 2 * k)}4:${CL(4 + 2 * k)}4`);
-    hdr(wc, 5, 3 + 2 * k, 'Hs m', 8); hdr(wc, 5, 4 + 2 * k, 'Angin kn', 8);
+    const c0 = colOf(k), nCol = k < 4 ? 4 : 2;
+    hdr(wc, 4, c0, `${p}${ptNames[k] && ptNames[k] !== p ? ` · ${ptNames[k]}` : ''}`); for (let j = 1; j < nCol; j++) wc.set(4, c0 + j, null, ST.H); wc.merge(`${CL(c0)}4:${CL(c0 + nCol - 1)}4`);
+    hdr(wc, 5, c0, 'Hs m', 8); hdr(wc, 5, c0 + 1, 'Angin kn', 8);
+    if (k < 4) { hdr(wc, 5, c0 + 2, 'Arus m/s', 8); hdr(wc, 5, c0 + 3, 'Hujan mm', 8); }
   });
   wc.height(4, 30);
   weather.forEach((row, i) => {
@@ -265,21 +270,25 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
     wc.set(rw, 1, i).set(rw, 2, { f: `p_START+A${rw}*3/24` }, { fmt: 'yyyy-mm-dd hh:mm' });
     row.forEach((v, k) => wc.set(rw, 3 + k, Number.isFinite(v) ? +Number(v).toFixed(3) : 0, { color: '0000FF' }));
   });
-  name('w_CU', `Cuaca_3jam!$C$6:$R$${5 + NG}`);
+  name('w_CU', `Cuaca_3jam!$C$6:$Z$${5 + NG}`);
   wc.freeze(6, 3);
 
   // ════════════════ Grid (gate TOM & zona VWRM per slot) ════════════════
   const wg = wb.sheet('Grid');
   const gspec = [];
-  const locHs = (c) => `INDEX(w_CU,ROW()-1,${2 * c + 1})*p_HSS`, locW = (c) => `INDEX(w_CU,ROW()-1,${2 * c + 2})*p_WSS`;
+  // Lokasi L0..L3 = 4 kolom (Hs, angin, arus, hujan) mulai kolom 4c+1; titik laut mulai kolom 16+2c+1.
+  const locHs = (c) => `INDEX(w_CU,ROW()-1,${4 * c + 1})*p_HSS`, locW = (c) => `INDEX(w_CU,ROW()-1,${4 * c + 2})*p_WSS`;
+  const locCur = (c) => `INDEX(w_CU,ROW()-1,${4 * c + 3})`, locPre = (c) => `INDEX(w_CU,ROW()-1,${4 * c + 4})`;
   const T = (sk, pk, c) => `INDEX(p_T_${sk}_${pk},1,${c + 1})`;
-  const env = (c) => ({ hsB: `ROUND(${locHs(c)}*INDEX(p_FAC,1,${c + 1}),3)`, hsP: `ROUND(${locHs(c)},3)`, tp: `ROUND(MAX(3,5*SQRT(${locHs(c)})),2)`, wm: `${locW(c)}*k_KN`, cur: `INDEX(p_CUR,1,${c + 1})` });
-  for (let c = 0; c < 4; c++) { const e = env(c); gspec.push([`PIL${c}`, `Pilot OK L${c}`, `IF(AND(${e.hsP}<=${T('PIL', 'HS', c)},${e.tp}<=${T('PIL', 'TP', c)},${e.wm}<=${T('PIL', 'W', c)},${e.cur}<=${T('PIL', 'C', c)}),1,0)`]); }
-  for (const [k, sk, lab] of [['BS', 'BS', 'Berthing start OK'], ['CS', 'CS', 'Connection start OK']]) for (let c = 0; c < 4; c++) { const e = env(c); gspec.push([`${k}${c}`, `${lab} L${c}`, `IF(AND(${e.hsB}<=${T(sk, 'HS', c)},${e.tp}<=${T(sk, 'TP', c)},${e.wm}<=${T(sk, 'W', c)},${e.cur}<=${T(sk, 'C', c)}),1,0)`]); }
+  // cur = arus grid per slot (fallback arus input statis bila kolom grid 0/kosong). vis = visibilitas dari curah hujan
+  // (mm/jam = hujan/3; vis = 10.000/(1+0,8·mm/jam), lantai 500 m) → hujan 0 ⇒ 10.000 m (selalu lolos, = proxy lama).
+  const env = (c) => ({ hsB: `ROUND(${locHs(c)}*INDEX(p_FAC,1,${c + 1}),3)`, hsP: `ROUND(${locHs(c)},3)`, tp: `ROUND(MAX(3,5*SQRT(${locHs(c)})),2)`, wm: `${locW(c)}*k_KN`, cur: `IF(${locCur(c)}>0,${locCur(c)},INDEX(p_CUR,1,${c + 1}))`, vis: `ROUND(MAX(500,10000/(1+0.8*(${locPre(c)}/3))),0)` });
+  for (let c = 0; c < 4; c++) { const e = env(c); gspec.push([`PIL${c}`, `Pilot OK L${c}`, `IF(AND(${e.hsP}<=${T('PIL', 'HS', c)},${e.tp}<=${T('PIL', 'TP', c)},${e.wm}<=${T('PIL', 'W', c)},${e.cur}<=${T('PIL', 'C', c)},${e.vis}>=${T('PIL', 'VIS', c)}),1,0)`]); }
+  for (const [k, sk, lab] of [['BS', 'BS', 'Berthing start OK'], ['CS', 'CS', 'Connection start OK']]) for (let c = 0; c < 4; c++) { const e = env(c); const visCond = sk === 'BS' ? `,${e.vis}>=${T(sk, 'VIS', c)}` : ''; gspec.push([`${k}${c}`, `${lab} L${c}`, `IF(AND(${e.hsB}<=${T(sk, 'HS', c)},${e.tp}<=${T(sk, 'TP', c)},${e.wm}<=${T(sk, 'W', c)},${e.cur}<=${T(sk, 'C', c)}${visCond}),1,0)`]); }
   for (const [k, sk, lab] of [['ST', 'ST', 'Stop cargo (breach)'], ['DP', 'DP', 'Departure breach']]) for (let c = 0; c < 4; c++) { const e = env(c); gspec.push([`${k}${c}`, `${lab} L${c}`, `IF(OR(${e.hsB}>=${T(sk, 'HS', c)},${e.tp}>=${T(sk, 'TP', c)},${e.wm}>=${T(sk, 'W', c)},${e.cur}>=${T(sk, 'C', c)}),1,0)`]); }
   for (let c = 0; c < 4; c++) { const wm = env(c).wm; gspec.push([`WS${c}`, `FIX_D tahap angin L${c}`, `IF(INDEX(p_ISFIXD,1,${c + 1})=0,0,IF(${wm}>=k_WS3,3,IF(${wm}>=k_WS2,2,IF(${wm}>=k_WS1,1,0))))`]); }
   for (const nk of ['NST', 'NBS', 'NCS']) for (let c = 0; c < 4; c++) gspec.push([`${nk}${c}`, `Slot breach berikut ${nk.slice(1)} L${c}`, null]);
-  const seaHs = (c, f = '') => `INDEX(w_CU,ROW()-1,${2 * (4 + c) + 1})*p_HSS${f}`, seaW = (c) => `INDEX(w_CU,ROW()-1,${2 * (4 + c) + 2})*p_WSS`;
+  const seaHs = (c, f = '') => `INDEX(w_CU,ROW()-1,${16 + 2 * c + 1})*p_HSS${f}`, seaW = (c) => `INDEX(w_CU,ROW()-1,${16 + 2 * c + 2})*p_WSS`;
   for (let c = 0; c < 4; c++) gspec.push([`RN${c}`, `Zona laut ${POINT_LABEL[4 + c]}`, `IF(OR(${seaHs(c)}>=p_HSA,${seaW(c)}>=p_WA),3,IF(OR(${seaHs(c)}>=p_HSW,${seaW(c)}>=p_WW),2,0))`]);
   for (let c = 0; c < 4; c++) gspec.push([`RR${c}`, `Zona laut terlindung ${POINT_LABEL[4 + c]}`, `IF(OR(${seaHs(c, '*p_DHF')}>=p_HSA,${seaW(c)}>=p_WA),3,IF(OR(${seaHs(c, '*p_DHF')}>=p_HSW,${seaW(c)}>=p_WW),2,0))`]);
   for (const nk of ['W12N', 'W12R', 'WDN', 'WDR']) for (let c = 0; c < 4; c++) gspec.push([`${nk}${c}`, `${nk.startsWith('W12') ? 'Zona terburuk 12 j' : 'Zona terburuk transit'} ${nk.endsWith('R') ? 'terlindung ' : ''}${POINT_LABEL[4 + c]}`, null]);
@@ -316,8 +325,8 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   col('TGL', 'Waktu UTC', 'p_START+{T0}/24', 15, 'yyyy-mm-dd hh:mm');
   col('SL', 'Slot', 'MIN(p_NS-1,INT({T0}/3))', 6);
   col('SEA', 'Titik laut', 'IF({LFROM^}<p_K,{LFROM^},3)', 5);
-  col('HSR', 'Hs laut', 'INDEX(w_CU,{SL}+1,2*(4+{SEA})+1)*p_HSS', 7, '0.00');
-  col('WSR', 'Angin laut kn', 'INDEX(w_CU,{SL}+1,2*(4+{SEA})+2)*p_WSS', 7, '0.0');
+  col('HSR', 'Hs laut', 'INDEX(w_CU,{SL}+1,16+2*{SEA}+1)*p_HSS', 7, '0.00');
+  col('WSR', 'Angin laut kn', 'INDEX(w_CU,{SL}+1,16+2*{SEA}+2)*p_WSS', 7, '0.0');
   col('RRNOW', 'Reroute di laut', 'IF(AND({ST}="VS",{LRR^}=0,p_ALLOWRR=1,{LDIST^}-{LS^}>20),IF(AND(INDEX(G_W12N,{SL}+1,{SEA}+1)=3,INDEX(G_W12R,{SL}+1,{SEA}+1)<3),1,0),0)', 6);
   col('HSE', 'Hs efektif', 'IF(OR({LRR^}=1,{RRNOW}=1),{HSR}*p_DHF,{HSR})', 7, '0.00');
   col('ZR', 'Zona (Hs,angin)', 'IF(OR({HSE}>=p_HSA,{WSR}>=p_WA),3,IF(OR({HSE}>=p_HSW,{WSR}>=p_WW),2,0))', 6);
@@ -712,7 +721,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
     const whub = wb.sheet('Hub_Inventori');
     whub.set(1, 1, `INVENTORI HUB PER HARI — ${hh.name || 'Hub'} (engine hub-spoke fisik mother→hub→feeder)`, ST.T);
     whub.set(2, 1, `Storage ${Math.round(hh.storageM3 || 0).toLocaleString('id-ID')} m³ · heel ${Math.round(hh.heelM3Floor ?? hh.heelM3 ?? 0).toLocaleString('id-ID')} m³ · masuk dari mother ${Math.round(hh.motherDeliveredM3 || 0).toLocaleString('id-ID')} m³ · keluar ke feeder ${Math.round(hh.feederLoadedM3 || 0).toLocaleString('id-ID')} m³ · mother ${hh.motherCount}/feeder ${hh.feederCount} (${hh.feederVessel || '-'}).`, { ...ST.S, wrap: true });
-    whub.set(3, 1, 'Nilai = keluaran engine (bukan rumus): inventori hub menyangga satelit saat pasokan mother terganggu. Trace rumus feeder hub⇄satelit menyusul di versi berikutnya.', { ...ST.S, color: 'C00000', wrap: true });
+    whub.set(3, 1, 'Nilai = keluaran engine (bukan rumus): inventori hub menyangga satelit saat pasokan mother terganggu. Rekonstruksi rumus hidup event-level feeder/hub + parity ada di sheet Feeder_Event.', { ...ST.S, color: 'C00000', wrap: true });
     whub.merge('A2:F2'); whub.merge('A3:F3'); whub.height(2, 30); whub.height(3, 28);
     ['Hari', 'Tanggal', 'Inventori akhir (m³)', 'Inventori minimum (m³)', 'Stockout (j)', 'Kapasitas (m³)'].forEach((h, k) => hdr(whub, 5, 1 + k, h, k === 1 ? 16 : 18));
     const cap = Math.round(hh.maxM3 || hh.storageM3 || 0);
@@ -730,6 +739,162 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
     whub.freeze(6, 3);
   }
 
+  // ════════════════ Hub_Spoke_Rumus (model rumus-hidup agregat, hanya hub-spoke) ════════════════
+  if (topo.includes('hub') && sim && sim.hub) {
+    const H = sim.hub;
+    const days = Math.min(400, Math.max(1, Math.round(input.horizon_days || 30)));
+    const K = Math.max(1, Math.min(3, Math.round(input.n_sites || 1)));
+    const la = input.loc_lat || [], lo = input.loc_lon || [], nmName = input.loc_name || [];
+    const nmBtw = (a, b) => 60 * Math.hypot((la[b] - la[a]) || 0, ((lo[b] - lo[a]) || 0) * Math.cos((la[a] || 0) * Math.PI / 180)) * 1.15;
+    let hubIdx = nmName.findIndex((x, i) => i >= 1 && i <= K && x === H.name); if (hubIdx < 1) hubIdx = 1;
+    const motherNm = Math.max(1, Math.round(nmBtw(0, hubIdx)));
+    let feederNm = 0; for (let i = 1; i <= K; i++) if (i !== hubIdx) feederNm = Math.max(feederNm, nmBtw(hubIdx, i)); feederNm = Math.max(1, Math.round(feederNm) || motherNm);
+    const demandDown = Math.round((sim.kpi?.demandEnergyM3 || 0) / days)
+      || Math.max(1, Math.round((input.loc_demand_bbtud || []).slice(1, K + 1).reduce((a, b) => a + (+b || 0), 0) * (1000 / 24.04)));
+    const storage = Math.round(H.storageM3 || 0), heel = Math.round(H.heelM3Floor ?? storage * 0.05), init = Math.round(H.initialInventoryM3 ?? storage * 0.9);
+    const pump = Math.round(input.v_rate || 1000), speed = +(input.v_speed || 14);
+    const bor = +(input.storage_bor_pct_day ?? 0.04), fill = +(input.fill_pct || 0.98);
+
+    const whr = wb.sheet('Hub_Spoke_Rumus');
+    whr.set(1, 1, `MODEL RUMUS HUB-SPOKE (agregat harian) — ${H.name}`, ST.T);
+    whr.set(2, 1, 'Model rumus-hidup: mother mengisi hub (Terminal⇄Hub), feeder mendistribusi hub⇄satelit, inventori hub sebagai buffer. Ubah sel kuning → seluruh tabel & hasil di bawah dihitung ulang otomatis.', { ...ST.S, wrap: true });
+    whr.set(3, 1, 'Resolusi AGREGAT (laju harian), BUKAN event per 0,5 jam seperti sheet Sim. Downtime cuaca feeder belum per-event, sehingga service level di sini cenderung lebih optimis daripada engine. Hasil resmi tetap di sheet Hasil_Kode / Hub_Inventori.', { ...ST.S, color: 'C00000', wrap: true });
+    whr.merge('A2:H2'); whr.merge('A3:H3'); whr.height(2, 30); whr.height(3, 30);
+    whr.width(1, 22).width(2, 34).width(3, 16).width(4, 14);
+    let r = 5;
+    const sec = (t) => { whr.set(r, 1, t, ST.SEC); for (let k = 2; k <= 4; k++) whr.set(r, k, null, ST.SEC); r++; };
+    const hIN = (nm, label, val, unit, fmt) => { whr.set(r, 1, nm, ST.KEY).set(r, 2, label).set(r, 3, val, sty(ST.IN, fmt)).set(r, 4, unit, ST.S); name(nm, `Hub_Spoke_Rumus!$C$${r}`); r++; };
+    const hF = (nm, label, f, unit, fmt) => { whr.set(r, 1, nm, ST.KEY).set(r, 2, label).set(r, 3, { f }, sty(ST.BOX, fmt)).set(r, 4, unit, ST.S); name(nm, `Hub_Spoke_Rumus!$C$${r}`); r++; };
+    sec('PARAMETER (ubah sel kuning)');
+    hIN('hr_hub_storage', 'Kapasitas storage hub', storage, 'm³', '#,##0');
+    hIN('hr_hub_heel', 'Heel hub (tak terpompa)', heel, 'm³', '#,##0');
+    hIN('hr_hub_init', 'Inventori hub awal', init, 'm³', '#,##0');
+    hIN('hr_demand_down', 'Demand hilir total (satelit+hub)', demandDown, 'm³/hari', '#,##0');
+    hIN('hr_mother_cap', 'Muatan mother per trip', Math.round((input.v_cap || 0) * fill), 'm³', '#,##0');
+    hIN('hr_mother_n', 'Jumlah mother', H.motherCount || 1, 'unit', '0');
+    hIN('hr_mother_nm', 'Jarak Terminal→Hub', motherNm, 'NM', '#,##0');
+    hIN('hr_mother_speed', 'Kecepatan mother', speed, 'kn', '0.0');
+    hIN('hr_feeder_cap', 'Muatan feeder per trip', Math.round((H.feederCapacityM3 || 0) * fill), 'm³', '#,##0');
+    hIN('hr_feeder_n', 'Jumlah feeder', H.feederCount || 1, 'unit', '0');
+    hIN('hr_feeder_nm', 'Jarak Hub→Satelit (terjauh)', feederNm, 'NM', '#,##0');
+    hIN('hr_feeder_speed', 'Kecepatan feeder', speed, 'kn', '0.0');
+    hIN('hr_pump_rate', 'Laju transfer Q', pump, 'm³/jam', '#,##0');
+    hIN('hr_port_allow_h', 'Alokasi waktu pelabuhan/siklus', 24, 'jam', '0');
+    hIN('hr_bor_pct_day', 'BOR tangki hub', bor, '%/hari', '0.000');
+    r++;
+    sec('TURUNAN (otomatis)');
+    hF('hr_mother_cycle_h', 'Siklus mother', 'hr_mother_nm*2/hr_mother_speed+hr_port_allow_h+hr_mother_cap/hr_pump_rate*2', 'jam', '0.0');
+    hF('hr_feeder_cycle_h', 'Siklus feeder', 'hr_feeder_nm*2/hr_feeder_speed+hr_port_allow_h+hr_feeder_cap/hr_pump_rate*2', 'jam', '0.0');
+    hF('hr_mother_rate', 'Kapasitas pasok mother', 'hr_mother_cap*hr_mother_n/(hr_mother_cycle_h/24)', 'm³/hari', '#,##0');
+    hF('hr_feeder_rate', 'Kapasitas distribusi feeder', 'hr_feeder_cap*hr_feeder_n/(hr_feeder_cycle_h/24)', 'm³/hari', '#,##0');
+    r++;
+    sec('LEDGER INVENTORI HUB PER HARI (rumus)');
+    ['Hari', 'Tanggal', 'Mother masuk (m³)', 'Feeder keluar (m³)', 'BOR (m³)', 'Inventori hub (m³)', 'Demand (m³)', 'Tak terlayani (m³)'].forEach((h, k) => hdr(whr, r, 1 + k, h, 15));
+    r++;
+    const first = r;
+    for (let d = 0; d < days; d++) {
+      const rw = first + d;
+      const pv = rw === first ? 'hr_hub_init' : `F${rw - 1}`;
+      whr.set(rw, 1, d + 1)
+        .set(rw, 2, { f: `p_START+${d + 1}` }, { fmt: 'yyyy-mm-dd' })
+        .set(rw, 3, { f: `MIN(hr_mother_rate,MAX(0,hr_hub_storage-${pv}))` }, { fmt: '#,##0' })
+        .set(rw, 4, { f: `MIN(hr_demand_down,hr_feeder_rate,MAX(0,${pv}+C${rw}-hr_hub_heel))` }, { fmt: '#,##0' })
+        .set(rw, 5, { f: `${pv}*hr_bor_pct_day/100` }, { fmt: '#,##0' })
+        .set(rw, 6, { f: `MAX(hr_hub_heel,${pv}+C${rw}-D${rw}-E${rw})` }, { fmt: '#,##0' })
+        .set(rw, 7, { f: 'hr_demand_down' }, { fmt: '#,##0' })
+        .set(rw, 8, { f: `MAX(0,G${rw}-D${rw})` }, { fmt: '#,##0' });
+    }
+    const ledBot = first + days - 1;
+    r = ledBot + 2;
+    sec('HASIL (rumus) vs ENGINE');
+    const cmp = (label, f, engineVal, fmt, tol) => {
+      whr.set(r, 1, label, ST.B).set(r, 2, 'rumus', ST.S).set(r, 3, { f }, sty({ b: true, border: true }, fmt))
+        .set(r, 4, 'engine', ST.S).set(r, 5, engineVal, sty({ border: true }, fmt))
+        .set(r, 6, { f: `IF(ABS(C${r}-E${r})<=${tol},"≈ COCOK","BEDA (agregat vs event)")` }, ST.B);
+      r++;
+    };
+    cmp('Service level', `1-SUM(H${first}:H${ledBot})/SUM(G${first}:G${ledBot})`, +(sim.serviceLevel || 0), '0.00%', 0.05);
+    cmp('Inventori hub akhir', `F${ledBot}`, Math.round(H.endInventoryM3 || 0), '#,##0', Math.max(500, storage * 0.1));
+    cmp('Inventori hub minimum', `MIN(F${first}:F${ledBot})`, Math.round(H.minInventoryM3 || 0), '#,##0', Math.max(500, storage * 0.1));
+    whr.freeze(first, 3);
+  }
+
+  // ════════════════ Feeder_Event (hub-spoke) — ledger event-level per satelit & hub, rumus hidup + parity vs engine ════════════════
+  if (topo.includes('hub') && sim && (Array.isArray(sim.sites) || sim.hub)) {
+    const daysCap = Math.min(400, Math.max(1, Math.round(input.horizon_days || 30)));
+    const Hh = (Number(input.horizon_days) || daysCap) * 24;
+    // Node = satelit (feeder-in) lalu hub (mother-in + / feeder-out −). Masing-masing: param + ledger + parity.
+    const spokes = (sim.sites || []).filter((s) => s.role === 'spoke' || (!s.role && s.name !== sim.hub?.name));
+    const hubNode = sim.hub ? {
+      name: `${sim.hub.name} (hub)`, init: sim.hub.initialInventoryM3, heel: sim.hub.heelM3Floor ?? sim.hub.heelM3, cap: sim.hub.maxM3,
+      dem: sim.hub.demandM3h || 0, bor: sim.hub.borDayFrac || 0, events: sim.hub.events || [], daily: sim.hub.daily || [], isHub: true,
+    } : null;
+    const nodes = [
+      ...spokes.map((s) => ({ name: s.name, init: s.initialInventoryM3, heel: s.heelM3, cap: s.maxM3, dem: s.demandM3h || 0, bor: s.borDayFrac || 0, events: s.events || [], daily: s.daily || [], avail: s.availability, isHub: false })),
+      ...(hubNode ? [hubNode] : []),
+    ].filter((nd) => Array.isArray(nd.events));
+    if (nodes.length) {
+      const wf = wb.sheet('Feeder_Event');
+      wf.set(1, 1, 'LEDGER EVENT-LEVEL FEEDER/HUB (rumus hidup) + PARITY vs ENGINE', ST.T);
+      wf.set(2, 1, 'Inventori tiap satelit & hub direkonstruksi dengan rumus dari event feeder engine (muat/bongkar pada waktu persisnya). Baris HARI d = checkpoint harian yang dibandingkan dengan engine (Hub_Inventori/Hasil_Kode). Ubah sel kuning → ledger & parity dihitung ulang.', { ...ST.S, wrap: true });
+      wf.set(3, 1, 'Pendekatan: demand & BOR dirata-rata per selang antar-event (engine memakai sub-langkah ≤0,5 jam), jadi selisih kecil wajar → parity pakai toleransi. Hasil resmi tetap engine.', { ...ST.S, color: 'C00000', wrap: true });
+      wf.merge('A2:L2'); wf.merge('A3:L3'); wf.height(2, 30); wf.height(3, 28);
+      wf.width(1, 22).width(2, 9).width(3, 12);
+      let r = 5; let gi = 0;
+      for (const nd of nodes) {
+        gi += 1; const P = `fev${gi}`;
+        const heel = Math.round(nd.heel || 0), cap = Math.round(nd.cap || 0), init = Math.round(Math.min(nd.init ?? cap, cap));
+        const dem = +(nd.dem || 0).toFixed(3), borPct = +((nd.bor || 0) * 100).toFixed(4);
+        const tol = Math.max(500, Math.round(cap * 0.05), Math.round(dem * 24));
+        wf.set(r, 1, `── ${nd.name}${nd.isHub ? '' : ' (satelit)'} ──`, ST.SEC); for (let k = 2; k <= 12; k++) wf.set(r, k, null, ST.SEC); r++;
+        const pIN = (suffix, label, val, unit, fmt) => { const nm = `${P}_${suffix}`; wf.set(r, 1, label, ST.S).set(r, 2, val, sty(ST.IN, fmt)).set(r, 3, unit, ST.S); name(nm, `Feeder_Event!$B$${r}`); r++; return nm; };
+        pIN('init', 'Inventori awal', init, 'm³', '#,##0');
+        pIN('heel', 'Heel (tak terpompa)', heel, 'm³', '#,##0');
+        pIN('cap', 'Isi maks tangki', cap, 'm³', '#,##0');
+        pIN('dem', 'Demand lokal', dem, 'm³/jam', '#,##0.000');
+        pIN('bor', 'BOR tangki', borPct, '%/hari', '0.0000');
+        pIN('tol', 'Toleransi parity', tol, 'm³', '#,##0');
+        r++;
+        // Timeline = event feeder (tH, m³ bertanda) ∪ batas hari (checkpoint). Urut naik; event sebelum checkpoint bila tH sama.
+        const dayEnd = new Map(); for (const d of nd.daily) dayEnd.set(d.day, d.endM3);
+        const rows = [];
+        for (const e of nd.events) { const tH = Math.min(Hh, +e.tH); if (tH > 0) rows.push({ tH, m3: +e.m3, type: e.m3 >= 0 ? (nd.isHub ? 'mother-in' : 'feeder-in') : 'feeder-out', order: 0 }); }
+        for (let d = 1; d <= daysCap && d * 24 <= Hh + 1e-6; d++) rows.push({ tH: d * 24, m3: 0, type: `HARI ${d}`, order: 1, day: d, eng: dayEnd.get(d) });
+        rows.sort((a, b) => (a.tH - b.tH) || (a.order - b.order));
+        ['Keterangan', 'Jam (H+)', 'Tipe', 'Masuk/keluar m³', 'Δt jam', 'Demand keluar m³', 'Tak terlayani m³', 'BOR m³', 'Inventori m³ (rumus)', 'Engine inv (hari) m³', 'Selisih m³', 'Parity'].forEach((h, k) => hdr(wf, r, 1 + k, h, k === 0 ? 20 : 13));
+        r++;
+        const first = r;
+        rows.forEach((row, i) => {
+          const rw = first + i; const prevInv = i === 0 ? `${P}_init` : `I${rw - 1}`; const dt = i === 0 ? `B${rw}` : `B${rw}-B${rw - 1}`;
+          wf.set(rw, 1, row.day ? `Hari ${row.day}` : (row.type || 'event'))
+            .set(rw, 2, +row.tH.toFixed(2), { fmt: '#,##0.0' })
+            .set(rw, 3, row.type, ST.S)
+            .set(rw, 4, row.order === 0 ? +row.m3.toFixed(1) : null, { color: '0000FF', fmt: '#,##0' })
+            .set(rw, 5, { f: dt }, { fmt: '#,##0.0' })
+            .set(rw, 6, { f: `MIN(MAX(0,${prevInv}-${P}_heel),${P}_dem*E${rw})` }, { fmt: '#,##0' })
+            .set(rw, 7, { f: `MAX(0,${P}_dem*E${rw}-MAX(0,${prevInv}-${P}_heel))` }, { fmt: '#,##0' })
+            .set(rw, 8, { f: `MIN(MAX(0,(${prevInv}-F${rw})-${P}_heel),(${prevInv}-F${rw})*${P}_bor/100*E${rw}/24)` }, { fmt: '#,##0' })
+            .set(rw, 9, { f: `MAX(${P}_heel,MIN(${P}_cap,(${prevInv}-F${rw}-H${rw})+N(D${rw})))` }, { fmt: '#,##0' });
+          if (row.order === 1 && Number.isFinite(row.eng)) {
+            wf.set(rw, 10, Math.round(row.eng), { color: '0000FF', fmt: '#,##0' })
+              .set(rw, 11, { f: `I${rw}-J${rw}` }, { fmt: '#,##0' })
+              .set(rw, 12, { f: `IF(ABS(K${rw})<=${P}_tol,"≈ COCOK","BEDA")` }, ST.S);
+          }
+        });
+        const last = first + rows.length - 1;
+        r = last + 2;
+        wf.set(r, 1, 'Service level (rumus)', ST.B).set(r, 2, { f: `IF(${P}_dem*B${last}>0,1-SUM(G${first}:G${last})/(${P}_dem*B${last}),1)` }, sty({ b: true, border: true }, '0.00%'))
+          .set(r, 4, 'engine', ST.S).set(r, 5, Number.isFinite(nd.avail) ? nd.avail : null, sty({ border: true }, '0.00%'));
+        r++;
+        wf.set(r, 1, 'Inventori akhir (rumus)', ST.B).set(r, 2, { f: `I${last}` }, sty({ b: true, border: true }, '#,##0'))
+          .set(r, 4, 'checkpoint BEDA', ST.S).set(r, 5, { f: `COUNTIF(L${first}:L${last},"BEDA")` }, sty({ border: true }, '0'))
+          .set(r, 7, 'maks |selisih| m³', ST.S).set(r, 8, { f: `MAX(MAX(K${first}:K${last}),-MIN(K${first}:K${last}))` }, sty({ border: true }, '#,##0'));
+        r += 2;
+      }
+      wf.freeze(5, 2);
+    }
+  }
+
   // ════════════════ Petunjuk ════════════════
   ws0.width(1, 4).width(2, 130).height(1, 36);
   const lines = [
@@ -738,13 +903,14 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
     ['s', `Run ${meta.runId || '-'} · kapal ${meta.vessel || '-'} · dibuat ${meta.createdAt || new Date().toISOString()} · horizon ${input.horizon_days} hari mulai ${String(input.start_date).slice(0, 10)}`],
     ['n', 'Seluruh simulasi horizon Layer 2 dihitung dengan rumus: dispatch & perawatan, port call TOM Rev.03.1 (state machine), leg VWRM Rev.06 (state machine), BOG, inventori tangki, service level, fill rate dan availability kapal. Ubah input → semua sheet dihitung ulang.'],
     ['h', 'Urutan sheet'],
-    ['n', 'Input (ubah sel kuning) → Ref (konstanta kode) → Param (batas & durasi efektif) → Cuaca_3jam (deret 3 jam) → Grid (gate TOM & zona VWRM per slot) → Sim (trace iterasi engine) → TOM_Kunjungan, VWRM_Leg → KPI → Hasil_Kode (engine kode) → Pembanding (Excel vs kode).'],
+    ['n', 'Input (ubah sel kuning) → Ref (konstanta kode) → Param (batas & durasi efektif) → Cuaca_3jam (deret 3 jam) → Grid (gate TOM & zona VWRM per slot) → Sim (trace iterasi engine) → TOM_Kunjungan, VWRM_Leg → KPI → Hasil_Kode (engine kode) → Pembanding (Excel vs kode). Hub-spoke: Hub_Inventori (engine), Hub_Spoke_Rumus (rumus agregat), Feeder_Event (rumus event-level feeder/hub + parity).'],
     ['n', 'Cek Sim!B2 = "SELESAI". Bila "BARIS KURANG" (horizon diperpanjang / banyak cuaca buruk), salin baris terakhir Sim ke bawah secukupnya.'],
     ['h', 'Konfigurasi validasi (sama di Excel dan Hasil_Kode)'],
     ['n', '• 1 unit kapal, milk-run L0 → L1 … LK → L0 (K = 1..3). Armada N kapal di aplikasi dibandingkan per unit.'],
     ['n', `• Cuaca slot 3 jam = INT(t/3). Port: sel grid lokasi. Laut: satu titik per leg = ${meta.seaRule || 'nilai representatif rute'} (tidak bergantung posisi kapal).`],
     ['n', '• TOM-1: gate lingkungan per set batas (PILOT di PBS, BERTHING_START, CONNECTION_START, CARGO_CESSATION, DEPARTURE) + aksi angin bertahap FIX_D + forecast window. TOM-2 (respons fisik), OCIMF dan directional gate tidak diaktifkan.'],
-    ['n', '• Hs lokal = ROUND(Hs offshore × faktor site; 3); Tp proxy = ROUND(max(3; 5·√Hs offshore); 2); arus = input site; visibility proxy 10.000 m.'],
+    ['n', '• Hs lokal = ROUND(Hs offshore × faktor site; 3); Tp proxy = ROUND(max(3; 5·√Hs offshore); 2); arus = grid Copernicus per slot (fallback arus input site bila kolom grid 0); visibilitas = ROUND(MAX(500; 10.000/(1+0,8·hujan/3)); 0) dari curah hujan grid (hujan 0 → 10.000 m, selalu lolos).'],
+    ['n', '• Gate visibilitas (PILOT & BERTHING_START) lolos bila visibilitas ≥ batas TOM; profil tanpa batas visibilitas → batas 0 (selalu lolos). Arus & hujan grid = kolom current/precip WeatherGridFrame.'],
     ['n', '• Model kecepatan: V = V0 · (1 − min(0,6; 0,02·Hs² + 0,0004·U²)); Z2 → min(V; 0,85·V0); Z4 → min(V; 0,6·V0); manuver → min(V; faktor·V0).'],
     ...(meta.notes || []).map((t) => ['n', `• ${t}`]),
     ['h', 'Logika per iterasi (sheet Sim, kolom Keputusan)'],

@@ -75,6 +75,9 @@ function createWeatherProvider({ startDate, seed = 'energis', window = null, ser
         const month = new Date(t0 + tH * 3600e3).getUTCMonth() + 1;
         const dir = prevailingDir(month);
         base = { wave: w.wave * hsScale, windKt: w.windKt, waveDirDeg: dir, windDirDeg: dir, currentDirDeg: (dir + 180) % 360, source: w.source };
+        // Arus & curah hujan nyata dari grid Copernicus (bila kolom tersedia) → bukan lagi asumsi statis di TOM.
+        if (Number.isFinite(w.current)) base.currentMs = w.current;
+        if (Number.isFinite(w.precip)) base.precipMm = w.precip;
         stats.copernicusSamples++;
       }
     }

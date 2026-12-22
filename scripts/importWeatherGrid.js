@@ -70,7 +70,13 @@ async function importKind(kind, cells) {
       const line = rawLine.replace(/^,/, '').trim();
       if (!line.startsWith('{"t"')) continue;
       const f = JSON.parse(line);
-      frames.push({ timestamp: new Date(f.t), kind, wave: pack(f.w, cells), wind: pack(f.s, cells) });
+      frames.push({
+        timestamp: new Date(f.t), kind,
+        wave: pack(f.w, cells), wind: pack(f.s, cells),
+        // arus + curah hujan (grid v2). File grid lama tanpa c/p -> null.
+        current: Array.isArray(f.c) ? pack(f.c, cells) : null,
+        precip: Array.isArray(f.p) ? pack(f.p, cells) : null,
+      });
     }
     if (!frames.length) continue;
     await prisma.weatherGridFrame.deleteMany({
@@ -213,6 +219,8 @@ async function importStagingMonth(kind, file, cells, previousTimestamp) {
         batch.push({
           timestamp: new Date(timestamp), kind,
           wave: pack(frame.w, cells), wind: pack(frame.s, cells),
+          current: Array.isArray(frame.c) ? pack(frame.c, cells) : null,
+          precip: Array.isArray(frame.p) ? pack(frame.p, cells) : null,
         });
         count += 1;
         if (batch.length >= STAGING_BATCH) {

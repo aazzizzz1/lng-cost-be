@@ -30,7 +30,7 @@ function codeConstants() {
   for (const p of ['FIX_D', 'SBS_S', 'SBS_L', 'SBS_L_R']) for (const set of ['PILOT', 'BERTHING_START', 'CONNECTION_START', 'CARGO_CESSATION', 'DEPARTURE']) {
     const recs = getLimitSet(p, set, {}) || [];
     const val = (param) => { const r = recs.find((x) => x.parameter_id === param); const v = r ? effectiveThreshold(r).value : null; return v == null ? null : v; };
-    tomLimits.push([`${p}|${set}`, val('hs'), val('tp'), val('wind'), val('current')]);
+    tomLimits.push([`${p}|${set}`, val('hs'), val('tp'), val('wind'), val('current'), val('visibility')]);
   }
   const localFactors = Object.entries(LOCAL_HS_FACTOR);
   const A = Object.fromEntries(FIX_D_WIND_ACTIONS.map((a) => [a.action, a]));
@@ -101,10 +101,12 @@ function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFact
   };
   const sea = [0, 1, 2].map((i) => (i < K ? legPts(order[i], order[i + 1]) : null));
   sea.push(legPts(order[K], locs[0]));
+  // Titik lokasi (L0..L3) membawa 4 kolom: Hs, angin kn, arus m/s, curah hujan mm/3jam (arus/hujan = grid Copernicus;
+  // 0 bila kolom grid kosong → workbook pakai arus input statis & visibilitas 10.000 m). Titik laut (S01..SR) 2 kolom: Hs, angin.
   const weather = [];
   for (let i = 0; i < NS; i++) {
     const tH = i * 3, row = [];
-    for (let c = 0; c < 4; c++) { const w = wx.sample(tH, locs[c].lat, locs[c].lon) || {}; row.push(r3(w.wave), r3(w.windKt)); }
+    for (let c = 0; c < 4; c++) { const w = wx.sample(tH, locs[c].lat, locs[c].lon) || {}; row.push(r3(w.wave), r3(w.windKt), r3(w.currentMs), r3(w.precipMm)); }
     for (let c = 0; c < 4; c++) {
       const pts = sea[c] || sea[3];
       let hs = 0, wk = 0;
@@ -126,7 +128,7 @@ function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFact
   ];
   const notes = [];
   if (p2p) notes.push(`Point-to-point ${p2p.sites} lokasi: tiap unit kapal dedicated ke satu lokasi, jadi workbook dibuat per lokasi tujuan. Workbook ini = ${p2p.site}. Service level aplikasi (sheet Aplikasi) adalah lokasi terburuk dari semua lokasi.`);
-  if (topology === 'hub-spoke') notes.push('Topologi HUB-SPOKE: sheet Hasil_Kode & KPI menjalankan engine fisik hub-spoke (mother→hub→feeder, inventori hub). Sheet rumus "Sim" masih model referensi milk-run mother (Terminal⇄Hub); trace rumus feeder hub⇄satelit ada di sheet terpisah. Cocokkan parity di sheet Pembanding setelah Enable Editing.');
+  if (topology === 'hub-spoke') notes.push('Topologi HUB-SPOKE: sheet Hasil_Kode & KPI menjalankan engine fisik hub-spoke (mother→hub→feeder, inventori hub). Sheet rumus "Sim" = kaki mother (Terminal⇄Hub); sheet Feeder_Event = ledger event-level feeder/hub (rumus hidup + parity vs engine per hari); Hub_Spoke_Rumus = model agregat harian. Cocokkan parity setelah Enable Editing.');
   if (fleetSize > 1) notes.push(`Aplikasi memakai armada ${fleetSize} kapal; workbook & Hasil_Kode memodelkan 1 unit (service level bisa lebih rendah).`);
   if ((tom.tomMode || 'TOM-1') !== 'TOM-1' || (tom.ocimfCheck && tom.ocimfCheck !== 'OFF') || (tom.tpProxy && tom.tpProxy !== 'SQRT')) notes.push(`Aplikasi memakai ${tom.tomMode || 'TOM-1'}, OCIMF ${tom.ocimfCheck || 'ADVISORY'}, Tp ${tom.tpProxy || 'SQRT'}; workbook memakai TOM-1, OCIMF OFF, Tp SQRT.`);
   if (pol.mode && pol.mode !== 'REV06') notes.push('Aplikasi memakai kebijakan VWRM lama (kelas ukuran); workbook memakai VWRM Rev.06.');

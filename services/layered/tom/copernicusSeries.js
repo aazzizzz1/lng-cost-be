@@ -64,14 +64,22 @@ function latestFullYear(hist) {
 async function readCells(prisma, cellIdx, fromMs, toMs, cb, chunk = 250) {
   for (let c = 0; c < cellIdx.length; c += chunk) {
     const part = cellIdx.slice(c, c + chunk);
-    const cols = part.map((idx, k) => `get_byte(w, ${idx * 2}) + get_byte(w, ${idx * 2 + 1}) * 256 AS w${k}, get_byte(v, ${idx * 2}) + get_byte(v, ${idx * 2 + 1}) * 256 AS s${k}`).join(', ');
-    const sql = `SELECT "timestamp", "kind", ${cols} FROM (SELECT "timestamp", "kind", "wave" || ''::bytea AS w, "wind" || ''::bytea AS v FROM "WeatherGridFrame" WHERE "timestamp" >= $1::timestamp AND "timestamp" <= $2::timestamp OFFSET 0) f ORDER BY "timestamp"`;
+    // wave/wind selalu ada; current/precip nullable (frame pra-v2) → flag hc/hp + get_byte (NULL bytea → NULL).
+    const cols = part.map((idx, k) => `get_byte(w, ${idx * 2}) + get_byte(w, ${idx * 2 + 1}) * 256 AS w${k}, get_byte(v, ${idx * 2}) + get_byte(v, ${idx * 2 + 1}) * 256 AS s${k}, get_byte(cu, ${idx * 2}) + get_byte(cu, ${idx * 2 + 1}) * 256 AS c${k}, get_byte(pr, ${idx * 2}) + get_byte(pr, ${idx * 2 + 1}) * 256 AS p${k}`).join(', ');
+    const sql = `SELECT "timestamp", "kind", (cu IS NOT NULL) AS hc, (pr IS NOT NULL) AS hp, ${cols} FROM (SELECT "timestamp", "kind", "wave" || ''::bytea AS w, "wind" || ''::bytea AS v, "current" || ''::bytea AS cu, "precip" || ''::bytea AS pr FROM "WeatherGridFrame" WHERE "timestamp" >= $1::timestamp AND "timestamp" <= $2::timestamp OFFSET 0) f ORDER BY "timestamp"`;
     const rows = await prisma.$queryRawUnsafe(sql, new Date(fromMs).toISOString(), new Date(toMs).toISOString());
     for (const r of rows) {
       const ts = new Date(r.timestamp).getTime();
+      const hc = r.hc === true || r.hc === 't', hp = r.hp === true || r.hp === 't';
       part.forEach((idx, k) => {
         const w = signed(Number(r[`w${k}`])), s = signed(Number(r[`s${k}`]));
-        cb(ts, r.kind, c + k, w === MISSING ? NaN : w / 100, s === MISSING ? NaN : (s / 10) * MS_TO_KT);
+        const cu = hc ? signed(Number(r[`c${k}`])) : MISSING;
+        const pr = hp ? signed(Number(r[`p${k}`])) : MISSING;
+        cb(ts, r.kind, c + k,
+          w === MISSING ? NaN : w / 100,
+          s === MISSING ? NaN : (s / 10) * MS_TO_KT,
+          cu === MISSING ? NaN : cu / 100, // current cm/s → m/s
+          pr === MISSING ? NaN : pr / 10); // precip 0.1 mm → mm / 3 jam
       });
     }
   }
@@ -90,7 +98,8 @@ function analogMs(ms, startYear, analogYear, histFromYear) {
 
 /**
  * @param {object} a { prisma, gridSvc, points: [[lat, lon], ...], startDate, hours, analogYear? }
- * @returns provider { sample(tH, lat, lon) → { wave, windKt, source } | null, describe() } atau null bila tidak ada data
+ * @returns provider { sample(tH, lat, lon) → { wave, windKt, current, precip, source } | null, describe() } atau null bila tidak ada data
+ *   current = arus m/s (null bila frame tak punya kolom current), precip = curah hujan mm/3jam (null bila tak ada)
  */
 async function loadCopernicusSeries({ prisma, gridSvc, points, startDate, hours, analogYear = null, log = () => {} }) {
   if (!prisma?.$queryRawUnsafe || !gridSvc?.ensureGrid || !gridSvc?.nearestSeaCell) return null;
@@ -114,14 +123,16 @@ async function loadCopernicusSeries({ prisma, gridSvc, points, startDate, hours,
   const N = Math.ceil(hours / 3) + 2;
   const C = cells.length;
   const wave = new Float32Array(C * N).fill(NaN), wind = new Float32Array(C * N).fill(NaN);
+  const current = new Float32Array(C * N).fill(NaN), precip = new Float32Array(C * N).fill(NaN);
   const src = new Uint8Array(N);
   const slotOf = (ms) => Math.round((ms - t0) / SLOT_MS);
 
   // 1. Frame aktual
   const tEnd = t0 + (N - 1) * SLOT_MS;
-  await readCells(prisma, cells.map((c) => c.idx), t0, tEnd, (ts, kind, pos, w, v) => {
+  await readCells(prisma, cells.map((c) => c.idx), t0, tEnd, (ts, kind, pos, w, v, cu, pr) => {
     const s = slotOf(ts); if (s < 0 || s >= N) return;
     wave[pos * N + s] = w; wind[pos * N + s] = v;
+    current[pos * N + s] = cu; precip[pos * N + s] = pr;
     src[s] = kind === 'forecast' ? SRC.FORECAST : SRC.HISTORY;
   });
 
@@ -162,9 +173,9 @@ async function loadCopernicusSeries({ prisma, gridSvc, points, startDate, hours,
     const ranges = []; let r0 = sorted[0], prev = sorted[0];
     for (let i = 1; i <= sorted.length; i++) { const x = sorted[i]; if (x == null || x - prev > SLOT_MS * 8) { ranges.push([r0, prev]); r0 = x; } prev = x; }
     for (const [a, b] of ranges) {
-      await readCells(prisma, cells.map((c) => c.idx), a, b, (ts, kind, pos, w, v) => {
+      await readCells(prisma, cells.map((c) => c.idx), a, b, (ts, kind, pos, w, v, cu, pr) => {
         const slots = want.get(ts); if (!slots) return;
-        for (const s of slots) { wave[pos * N + s] = w; wind[pos * N + s] = v; src[s] = SRC.ANALOG; }
+        for (const s of slots) { wave[pos * N + s] = w; wind[pos * N + s] = v; current[pos * N + s] = cu; precip[pos * N + s] = pr; src[s] = SRC.ANALOG; }
       });
     }
     usedAnalogYears = [...new Set(sorted.map((x) => new Date(x).getUTCFullYear()))];
@@ -172,7 +183,7 @@ async function loadCopernicusSeries({ prisma, gridSvc, points, startDate, hours,
 
   // 4. Interpolasi celah ≤ 8 slot (24 jam) per sel
   for (let pos = 0; pos < C; pos++) {
-    for (const arr of [wave, wind]) {
+    for (const arr of [wave, wind, current, precip]) {
       let last = -1;
       for (let s = 0; s < N; s++) {
         if (!Number.isFinite(arr[pos * N + s])) continue;
@@ -206,7 +217,8 @@ async function loadCopernicusSeries({ prisma, gridSvc, points, startDate, hours,
       const w0 = wave[pos * N + s0], w1 = wave[pos * N + s1], v0 = wind[pos * N + s0], v1 = wind[pos * N + s1];
       if (!Number.isFinite(w0) || !Number.isFinite(v0)) return null;
       const w = Number.isFinite(w1) ? w0 + a * (w1 - w0) : w0, v = Number.isFinite(v1) ? v0 + a * (v1 - v0) : v0;
-      return { wave: w, windKt: v, source: SRC_NAME[src[s0]] };
+      const lerp = (arr) => { const x0 = arr[pos * N + s0], x1 = arr[pos * N + s1]; if (!Number.isFinite(x0)) return null; return Number.isFinite(x1) ? x0 + a * (x1 - x0) : x0; };
+      return { wave: w, windKt: v, current: lerp(current), precip: lerp(precip), source: SRC_NAME[src[s0]] };
     },
     describe() {
       return {

@@ -35,10 +35,17 @@ function localizeEnv(raw, { siteLevel, interfaceType, siteCurrentMs, missingPoli
     tp: Number.isFinite(raw.tp) ? raw.tp : null,
     windMs: Number.isFinite(raw.windMs) ? raw.windMs : (Number.isFinite(raw.windKt) ? raw.windKt * 0.514444 : null),
     currentMs: Number.isFinite(raw.currentMs) ? raw.currentMs : null,
+    precipMm: Number.isFinite(raw.precipMm) ? raw.precipMm : null,
     visibilityM: Number.isFinite(raw.visibilityM) ? raw.visibilityM : null,
     windDirDeg: raw.windDirDeg, waveDirDeg: raw.waveDirDeg, currentDirDeg: raw.currentDirDeg,
   };
   if (factor !== 1.0) assumed.push('hs_local_transform');
+  // Curah hujan nyata (mm/3jam) → jarak pandang. Hujan lebat menurunkan visibilitas pandu/sandar (batas TOM visibility).
+  // Model indikatif: mm/jam = precip/3; vis = 10000 / (1 + 0,8·mm/jam), lantai 500 m. Data nyata → tidak ditandai asumsi.
+  if (env.visibilityM == null && env.precipMm != null) {
+    const mmPerH = Math.max(0, env.precipMm) / 3;
+    env.visibilityM = Math.round(Math.max(500, 10000 / (1 + 0.8 * mmPerH)));
+  }
   if (missingPolicy === 'PROXY') {
     if (env.tp == null && tpProxy === 'OCIMF_FETCH') {
       // OCIMF STS Mooring Load Guide 2022 Tabel 2.2 hlm.10: Tp indikatif dari angin & fetch
@@ -75,7 +82,7 @@ function simulatePortCall(p) {
   // stop/restart, disconnect, unmooring, departure — dipakai UI detail TOM per kapal & log Layer 2.
   const milestones = [];
   const ms = (code, label, a, b, extra = {}) => milestones.push({ code, label, startH: +a.toFixed(2), endH: +b.toFixed(2), durH: +(b - a).toFixed(2), status: 'OK', ...extra });
-  const envNote = (e) => (e ? `Hs ${r2(e.hs)} m · Tp ${r2(e.tp)} s · angin ${r2(e.windMs)} m/s · arus ${r2(e.currentMs)} m/s` : undefined);
+  const envNote = (e) => (e ? `Hs ${r2(e.hs)} m · Tp ${r2(e.tp)} s · angin ${r2(e.windMs)} m/s · arus ${r2(e.currentMs)} m/s${Number.isFinite(e.precipMm) ? ` · hujan ${r2(e.precipMm)} mm/3j` : ''}${Number.isFinite(e.visibilityM) ? ` · pandang ${Math.round(e.visibilityM)} m` : ''}` : undefined);
   const stats = { waitBerthH: 0, waitConnectH: 0, stoppedH: 0, contingencyH: 0, restarts: 0, stops: 0, disconnectsUnderWeather: 0, unknownHoldH: 0, assumedSteps: 0, steps: 0, plannedEarlyStops: 0, departureWaitH: 0, ocimfStops: 0 };
   // OCIMF STS 2022 (TOM-2 indikatif): hanya untuk profil SBS (kapal tertambat berdampingan dengan FSRU/FSU)
   const ocimfOn = String(profileId || '').startsWith('SBS') && o.ocimfCheck !== 'OFF';
@@ -305,7 +312,7 @@ function simulatePortCall(p) {
       const e = r.env || {};
       let stopBreach = null;
       try { const b = screen(getLimitSet(profileId, 'CARGO_CESSATION', o), e, 'STOP').breaches; stopBreach = b.length ? brief(b).join('; ') : null; } catch (_) { stopBreach = null; }
-      envSeries.push({ tH: sH, hs: r2(e.hs), offHs: r2(e.offshoreHs), tp: r2(e.tp), windMs: r2(e.windMs), currentMs: r2(e.currentMs), source: raw?.source || null, stopBreach });
+      envSeries.push({ tH: sH, hs: r2(e.hs), offHs: r2(e.offshoreHs), tp: r2(e.tp), windMs: r2(e.windMs), currentMs: r2(e.currentMs), precipMm: r2(e.precipMm), visibilityM: Number.isFinite(e.visibilityM) ? Math.round(e.visibilityM) : null, source: raw?.source || null, stopBreach });
     }
     const fixed = dur.non_cargo_hours + (dur.ramp_overhead_hours ?? 0.5 * (dur.ramp_up_hours + dur.ramp_down_hours)) + (volumeM3 / qEff);
     return {
@@ -322,7 +329,7 @@ function simulatePortCall(p) {
   }
 }
 
-const slim = (e) => (e ? { hs: r2(e.hs), offHs: r2(e.offshoreHs), tp: r2(e.tp), wind: r2(e.windMs), cur: r2(e.currentMs) } : null);
+const slim = (e) => (e ? { hs: r2(e.hs), offHs: r2(e.offshoreHs), tp: r2(e.tp), wind: r2(e.windMs), cur: r2(e.currentMs), precip: r2(e.precipMm), vis: Number.isFinite(e.visibilityM) ? Math.round(e.visibilityM) : null } : null);
 const r2 = (v) => (Number.isFinite(v) ? +v.toFixed(2) : null);
 const brief = (arr) => (Array.isArray(arr) && arr.length ? arr.slice(0, 4).map((b) => (b.parameter ? `${b.parameter} ${typeof b.value === 'number' ? +b.value.toFixed(2) : b.value}${b.limit != null ? ` vs ${b.limit}` : ''}` : b.reason)) : undefined);
 

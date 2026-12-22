@@ -1123,6 +1123,8 @@ model WeatherGridFrame {
   kind       String // "history" | "forecast"
   wave       Bytes
   wind       Bytes
+  current    Bytes? // current_speed, packed Int16 cm/s (-32768 = no data); null for pre-v2 rows
+  precip     Bytes? // curah hujan, packed Int16 0.1 mm/3h (-32768 = no data); null for pre-v2 rows
   importedAt DateTime @default(now())
 
   @@index([kind, timestamp])
@@ -1133,6 +1135,8 @@ model WeatherGridFrameRegionalStaging {
   kind       String
   wave       Bytes
   wind       Bytes
+  current    Bytes?
+  precip     Bytes?
   importedAt DateTime @default(now())
 
   @@index([kind, timestamp])

@@ -192,16 +192,25 @@ exports.weatherCell = async (req, res) => {
     const rows = await prisma.$queryRawUnsafe(
       `SELECT "timestamp", "kind",
          get_byte(wv, $1::int) + get_byte(wv, $2::int) * 256 AS w,
-         get_byte(wd, $1::int) + get_byte(wd, $2::int) * 256 AS s
-       FROM (SELECT "timestamp", "kind", "wave" || ''::bytea AS wv, "wind" || ''::bytea AS wd FROM "WeatherGridFrame"
+         get_byte(wd, $1::int) + get_byte(wd, $2::int) * 256 AS s,
+         CASE WHEN cu IS NULL THEN NULL ELSE get_byte(cu, $1::int) + get_byte(cu, $2::int) * 256 END AS c,
+         CASE WHEN pr IS NULL THEN NULL ELSE get_byte(pr, $1::int) + get_byte(pr, $2::int) * 256 END AS p
+       FROM (SELECT "timestamp", "kind", "wave" || ''::bytea AS wv, "wind" || ''::bytea AS wd, "current" AS cu, "precip" AS pr FROM "WeatherGridFrame"
              WHERE "timestamp" >= $3::timestamp AND "timestamp" <= $4::timestamp OFFSET 0) f ORDER BY "timestamp"`,
       idx * 2, idx * 2 + 1, from.toISOString(), to.toISOString(),
     );
     const signed = (v) => (v >= 32768 ? v - 65536 : v);
     const series = rows.map((r) => {
       const w = signed(Number(r.w)), v = signed(Number(r.s));
+      const c = r.c == null ? null : signed(Number(r.c));
+      const p = r.p == null ? null : signed(Number(r.p));
       const windMs = v === -32768 ? null : v / 10;
-      return { timestamp: r.timestamp.toISOString(), kind: r.kind, hs: w === -32768 ? null : w / 100, windMs, windKt: windMs == null ? null : +(windMs * 1.94384).toFixed(1) };
+      return {
+        timestamp: r.timestamp.toISOString(), kind: r.kind,
+        hs: w === -32768 ? null : w / 100, windMs, windKt: windMs == null ? null : +(windMs * 1.94384).toFixed(1),
+        currentMs: c == null || c === -32768 ? null : c / 100, // arus m/s
+        precipMm: p == null || p === -32768 ? null : p / 10,   // curah hujan mm / 3 jam
+      };
     });
     const at = series.find((p) => p.timestamp === ts.toISOString()) || null;
     res.json({ cell: { idx, latitude: cLat, longitude: cLon, distKm: +distKm.toFixed(1), step: g.step }, requested: ts.toISOString(), at, series });

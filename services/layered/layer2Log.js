@@ -78,7 +78,8 @@ function header(rec) {
   return [
     `# Log perhitungan Layer 2 — run ${rec.id}`,
     `# Mulai ${rec.startedAt}${rec.finishedAt ? ` · selesai ${rec.finishedAt}` : ' · (masih berjalan)'}`,
-    '# Format: [L2 jam UTC] isi. Satuan: Hs m, angin kn (VWRM) / m/s (TOM), waktu jam sejak awal horizon (H+), volume m³.',
+    '# Format: [L2 jam UTC] isi. Satuan: Hs m, angin kn (VWRM) / m/s (TOM), arus m/s, curah hujan mm/3jam, visibilitas m, waktu jam sejak awal horizon (H+), volume m³.',
+    '# Arus & curah hujan: data grid Copernicus (WeatherGridFrame kolom current/precip) bila ada; curah hujan menurunkan visibilitas (batas TOM pandu/sandar). Jika kolom kosong → arus/visibilitas proxy (ditandai di assumedDataPct).',
     '# Sumber cuaca per slot: FC = Copernicus forecast, HIST = history, F3H = WeatherForecast3h, ANALOG = tanggal sama tahun history, INTERP = interpolasi, KLIM = klimatologi.',
     '# Downtime cuaca = tunggu/stop TOM + shelter/tunda berangkat VWRM. Speed loss/dibatasi/reroute = tambahan waktu layar (bukan downtime).',
     '',
@@ -226,8 +227,8 @@ function logTrack(log, track, sd) {
 /** Cuaca lokal di berth per slot 3 jam selama kunjungan + apakah batas STOP (cargo cessation) terlampaui — hanya ke file. */
 function logEnvSeries(log, es, sd) {
   if (!Array.isArray(es) || !es.length) return;
-  log.detail(`           ┌ slot 3 jam UTC      Hs lokal  Hs offshore  Tp s   angin m/s  arus m/s  sumber   batas STOP cargo`);
-  for (const e of es) log.detail(`           │ ${pad(slotFmt(e.tH, sd), 18)} ${pad(n(e.hs), 9)} ${pad(n(e.offHs), 12)} ${pad(n(e.tp, 1), 6)} ${pad(n(e.windMs), 10)} ${pad(n(e.currentMs), 9)} ${pad(srcShort(e.source), 8)} ${e.stopBreach ? `LEWAT: ${e.stopBreach}` : 'aman'}`);
+  log.detail(`           ┌ slot 3 jam UTC      Hs lokal  Hs offshore  Tp s   angin m/s  arus m/s  hujan mm  pandang m  sumber   batas STOP cargo`);
+  for (const e of es) log.detail(`           │ ${pad(slotFmt(e.tH, sd), 18)} ${pad(n(e.hs), 9)} ${pad(n(e.offHs), 12)} ${pad(n(e.tp, 1), 6)} ${pad(n(e.windMs), 10)} ${pad(n(e.currentMs), 9)} ${pad(n(e.precipMm, 1), 9)} ${pad(e.visibilityM == null ? '-' : Math.round(e.visibilityM), 10)} ${pad(srcShort(e.source), 8)} ${e.stopBreach ? `LEWAT: ${e.stopBreach}` : 'aman'}`);
   log.detail(`           └`);
 }
 
@@ -240,7 +241,7 @@ function logLocationSeries(log, series, locs, startDate, days) {
   log.sub(`Cuaca Copernicus per lokasi — sel grid terdekat (offshore), ${days} hari × 8 slot 3 jam`);
   const base = new Date(startDate).getTime();
   for (const L of locs) {
-    let maxHs = 0, maxW = 0, at = null; const src = {};
+    let maxHs = 0, maxW = 0, maxCur = 0, maxPre = 0, hasCur = false, hasPre = false, at = null; const src = {};
     const rows = [];
     for (let d = 0; d < days; d++) {
       const cells = [];
@@ -251,11 +252,14 @@ function logLocationSeries(log, series, locs, startDate, days) {
         src[w.source] = (src[w.source] || 0) + 1;
         if (w.wave > maxHs) { maxHs = w.wave; at = tH; }
         maxW = Math.max(maxW, w.windKt);
+        if (Number.isFinite(w.current)) { hasCur = true; maxCur = Math.max(maxCur, w.current); }
+        if (Number.isFinite(w.precip)) { hasPre = true; maxPre = Math.max(maxPre, w.precip); }
         cells.push(`${n(w.wave)}/${pad(n(w.windKt, 0), 2)}`);
       }
       rows.push(`      ${new Date(base + d * 864e5).toISOString().slice(0, 10)} │ ${cells.join(' ')}`);
     }
-    log.kv(`Cuaca ${L.name}`, `Hs maks ${n(maxHs)} m (${at != null ? slotFmt(at, startDate) : '-'}) · angin maks ${n(maxW, 1)} kn · slot per sumber ${JSON.stringify(Object.fromEntries(Object.entries(src).map(([k, c]) => [srcShort(k), c])))}`);
+    const cp = `${hasCur ? ` · arus maks ${n(maxCur)} m/s` : ''}${hasPre ? ` · hujan maks ${n(maxPre, 1)} mm/3j` : ''}`;
+    log.kv(`Cuaca ${L.name}`, `Hs maks ${n(maxHs)} m (${at != null ? slotFmt(at, startDate) : '-'}) · angin maks ${n(maxW, 1)} kn${cp} · slot per sumber ${JSON.stringify(Object.fromEntries(Object.entries(src).map(([k, c]) => [srcShort(k), c])))}`);
     log.detail(`      tanggal    │ Hs m/angin kn per slot UTC: 00     03     06     09     12     15     18     21`);
     for (const r of rows) log.detail(r);
   }

@@ -80,6 +80,8 @@ function simulateHubSpoke(cfg) {
       siteLevel: s.siteLevel, demandM3h: (Number(s.demandM3Day) || 0) / 24, demandProfile: DEMAND_SHAPES[s.demandProfile] ? s.demandProfile : null,
       borDayFrac: storageBorFrac, inv: inv0, initialInventoryM3: inv0, borLossM3: 0, feederLoadedM3: 0, motherDeliveredM3: 0,
       lastT: 0, stockoutH: 0, unmetM3: 0, consumedM3: 0, deliveredM3: 0, daily: [], dayAcc: { min: Infinity, so: 0 }, calls: 0, maxStockoutRunH: 0, curRunH: 0,
+      // events: ledger event inventori per node untuk rekonstruksi rumus Excel (feeder event-level). m3 > 0 = masuk, < 0 = keluar.
+      events: [],
     };
   };
   const hub = makeNode(hc.hubStop, true);
@@ -108,7 +110,7 @@ function simulateHubSpoke(cfg) {
       if (Math.abs(t1 - dayEnd) < 1e-9) { node.daily.push({ day: Math.round(dayEnd / 24), endM3: Math.round(node.inv), minM3: Math.round(node.dayAcc.min), stockoutH: +node.dayAcc.so.toFixed(2) }); node.dayAcc = { min: node.inv, so: 0 }; }
     }
   }
-  const deliverNode = (node, t, m3) => { advanceNode(node, t); const room = Math.max(0, node.maxM3 - node.inv); const got = Math.min(room, Math.max(0, m3)); node.inv += got; node.deliveredM3 += got; return got; };
+  const deliverNode = (node, t, m3) => { advanceNode(node, t); const room = Math.max(0, node.maxM3 - node.inv); const got = Math.min(room, Math.max(0, m3)); node.inv += got; node.deliveredM3 += got; if (got > 0) node.events.push({ tH: +Math.min(t, H).toFixed(3), m3: +got.toFixed(1), kind: node.isHub ? 'mother-in' : 'feeder-in' }); return got; };
 
   // ── Rute & cuaca ──
   const posOf = (name) => (name === terminal.name ? [terminal.lat, terminal.lon] : (nodeByName[name] ? [nodeByName[name].lat, nodeByName[name].lon] : null));
@@ -249,6 +251,7 @@ function simulateHubSpoke(cfg) {
       const pcL = portCall(v, hub.name, hub.lat, hub.lon, hub.siteLevel, feederProfHub, 'LOAD', give, cfg.hub?.qShoreM3h);
       const loadedInH = transferredWithinHorizon(pcL, H);
       hub.inv = Math.max(hub.heelM3, hub.inv - loadedInH); hub.feederLoadedM3 += loadedInH; // kurangi inventori hub
+      if (loadedInH > 0) hub.events.push({ tH: +Math.min(v.t, H).toFixed(3), m3: -(+loadedInH.toFixed(1)), kind: 'feeder-out', sat: sat.name });
       v.cargo = Math.min(v.cap, v.cargo + loadedInH); v.trips++;
       if (v.t >= H) continue;
       sail(v, hub.name, sat.name);
@@ -281,6 +284,8 @@ function simulateHubSpoke(cfg) {
       initialInventoryM3: Math.round(s.initialInventoryM3), endInventoryM3: Math.round(s.inv), borLossM3: Math.round(s.borLossM3),
       demandProfile: s.demandProfile || 'flat', recoveryH: +recoveryHours(s).toFixed(1),
       availability: +(1 - s.stockoutH / H).toFixed(4), daily: s.daily,
+      // Parameter & ledger event untuk rekonstruksi rumus Excel (feeder event-level + parity).
+      heelM3: Math.round(s.heelM3), maxM3: Math.round(s.maxM3), demandM3h: +s.demandM3h.toFixed(3), borDayFrac: s.borDayFrac, events: s.events,
     };
   });
   const serviceLevel = siteKpi.length ? Math.min(...siteKpi.map((s) => s.availability)) : 1;
@@ -333,6 +338,8 @@ function simulateHubSpoke(cfg) {
       minInventoryM3: Math.round(Math.min(...hub.daily.map((d) => d.minM3), hub.inv)), stockoutH: +hub.stockoutH.toFixed(1),
       motherCount: hc.motherCount, feederCount: hc.feederCount, feederVessel: hc.feederVessel.name, feederCapacityM3: Math.round(hc.feederVessel.capacityM3), satellites: sats.map((s) => s.name),
       heelM3Floor: Math.round(hub.heelM3), maxM3: Math.round(hub.maxM3), daily: hub.daily,
+      // Ledger event hub (mother-in + / feeder-out −) & parameter untuk rekonstruksi rumus Excel.
+      demandM3h: +hub.demandM3h.toFixed(3), borDayFrac: hub.borDayFrac, events: hub.events,
     },
     energyBalanceM3: {
       loaded: Math.round(loadedTotalM3), delivered: Math.round(totDelivered), deliveredToDemand: Math.round(totDelivered), consumed: Math.round(totCons),

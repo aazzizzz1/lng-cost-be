@@ -15,6 +15,9 @@ const TILE_SIZE = 256;
 const RAMPS = {
   wave: { scale: 0.01, stops: [[0, [30, 60, 200]], [1, [0, 170, 230]], [2, [40, 190, 90]], [3, [240, 220, 40]], [4, [240, 140, 30]], [6, [200, 30, 30]]] },
   wind: { scale: 0.1, stops: [[0, [190, 220, 255]], [5, [90, 190, 230]], [10, [60, 190, 110]], [15, [240, 200, 50]], [20, [220, 60, 40]]] },
+  // arus laut (m/s, grid current_scale 0.01) & curah hujan (mm/3 jam, grid precip_scale 0.1). Frame pra-v2 (null) → tile kosong.
+  current: { scale: 0.01, stops: [[0, [220, 245, 245]], [0.5, [90, 200, 210]], [1, [70, 150, 220]], [1.5, [120, 90, 210]], [2, [90, 30, 150]]] },
+  precip: { scale: 0.1, stops: [[0, [235, 245, 255]], [1, [150, 210, 245]], [5, [70, 160, 230]], [10, [40, 90, 200]], [20, [20, 30, 120]]] },
 };
 
 let grid = null;
@@ -79,7 +82,7 @@ function loadMonth(source, month) {
     const line = rawLine.replace(/^,/, '').trim();
     if (!line.startsWith('{"t"')) continue;
     const frame = JSON.parse(line);
-    frames.set(frame.t, { w: toInt16(frame.w), s: toInt16(frame.s) });
+    frames.set(frame.t, { w: toInt16(frame.w), s: toInt16(frame.s), c: Array.isArray(frame.c) ? toInt16(frame.c) : null, p: Array.isArray(frame.p) ? toInt16(frame.p) : null });
   }
   monthCache.set(key, frames);
   if (monthCache.size > MONTH_CACHE_LIMIT) monthCache.delete(monthCache.keys().next().value);
@@ -96,8 +99,20 @@ async function getFrame(timestamp) {
   }
   let frame = null;
   try {
-    const row = await prisma.weatherGridFrame.findUnique({ where: { timestamp: new Date(timestamp) } });
-    if (row) frame = { w: bufferToInt16(row.wave), s: bufferToInt16(row.wind), kind: row.kind };
+    // Raw SQL (bukan findUnique) agar kolom current/precip selalu terbaca walau Prisma client belum di-generate ulang
+    // setelah ALTER TABLE menambah kolom — findUnique hanya mengembalikan field yang dikenal client.
+    const rows = await prisma.$queryRawUnsafe(
+      'SELECT "wave", "wind", "current", "precip", "kind" FROM "WeatherGridFrame" WHERE "timestamp" = $1::timestamp LIMIT 1',
+      new Date(timestamp).toISOString(),
+    );
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (row) {
+      frame = {
+        w: bufferToInt16(row.wave), s: bufferToInt16(row.wind),
+        c: row.current ? bufferToInt16(row.current) : null, p: row.precip ? bufferToInt16(row.precip) : null,
+        kind: row.kind,
+      };
+    }
   } catch (err) {
     frame = null;
   }
@@ -172,7 +187,8 @@ async function renderTile(layer, timestamp, z, x, y) {
   if (!frame) return { error: 'timestamp_unavailable' };
 
   const ramp = RAMPS[layer];
-  const values = layer === 'wave' ? frame.w : frame.s;
+  const values = { wave: frame.w, wind: frame.s, current: frame.c, precip: frame.p }[layer];
+  if (!values) return { png: blankTile }; // frame pra-v2 tanpa arus/hujan
   const max = ramp.stops[ramp.stops.length - 1][0];
   const world = TILE_SIZE * 2 ** z;
   const lonOf = (px) => ((x * TILE_SIZE + px) / world) * 360 - 180;
@@ -260,7 +276,9 @@ async function pointSeries(lat, lon, from, to) {
   const rows = await prisma.$queryRaw`
     SELECT "timestamp", "kind",
       get_byte("wave", ${cell.idx * 2}::int) + get_byte("wave", ${offset}::int) * 256 AS w,
-      get_byte("wind", ${cell.idx * 2}::int) + get_byte("wind", ${offset}::int) * 256 AS s
+      get_byte("wind", ${cell.idx * 2}::int) + get_byte("wind", ${offset}::int) * 256 AS s,
+      CASE WHEN "current" IS NULL THEN NULL ELSE get_byte("current", ${cell.idx * 2}::int) + get_byte("current", ${offset}::int) * 256 END AS c,
+      CASE WHEN "precip"  IS NULL THEN NULL ELSE get_byte("precip",  ${cell.idx * 2}::int) + get_byte("precip",  ${offset}::int) * 256 END AS p
     FROM "WeatherGridFrame"
     WHERE "timestamp" >= ${from.toISOString()}::timestamp AND "timestamp" <= ${to.toISOString()}::timestamp
     ORDER BY "timestamp"`;
@@ -270,11 +288,15 @@ async function pointSeries(lat, lon, from, to) {
     series: rows.map((r) => {
       const w = signed(Number(r.w));
       const s = signed(Number(r.s));
+      const c = r.c == null ? null : signed(Number(r.c));
+      const p = r.p == null ? null : signed(Number(r.p));
       return {
         timestamp: r.timestamp.toISOString(),
         kind: r.kind,
         waveHeight: w === MISSING ? null : w / 100,
         windSpeed: s === MISSING ? null : s / 10,
+        currentSpeed: c == null || c === MISSING ? null : c / 100, // cm/s → m/s
+        precip: p == null || p === MISSING ? null : p / 10,        // 0.1 mm → mm / 3 jam
       };
     }),
   };
@@ -396,10 +418,14 @@ async function sampleAt(lat, lon, timestamp) {
   if (!frame || idx < 0) return null;
   const w = frame.w[idx];
   const s = frame.s[idx];
+  const c = frame.c ? frame.c[idx] : null;
+  const p = frame.p ? frame.p[idx] : null;
   return {
     timestamp, kind: frame.kind, cellIndex: idx,
     wave: w === MISSING ? null : w / 100,
     wind: s === MISSING ? null : s / 10,
+    current: c == null || c === MISSING ? null : c / 100, // m/s
+    precip: p == null || p === MISSING ? null : p / 10,   // mm / 3 jam
   };
 }
 

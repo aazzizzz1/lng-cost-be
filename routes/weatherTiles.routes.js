@@ -56,7 +56,7 @@ const PREVIEW_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>We
 #ui{position:absolute;z-index:1000;top:10px;right:10px;background:#fffd;padding:8px 10px;border-radius:6px;width:250px}
 #ui *{display:block;width:100%;margin:3px 0;box-sizing:border-box}#ui label{display:inline;width:auto}</style></head>
 <body><div id="map"></div><div id="ui">
-<select id="layer"><option>wave</option><option>wind</option></select>
+<select id="layer"><option>wave</option><option>wind</option><option>current</option><option>precip</option></select>
 <input id="ts" type="datetime-local" step="10800"><span id="info"></span>
 <input id="op" type="range" min="0.1" max="1" step="0.05" value="0.8">
 <div><input type="checkbox" id="gl" style="display:inline;width:auto" checked> <label for="gl">Grid cell outline (zoom 7+)</label></div>
