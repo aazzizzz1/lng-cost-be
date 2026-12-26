@@ -29,6 +29,8 @@ const POINT_LABEL = ['L0', 'L1', 'L2', 'L3', 'S01', 'S12', 'S23', 'SR'];
 function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nSim }) {
   const wb = new Workbook();
   if (input.vw_rr == null) input = { ...input, ...require('../tom/exceedResponses').toInput({ exceedAction: input.vw_action }) }; // snapshot lama
+  // Basis energi per-terminal (GIIGNL, sama dengan engine Layer 1); m³ LNG/BBTUD = 1000 / mmbtuPerM3. Fallback 24,04 (snapshot lama).
+  const M3_PER_BBTUD = Number(input.lng_mmbtu_per_m3) > 0 ? 1000 / Number(input.lng_mmbtu_per_m3) : 1000 / 24.04;
   const H = Number(input.horizon_days) * 24 || 4368;
   const NSIM = nSim || Math.max(3000, Math.ceil(H * 2.2) + 600);
   const NG = Math.max(weather.length + 8, Math.ceil((Number(input.horizon_days) + 40) * 8));
@@ -107,7 +109,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   invec('loc_name', 'Nama');
   invec('loc_lat', 'Lintang', '°');
   invec('loc_lon', 'Bujur', '°');
-  invec('loc_demand_bbtud', 'Demand', 'BBTUD', 'm³/hari = BBTUD × 1000 / 24,04 (terminal diabaikan)');
+  invec('loc_demand_bbtud', 'Demand', 'BBTUD', 'm³/hari = BBTUD × k_BBTUD (GIIGNL per-terminal; terminal diabaikan)');
   invec('loc_tank_m3', 'Kapasitas tangki penerima', 'm³');
   invec('loc_init_pct', 'Isi awal tangki', 'fraksi', 'Dibatasi filling_pct', '0.0%');
   invec('loc_profile', 'Profil TOM', '', 'Hasil resolusi profil pada run', null, 'prof');
@@ -145,7 +147,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   reftable('Faktor Hs offshore → lokal berth (LOCAL_HS_FACTOR)', ['Kelas site', 'Faktor'], refs.localFactors, 'r_FAC', 'r_FACK');
   const kTop = reftable('Konstanta kode', ['Konstanta', 'Nilai'], [
     ['restrictSpeedFactor Z2', 0.85], ['contingencySpeedFactor Z4', 0.6], ['stepH VWRM & TOM', 0.5], ['maxDelayDepartureH', 168], ['shelter maks (21 hari)', 504],
-    ['FIX_D angin PREPARE_TO_STOP (m/s)', refs.fixdWind[0]], ['FIX_D angin STOP (m/s)', refs.fixdWind[1]], ['FIX_D angin DISCONNECT (m/s)', refs.fixdWind[2]], ['knot → m/s', 0.514444], ['BBTUD → m³/hari', 1000 / 24.04], ['BIG (tanpa batas)', 1e6]]);
+    ['FIX_D angin PREPARE_TO_STOP (m/s)', refs.fixdWind[0]], ['FIX_D angin STOP (m/s)', refs.fixdWind[1]], ['FIX_D angin DISCONNECT (m/s)', refs.fixdWind[2]], ['knot → m/s', 0.514444], ['BBTUD → m³/hari', M3_PER_BBTUD], ['BIG (tanpa batas)', 1e6]]);
   ['RSF', 'CSF', 'STEP', 'MAXDELAY', 'SHMAX', 'WS1', 'WS2', 'WS3', 'KN', 'BBTUD', 'BIG'].forEach((k, i) => name(`k_${k}`, `Ref!$B$${kTop + i}`));
 
   // ════════════════ Param ════════════════
@@ -236,7 +238,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
     });
   }
   PV('ISFIXD', 'Profil FIX_D (aksi angin bertahap)', (c, n) => `IF(INDEX(p_PROFL,1,${n})="FIX_D",1,0)`);
-  PV('DH', 'Demand (m³/jam)', (c, n) => `IF(AND(${c}>=1,${c}<=p_K),INDEX(i_loc_demand_bbtud,1,${n})*k_BBTUD/24,0)`, 'BBTUD × 1000/24,04 / 24');
+  PV('DH', 'Demand (m³/jam)', (c, n) => `IF(AND(${c}>=1,${c}<=p_K),INDEX(i_loc_demand_bbtud,1,${n})*k_BBTUD/24,0)`, 'BBTUD × k_BBTUD / 24');
   PV('MAXM3', 'Isi maks tangki = tangki × filling_pct', (c, n) => `INDEX(i_loc_tank_m3,1,${n})*i_fill_pct`);
   PV('HEEL', 'Heel tangki = tangki × unpumpable_pct', (c, n) => `INDEX(i_loc_tank_m3,1,${n})*i_unpump_pct`);
   PV('INV0', 'Inventori awal = min(tangki × isi awal; isi maks)', (c, n) => `MIN(INDEX(i_loc_tank_m3,1,${n})*IF(ISNUMBER(INDEX(i_loc_init_pct,1,${n})),INDEX(i_loc_init_pct,1,${n}),i_fill_pct),INDEX(p_MAXM3,1,${n}))`);
@@ -750,7 +752,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
     const motherNm = Math.max(1, Math.round(nmBtw(0, hubIdx)));
     let feederNm = 0; for (let i = 1; i <= K; i++) if (i !== hubIdx) feederNm = Math.max(feederNm, nmBtw(hubIdx, i)); feederNm = Math.max(1, Math.round(feederNm) || motherNm);
     const demandDown = Math.round((sim.kpi?.demandEnergyM3 || 0) / days)
-      || Math.max(1, Math.round((input.loc_demand_bbtud || []).slice(1, K + 1).reduce((a, b) => a + (+b || 0), 0) * (1000 / 24.04)));
+      || Math.max(1, Math.round((input.loc_demand_bbtud || []).slice(1, K + 1).reduce((a, b) => a + (+b || 0), 0) * M3_PER_BBTUD));
     const storage = Math.round(H.storageM3 || 0), heel = Math.round(H.heelM3Floor ?? storage * 0.05), init = Math.round(H.initialInventoryM3 ?? storage * 0.9);
     const pump = Math.round(input.v_rate || 1000), speed = +(input.v_speed || 14);
     const bor = +(input.storage_bor_pct_day ?? 0.04), fill = +(input.fill_pct || 0.98);

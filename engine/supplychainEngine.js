@@ -6,6 +6,7 @@
 
 // Holtrop & Mennen speed-loss model (imported from weatherService)
 const { calcSpeedLoss } = require('../services/weatherService');
+const { isWithinSeaWeatherBounds } = require('../services/coastalWeatherService');
 // Spatial route service: dynamic per-segment voyage hours (bathymetry-aware)
 const {
   computeDynamicVoyageHours,
@@ -20,20 +21,33 @@ const {
   evaluateMarineFuelAndVoyageEconomics,
   estimateCargoPhaseLossesM3,
   calculateCRF,
+  validateVesselFuelData,
   resolveVesselEngineMode,
 } = require('../services/marineFuelEngineService');
+const {
+  LAYER1_DEFAULT_PRICES,
+  getLngEnergyFactors,
+  normalizeLngPrice,
+  convertMmscfdToBbtud,
+} = require('../utils/lngEnergyHelper');
 const {
   solveVoyageScheduleAndPortOperations,
   getVesselSizeClass,
   getCappedVesselPumpRate,
   calculatePortCallDuration,
 } = require('../services/portOperationService');
+const {
+  simulateShipSyncedClusterTanks,
+  normalizeInitialInventoryConfig,
+  repeatSubAnnualTimeSeries,
+} = require('../utils/tankSimulationCore');
+const SEARCH_SPACE_POLICY_LABEL = 'Best-Found Feasible Solution (Beam Search + Exact Held-Karp TSP)';
 const prisma = require('../config/db');
 const { updateJobProgress } = require('../services/runProgressService');
 const { compactVesselEvaluationsList, compactSingleRowNoCatalog } = require('../utils/resultCompaction');
 const { recordAndPrintAuditTrail } = require('./supplychainAuditLogger');
-const { solveAlnsRoutes, heldKarpOrders, permutations, HELD_KARP_MAX_LOCATIONS } = require('./routing');
-// Katalog referensi Layer 1 disimpan di PostgreSQL dan dimuat in-place oleh referenceData.ensureLoaded().
+// Code Layer 1 loads prisma/data_terminal_master.json here; lng-cost-be serves the SAME array shape
+// from PostgreSQL via referenceData (filled in place by ensureLoaded(), awaited before any run).
 const terminalMasterList = require('../services/layer1/referenceData').terminalMaster;
 
 // Infrastructure Cost Engine (Layer 1 Datasets: Trestle, Jetty, ORF, Tank, Regas, Pipelines)
@@ -57,7 +71,414 @@ const {
   fsuData,
   calculateReferenceCaseCapex,
   evaluateAllReferenceCases,
+  computeSharedTerminalSystemCapex,
 } = require('./infrastructureCostEngine');
+
+/**
+ * Resolusi faktor konversi energi LNG terminal secara dinamis (GIIGNL 0 C HHV/GCV).
+ * Menghapus ketergantungan konstanta tetap 24.04 / 54.0.
+ */
+function resolveEngineLngContext(terminalLngProps, params = {}, terminalName = 'Badak NGL Bontang') {
+  const candidates = [
+    terminalLngProps,
+    params?.lngProperties?.[terminalName],
+    terminalName,
+    params?.originTerminal ? params?.lngProperties?.[params.originTerminal] : null,
+    params?.originTerminal,
+  ].filter(Boolean);
+  let ef = null;
+  for (const cand of candidates) {
+    try {
+      ef = getLngEnergyFactors(cand, params?.lngPropsMap);
+      break;
+    } catch { /* try next fallback candidate */ }
+  }
+  if (!ef) {
+    ef = getLngEnergyFactors('Badak NGL Bontang');
+  }
+  return {
+    energyFactors: ef,
+    mmbtuPerM3: ef.mmbtuPerM3,
+    mmbtuPerTon: ef.mmbtuPerTon,
+    ghvBtuScf: ef.ghvBtuScf,
+    hhvMassMjKg: ef.hhvMassMjKg,
+    lngDensityKgM3: ef.lngDensityKgM3,
+  };
+}
+
+/**
+ * Single helper envelope kargo & batas kapasitas kapal (I01).
+ */
+function computeVesselCargoEnvelope({
+  capacityM3 = 0,
+  workingVolumeM3 = 0,
+  rtdDays = 0,
+  fillPct = 0.98,
+  unpumpPct = 0.05,
+  borPctDay = 0.15,
+  forcedVolM3 = 0,
+}) {
+  const capM3 = Number(capacityM3) || 0;
+  const workVol = Number(workingVolumeM3) || 0;
+  const fPct = Number(fillPct) > 0 ? Number(fillPct) : 0.98;
+  const uPct = Number(unpumpPct) >= 0 ? Number(unpumpPct) : 0.05;
+  const borFrac = (borPctDay != null && Number.isFinite(Number(borPctDay)) && Number(borPctDay) >= 0) ? Number(borPctDay) / 100 : 0.0015;
+  const rtd = Math.max(0, Number(rtdDays) || 0);
+  const forced = Math.max(0, Number(forcedVolM3) || 0);
+
+  const heelRatio = (1 / Math.max(0.1, 1 - uPct)) - 1;
+  const bogDenom = Math.max(0.1, 1 - (borFrac * rtd));
+  const bogRatio = (1 / bogDenom) - 1;
+
+  const unpumpableVol = heelRatio * workVol;
+  const bogVol = bogRatio * workVol;
+  const maxFill = workVol + unpumpableVol + bogVol + forced;
+  const nominalCapacity = maxFill / fPct;
+
+  const maxLiquidFill = capM3 * fPct;
+  const availableCargoLiquidM3 = Math.max(0, maxLiquidFill - forced);
+  const maxDeliverableCargoCap = availableCargoLiquidM3 / (1 + heelRatio + bogRatio);
+
+  return {
+    unpumpableVol,
+    bogVol,
+    maxFill,
+    nominalCapacity,
+    maxLiquidFill,
+    maxDeliverableCargoCap,
+    maxVesselCargoM3: maxDeliverableCargoCap,
+    fillPct: fPct,
+    unpumpPct: uPct,
+    borFrac,
+  };
+}
+
+/**
+ * Jadwal pemeliharaan standar M11W2 (Bulan 11 Minggu 2, durasi maintDays, pengisian 98% dipicu 1 RTD sebelumnya) (C-03).
+ */
+function buildMaintenanceScheduleMeta({
+  horizonDays = 365,
+  calendarYearDays = null,
+  rawInputDays = null,
+  isSubAnnual = false,
+  maintDays = 10,
+  rtdDays = 4,
+  fillPct = 0.98,
+  startDate = null,
+} = {}) {
+  const calDays = Math.max(365, Number(calendarYearDays) || (Number(horizonDays) === 366 ? 366 : 365));
+  const hDays = Math.max(1, Number(horizonDays) || calDays);
+  const rawDays = Math.max(1, Number(rawInputDays) || hDays);
+  const subAnnualFlag = Boolean(isSubAnnual || rawDays < calDays);
+  const mDays = (maintDays != null && Number.isFinite(Number(maintDays))) ? Math.max(0, Number(maintDays)) : 10;
+  const rtd = Math.max(0, Number(rtdDays) || 0);
+
+  let resolvedStartIso = null;
+  let calendarM11W2Day = null;
+  if (startDate) {
+    const parsed = startDate instanceof Date ? startDate : new Date(String(startDate).trim());
+    if (!isNaN(parsed.getTime())) {
+      const sUtc = new Date(Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate()));
+      resolvedStartIso = sUtc.toISOString().slice(0, 10);
+      // Bulan 11 Minggu ke-2 (November tanggal 8) yang jatuh di dalam horizon simulasi
+      for (let yrOffset = 0; yrOffset <= 1; yrOffset++) {
+        const nov8 = new Date(Date.UTC(sUtc.getUTCFullYear() + yrOffset, 10, 8));
+        const diffDays = Math.round((nov8.getTime() - sUtc.getTime()) / (1000 * 60 * 60 * 24));
+        if (diffDays >= 0 && diffDays < hDays) {
+          calendarM11W2Day = Math.max(1, Math.min(Math.max(1, hDays - mDays), diffDays));
+          break;
+        }
+      }
+    }
+  }
+
+  const m11w2StartDay = mDays > 0
+    ? (calendarM11W2Day != null ? calendarM11W2Day : Math.min(Math.max(1, hDays - mDays), Math.round((311 / 365) * hDays)))
+    : null;
+  const m11w2EndDay = m11w2StartDay != null ? Math.min(hDays, m11w2StartDay + mDays - 1) : null;
+  const preFillStartDay = m11w2StartDay != null ? Math.max(1, parseFloat((m11w2StartDay - rtd).toFixed(2))) : null;
+  return {
+    windowCode: 'M11W2',
+    maintDays: mDays,
+    horizonDays: hDays,
+    rawInputDays: rawDays,
+    calendarYearDays: calDays,
+    startDate: resolvedStartIso,
+    repetitionFactor: parseFloat((hDays / rawDays).toFixed(6)),
+    isSubAnnual: subAnnualFlag,
+    horizonModeLabel: subAnnualFlag
+      ? `Mode Repetisi Tahunan (${rawDays}h -> ${calDays}h)`
+      : `Horizon Penuh (${hDays}h / Kalender ${calDays}h)`,
+    m11w2StartDay,
+    m11w2EndDay,
+    preFillTargetPct: parseFloat(((Number(fillPct) || 0.98) * 100).toFixed(1)),
+    preFillLeadRtdDays: parseFloat(rtd.toFixed(3)),
+    preFillStartDay,
+  };
+}
+
+/**
+ * Evaluasi kebutuhan & biaya sewa kapal pengganti (Relief Vessel / Spot Charter) selama Dry-Dock M11W2.
+ * Pemicu: ketahanan ruang kerja efektif tangki darat (98% -> heel 5%) < maintenance_days.
+ * Rumus biaya atasan: (Sewa Tahunan/Periode / horizonDays) * maintenance_days * spotCharterMultiplier (default 2x).
+ */
+function evaluateVesselReliefCharter({
+  vessel,
+  rentCostPeriod = 0,
+  horizonDays = 365,
+  calendarYearDays = null,
+  maintDays = 10,
+  mode = 'deficit',
+  spotMultiplier = 2,
+  locations = [],
+  storagePerLoc = {},
+  demandBBTUD = {},
+  lngCtx = null,
+  fillPct = 0.98,
+  unpumpPct = 0.05,
+  inflationFactor = 1,
+  rtdDays = 7,
+  voyagesYear = null,
+  routeLegs = [],
+  maxDeliverableCargoCapM3 = null,
+  horizonMeta = null,
+  preExpandedTimeSeries = null,
+  params = {},
+} = {}) {
+  const normMode = (String(mode || 'deficit').trim().toLowerCase() === 'relief_vessel') ? 'relief_vessel' : 'deficit';
+  const mDays = (maintDays != null && Number.isFinite(Number(maintDays))) ? Math.max(0, Number(maintDays)) : 0;
+  const mult = (spotMultiplier != null && Number.isFinite(Number(spotMultiplier)) && Number(spotMultiplier) >= 0)
+    ? Number(spotMultiplier)
+    : 2;
+  const hDays = Math.max(1, Number(horizonDays) || 365);
+  const calDays = Number(calendarYearDays || horizonMeta?.calendarYearDays) || (hDays <= 366 ? hDays : 365);
+  const ratePerDayCOD = rentCostPeriod > 0
+    ? (rentCostPeriod / hDays)
+    : (Number(vessel?.rentPerDayUSD || 0) * (Number(inflationFactor) || 1));
+  const fPct = Number(fillPct) > 0 ? Number(fillPct) : 0.98;
+  const uPct = (typeof unpumpPct === 'number' && Number.isFinite(unpumpPct) && unpumpPct >= 0) ? unpumpPct : 0.05;
+  const workingFrac = Math.max(0.05, fPct - uPct);
+  const mmbtuPerM3 = Number(lngCtx?.mmbtuPerM3) > 0 ? Number(lngCtx.mmbtuPerM3) : 23.785;
+  const hvBtuScf = Number(lngCtx?.ghvBtuScf) > 0 ? Number(lngCtx.ghvBtuScf) : 1050;
+
+  const locList = Array.isArray(locations) ? locations : [];
+  const clusterStops = [];
+  const locDiagnostics = [];
+  let minAutonomySafeDays = Infinity;
+
+  for (const loc of locList) {
+    const capM3 = Math.max(0, Number(storagePerLoc?.[loc] || 0));
+    const demBbtud = Math.max(0, Number(demandBBTUD?.[loc] || 0));
+    const demM3Day = (demBbtud * 1000) / mmbtuPerM3;
+    const autonomySafeDays = demM3Day > 0 ? ((capM3 * workingFrac) / demM3Day) : Infinity;
+    if (autonomySafeDays < minAutonomySafeDays) minAutonomySafeDays = autonomySafeDays;
+    clusterStops.push({
+      loc,
+      capM3,
+      demandBbtud: demBbtud,
+      demandM3Day: demM3Day,
+    });
+    locDiagnostics.push({
+      location: loc,
+      storageM3: Math.round(capM3),
+      workingSafeM3: Math.round(capM3 * workingFrac),
+      demandM3Day: parseFloat(demM3Day.toFixed(2)),
+      autonomySafeDays: Number.isFinite(autonomySafeDays) ? parseFloat(autonomySafeDays.toFixed(2)) : null,
+      breachesHeel: false,
+    });
+  }
+
+  const tripCap = Number(maxDeliverableCargoCapM3) > 0
+    ? Number(maxDeliverableCargoCapM3)
+    : Math.max(1, (Number(vessel?.capacityM3 || 1000)) * workingFrac);
+
+  const simRes = simulateShipSyncedClusterTanks({
+    clusterStops,
+    rtdDays: Number(rtdDays) > 0 ? Number(rtdDays) : 7,
+    voyagesYear,
+    routeLegs,
+    maxDeliverableCargoCapM3: tripCap,
+    horizonDays: hDays,
+    calendarYearDays: calDays,
+    startDate: horizonMeta?.startDate || params?.timeHorizon?.startDate || null,
+    maintDays: mDays,
+    reliefMode: normMode,
+    timeSeries: preExpandedTimeSeries ? null : params?.demandTimeSeries,
+    preExpandedTimeSeries,
+    hvBtuScf,
+    mmbtuPerM3,
+    fillingPct: fPct,
+    unpumpablePct: uPct,
+    initialInventoryMode: params?.initial_inventory_mode || 'startup',
+    initialTankPct: params?.initial_tank_pct ?? 0,
+    params,
+    recordSeries: false,
+  });
+
+  const triggerSet = new Set(simRes.triggerLocations || []);
+  for (const diag of locDiagnostics) {
+    diag.breachesHeel = triggerSet.has(diag.location);
+    const stMatch = (simRes.stopStates || []).find((s) => s.loc === diag.location);
+    if (stMatch) {
+      diag.serviceLevelVolumePct = stMatch.serviceLevelVolumePct;
+      diag.blackoutHours = stMatch.blackoutHours;
+      diag.minOperationalLevelM3 = Math.round(stMatch.minOperationalLevelM3);
+    }
+  }
+
+  const triggerLocations = [...triggerSet];
+  const needsRelief = mDays > 0 && triggerLocations.length > 0;
+  const reliefApplied = normMode === 'relief_vessel' && Boolean(simRes.triggersReliefCharter);
+  const reliefCostUsd = reliefApplied ? (ratePerDayCOD * mDays * mult) : 0;
+
+  const tankSimSummary = {
+    isShipSynced: true,
+    clusterServiceLevelPct: simRes.clusterServiceLevelPct,
+    totalTargetM3: Math.round(simRes.totalTargetM3 * 100) / 100,
+    totalServedM3: Math.round(simRes.totalServedM3 * 100) / 100,
+    totalTargetMmbtu: Math.round(simRes.totalTargetMmbtu * 100) / 100,
+    totalServedMmbtu: Math.round(simRes.totalServedMmbtu * 100) / 100,
+    totalUnservedMmbtu: Math.round(simRes.totalUnservedMmbtu * 100) / 100,
+    totalBlackoutHours: simRes.totalBlackoutHours,
+    normalBlackoutHours: simRes.normalBlackoutHours ?? 0,
+    maintBlackoutHours: simRes.maintBlackoutHours ?? 0,
+    normalOperationUnservedM3: simRes.normalOperationUnservedM3 ?? 0,
+    maintenanceUnservedM3: simRes.maintenanceUnservedM3 ?? 0,
+    maxTripDropM3: simRes.maxTripDropM3,
+    massConservationOk: simRes.massConservationOk,
+    voyageReconciliationOk: simRes.voyageReconciliationOk ?? true,
+    initialInventoryConfig: simRes.initialInventoryConfig,
+    reconciliation: simRes.reconciliation,
+    stopSummaries: (simRes.stopStates || []).map((st) => ({
+      loc: st.loc,
+      capM3: st.capM3,
+      heelLimitM3: st.heelLimitM3,
+      initialInvM3: st.initialInvM3,
+      minOperationalLevelM3: Math.round(st.minOperationalLevelM3 * 100) / 100,
+      targetDemandM3: Math.round(st.targetDemandM3 * 100) / 100,
+      actualServedM3: Math.round(st.actualServedM3 * 100) / 100,
+      targetEnergyMmbtu: Math.round(st.targetEnergyMmbtu * 100) / 100,
+      actualServedMmbtu: Math.round(st.actualServedMmbtu * 100) / 100,
+      serviceLevelVolumePct: st.serviceLevelVolumePct,
+      deliveriesCount: st.deliveriesCount,
+      reliefDeliveriesCount: st.reliefDeliveriesCount,
+      blackoutHours: st.blackoutHours,
+      normalBlackoutHours: st.normalBlackoutHours ?? 0,
+      maintBlackoutHours: st.maintBlackoutHours ?? 0,
+      normalOperationUnservedM3: Math.round((st.normalOperationUnservedM3 || 0) * 100) / 100,
+      maintenanceUnservedM3: Math.round((st.maintenanceUnservedM3 || 0) * 100) / 100,
+      preCommissioningHours: st.preCommissioningHours,
+      heelBreached: st.heelBreached,
+      maintHeelBreached: Boolean(st.maintHeelBreached),
+    })),
+  };
+
+  return {
+    mode: normMode,
+    spotMultiplier: mult,
+    maintDays: mDays,
+    ratePerDayCOD: parseFloat(ratePerDayCOD.toFixed(2)),
+    needsRelief,
+    reliefApplied,
+    reliefCostUsd,
+    triggerLocations,
+    minAutonomySafeDays: Number.isFinite(minAutonomySafeDays) ? parseFloat(minAutonomySafeDays.toFixed(2)) : null,
+    locDiagnostics,
+    tankSimSummary,
+  };
+}
+
+function buildDeliveredMetricsSummary({ periodMmbtu = 0, tacPeriodUsd = 0, tankSimSummary = null } = {}) {
+  const targetMmbtu = Number(periodMmbtu) > 0 ? Number(periodMmbtu) : Number(tankSimSummary?.totalTargetMmbtu || 0);
+  let slPct = tankSimSummary && Number.isFinite(Number(tankSimSummary.clusterServiceLevelPct))
+    ? Number(tankSimSummary.clusterServiceLevelPct)
+    : 100;
+  slPct = Math.max(0, Math.min(100, slPct));
+  const servedMmbtu = targetMmbtu > 0 ? targetMmbtu * (slPct / 100) : Number(tankSimSummary?.totalServedMmbtu || 0);
+  const unservedMmbtu = Math.max(0, targetMmbtu - servedMmbtu);
+  const designUnitCost = targetMmbtu > 0 ? (Number(tacPeriodUsd || 0) / targetMmbtu) : 0;
+  const actualServedUnitCost = servedMmbtu > 0 ? (Number(tacPeriodUsd || 0) / servedMmbtu) : null;
+  return {
+    total_target_energy_mmbtu: Math.round(targetMmbtu * 100) / 100,
+    total_served_energy_mmbtu: Math.round(servedMmbtu * 100) / 100,
+    unserved_energy_mmbtu: Math.round(unservedMmbtu * 100) / 100,
+    service_level_volume_pct: Number(slPct.toFixed(4)),
+    design_unit_cost_usd_mmbtu: Number(designUnitCost.toFixed(4)),
+    actual_served_unit_cost_usd_mmbtu: actualServedUnitCost != null ? Number(actualServedUnitCost.toFixed(4)) : null,
+  };
+}
+
+function aggregateReliefCharterSummary(vesselRows, params = {}) {
+  const rows = (Array.isArray(vesselRows) ? vesselRows : []).filter(Boolean);
+  const totalReliefCostUsd = rows.reduce((s, r) => s + Number(r['relief_charter_cost'] ?? r.reliefCharterInfo?.reliefCostUsd ?? 0), 0);
+  const triggerLocations = [...new Set(rows.flatMap(r => r.reliefCharterInfo?.triggerLocations || []))];
+  const affectedVesselsCount = rows.filter(r => Boolean(r.reliefCharterInfo?.reliefApplied)).length;
+  const needsRelief = rows.some(r => Boolean(r.reliefCharterInfo?.needsRelief));
+  const rawMode = String(params?.maintenance_replacement_mode || 'deficit').trim().toLowerCase();
+  const mode = rawMode === 'relief_vessel' ? 'relief_vessel' : 'deficit';
+  const spotMultiplier = params?.spot_charter_multiplier != null ? Number(params.spot_charter_multiplier) : 2;
+  const maintDays = params?.maintenance_days != null ? Number(params.maintenance_days) : 10;
+  return {
+    mode,
+    spotMultiplier,
+    maintDays,
+    needsRelief,
+    reliefApplied: affectedVesselsCount > 0 || totalReliefCostUsd > 0,
+    reliefCostUsd: totalReliefCostUsd,
+    affectedVesselsCount,
+    totalVesselsEvaluated: rows.length,
+    triggerLocations,
+    perVessel: rows.map((r, idx) => ({
+      role: r.reliefRoleLabel || `Kapal ${idx + 1}`,
+      vesselName: r['Nama Kapal'] || r.vesselName || '-',
+      ...(r.reliefCharterInfo || { reliefApplied: false, reliefCostUsd: 0, triggerLocations: [] }),
+    })),
+  };
+}
+
+/**
+ * Menghitung komparasi Straight-Line (1/Pyears) vs CRF (10%, Pyears thn) lengkap dengan daftar item CAPEX terkena CRF (E01, D05).
+ */
+function buildCrfComparativeSummary({
+  capexItems = [],
+  totalCapexUsd = 0,
+  totalOpexPeriodUsd = 0,
+  periodMmbtu = 1,
+  horizonDays = 365,
+  calendarYearDays = null,
+  discountRate = 0.10,
+  projectLifeYears = 20,
+}) {
+  const calDays = Math.max(365, Number(calendarYearDays) || (Number(horizonDays) === 366 ? 366 : 365));
+  const hDays = Math.max(1, Number(horizonDays) || calDays);
+  const pYears = Math.max(1, Number(projectLifeYears) || 20);
+  const capex = Math.max(0, Number(totalCapexUsd) || 0);
+  const opex = Math.max(0, Number(totalOpexPeriodUsd) || 0);
+  const denom = periodMmbtu > 0 ? periodMmbtu : 1;
+
+  const crfVal = calculateCRF(discountRate, pYears);
+  const capexPeriodSL = (capex / pYears) * (hDays / calDays);
+  const capexPeriodCRF = (capex * crfVal) * (hDays / calDays);
+
+  const logisticsTotalSLUsd = capexPeriodSL + opex;
+  const logisticsTotalCRFUsd = capexPeriodCRF + opex;
+  const logisticsCostSLUsdMmbtu = logisticsTotalSLUsd / denom;
+  const crfLogisticsCostUsdMmbtu = logisticsTotalCRFUsd / denom;
+
+  return {
+    straightLineAmortizationYears: pYears,
+    capexPeriodSLUsd: parseFloat(capexPeriodSL.toFixed(2)),
+    capexPeriodCRFUsd: parseFloat(capexPeriodCRF.toFixed(2)),
+    crf: parseFloat(crfVal.toFixed(6)),
+    discountRate: Number(discountRate),
+    projectLifeYears: pYears,
+    logisticsTotalSLUsd: parseFloat(logisticsTotalSLUsd.toFixed(2)),
+    logisticsTotalCRFUsd: parseFloat(logisticsTotalCRFUsd.toFixed(2)),
+    logisticsCostSLUsdMmbtu: parseFloat(logisticsCostSLUsdMmbtu.toFixed(6)),
+    crfLogisticsCostUsdMmbtu: parseFloat(crfLogisticsCostUsdMmbtu.toFixed(6)),
+    crfCapexItems: capexItems.filter(it => Number(it?.amountUsd || 0) > 0),
+  };
+}
 
 // Specific Fuel Consumption standards (IMO 4th GHG Study Table 19)
 const SCF_LNG = 165; // g/kWh (Dual-fuel LNG)
@@ -146,104 +567,156 @@ function roundUpDecimal(x, decimal = 1) {
   return Math.ceil(x * factor) / factor;
 }
 
-const ALNS_DEFAULT_CANDIDATES = 5;
+function permutations(arr) {
+  if (arr.length <= 1) return [arr.slice()];
+  const res = [];
+  for (let i = 0; i < arr.length; i++) {
+    const head = arr[i];
+    const tail = arr.slice(0, i).concat(arr.slice(i + 1));
+    for (const p of permutations(tail)) res.push([head, ...p]);
+  }
+  return res;
+}
 
 /**
- * Matriks jam pelayaran H dan jarak D (NM) untuk [terminal, ...selectedLocations].
- * Indeks 0 = terminal pemuat, 1..m = lokasi tujuan. Dipakai Held-Karp dan ALNS.
+ * Menemukan kandidat permutasi rute optimal secara matematis eksak untuk satu kapal:
+ * - Point-to-Point (isP2P): jarak/waktu selalu simetris terhadap urutan kunjungan -> cukup 1 urutan.
+ * - Milk-Run <= 4 lokasi: enumerasi penuh permutations() (maks 24 urutan).
+ * - Milk-Run >= 5 lokasi (hingga 14 lokasi): Held-Karp Exact Bitmask Dynamic Programming
+ *   yang menjamin menemukan rute terpendek global setara memeriksa seluruh N! permutasi
+ *   untuk setiap kemungkinan titik akhir (mengakomodasi perbedaan rate Laden vs Ballast).
  */
-async function buildLegMatrices({
-  terminal, selectedLocations, vessel, vesselLegMemory, savedSwKeys, legHoursCache,
-  weatherCacheByZone, geoMap, swMap, distanceMap, sdMap, maxJettyM, params,
-  isSiteWeatherActive, isWeatherActive, analysisYear, isRisk,
+async function solveExactOptimalRoutesForVessel({
+  terminal,
+  selectedLocations,
+  isP2P,
+  vessel,
+  vesselLegMemory,
+  savedSwKeys,
+  legHoursCache,
+  weatherCacheByZone,
+  geoMap,
+  swMap,
+  distanceMap,
+  sdMap,
+  maxJettyM,
+  params,
+  isSiteWeatherActive,
+  isWeatherActive,
+  analysisYear,
+  isRisk = false,
+  silentConsole = false,
 }) {
+  if (!Array.isArray(selectedLocations) || selectedLocations.length <= 1 || isP2P) {
+    return [selectedLocations];
+  }
+  const m = selectedLocations.length;
+  if (m <= 4) {
+    return permutations(selectedLocations);
+  }
+  if (m > 14) {
+    // Pengaman batas bitmask memori (>16.384 state): tetap pakai permutations bila dipaksa? Tidak mungkin OOM, jaga fallback urut
+    return [selectedLocations];
+  }
+
+  // Pre-compute semua pasang leg [terminal, ...selectedLocations] sekali ke vesselLegMemory
   const nodes = [terminal, ...selectedLocations];
-  const n = nodes.length;
-  const H = Array.from({ length: n }, () => new Float64Array(n).fill(Infinity));
-  const D = Array.from({ length: n }, () => new Float64Array(n).fill(Infinity));
+  const nodeCount = nodes.length; // m + 1
+  const H = Array.from({ length: nodeCount }, () => new Float64Array(nodeCount).fill(Infinity));
   const dummyBerth = {};
-  for (let u = 0; u < n; u++) {
-    for (let v = 0; v < n; v++) {
+
+  for (let u = 0; u < nodeCount; u++) {
+    for (let v = 0; v < nodeCount; v++) {
       if (u === v) continue;
+      const origin = nodes[u];
+      const dest = nodes[v];
       const { dist } = await resolveRouteLegGeometry({
-        origin: nodes[u], dest: nodes[v], vessel, vesselLegMemory, savedSwKeys,
+        origin, dest, vessel, vesselLegMemory, savedSwKeys,
         weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
         maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear,
-        berthData: dummyBerth, isRisk,
+        berthData: dummyBerth, isRisk, silentConsole,
       });
       if (dist != null && dist > 0) {
-        D[u][v] = dist;
-        H[u][v] = getLegHours(legHoursCache, vessel.name, nodes[u], nodes[v], dist, vessel, weatherCacheByZone);
+        H[u][v] = getLegHours(legHoursCache, vessel.name, origin, dest, dist, vessel, weatherCacheByZone, geoMap);
       }
     }
   }
-  return { H, D };
-}
 
-/**
- * Pencarian urutan kunjungan (rute kapal) untuk satu kapal:
- * - Point-to-Point (isP2P) / 1 lokasi: jarak & waktu simetris terhadap urutan -> cukup 1 urutan.
- * - Milk-Run <= 4 lokasi: enumerasi penuh permutations() (maks 24 urutan).
- * - Milk-Run 5-14 lokasi: Held-Karp eksak (sama dengan Code Layer 1).
- * - ALNS (Destroy & Repair): dipilih pengguna (params.useAlnsRouting / routingAlgorithm 'alns') agar ringan untuk
- *   lokasi banyak, dan otomatis dipakai bila lokasi > 14 (batas eksak).
- * Array hasil membawa properti non-enumerable `telemetry` untuk log audit.
- */
-async function solveExactOptimalRoutesForVessel({
-  terminal, selectedLocations, isP2P, vessel, vesselLegMemory, savedSwKeys, legHoursCache,
-  weatherCacheByZone, geoMap, swMap, distanceMap, sdMap, maxJettyM, params,
-  isSiteWeatherActive, isWeatherActive, analysisYear, isRisk = false, demandBBTUD = {},
-}) {
-  const withTelemetry = (routes, telemetry) => {
-    Object.defineProperty(routes, 'telemetry', { value: telemetry, enumerable: false });
-    return routes;
-  };
-  if (!Array.isArray(selectedLocations) || selectedLocations.length <= 1 || isP2P) {
-    return withTelemetry([selectedLocations], { algorithm: isP2P ? 'single-order (P2P simetris)' : 'single-order', evaluatedRoutes: 1 });
+  // Held-Karp Bitmask DP untuk rute dari terminal (node 0) melalui subset bitmask di 1..m berakhir di (last + 1)
+  const N = 1 << m;
+  const dp = new Float64Array(N * m).fill(Infinity);
+  const parent = new Int8Array(N * m).fill(-1);
+
+  for (let i = 0; i < m; i++) {
+    const h0 = H[0][i + 1];
+    if (Number.isFinite(h0)) {
+      dp[(1 << i) * m + i] = h0;
+    }
   }
-  const m = selectedLocations.length;
-  const wantsAlns = Boolean(params?.useAlnsRouting) || params?.routingAlgorithm === 'alns';
-  const matrixArgs = {
-    terminal, selectedLocations, vessel, vesselLegMemory, savedSwKeys, legHoursCache,
-    weatherCacheByZone, geoMap, swMap, distanceMap, sdMap, maxJettyM, params,
-    isSiteWeatherActive, isWeatherActive, analysisYear, isRisk,
-  };
 
-  if (wantsAlns || m > HELD_KARP_MAX_LOCATIONS) {
-    const { H, D } = await buildLegMatrices(matrixArgs);
-    const alns = solveAlnsRoutes({
-      selectedLocations, H, D, demandBBTUD, vesselName: vessel.name,
-      maxCandidates: Number(params?.alnsMaxCandidates) > 0 ? Number(params.alnsMaxCandidates) : ALNS_DEFAULT_CANDIDATES,
+  for (let mask = 1; mask < N; mask++) {
+    const base = mask * m;
+    for (let last = 0; last < m; last++) {
+      if (!(mask & (1 << last))) continue;
+      const cur = dp[base + last];
+      if (!Number.isFinite(cur)) continue;
+      const fromNode = last + 1;
+      for (let nxt = 0; nxt < m; nxt++) {
+        if (mask & (1 << nxt)) continue;
+        const edge = H[fromNode][nxt + 1];
+        if (!Number.isFinite(edge)) continue;
+        const nMask = mask | (1 << nxt);
+        const idx = nMask * m + nxt;
+        const cand = cur + edge;
+        if (cand < dp[idx]) {
+          dp[idx] = cand;
+          parent[idx] = last;
+        }
+      }
+    }
+  }
+
+  const fullMask = N - 1;
+  const endpointCandidates = [];
+  for (let endIdx = 0; endIdx < m; endIdx++) {
+    const ladenH = dp[fullMask * m + endIdx];
+    const retH = H[endIdx + 1][0];
+    if (!Number.isFinite(ladenH) || !Number.isFinite(retH)) continue;
+
+    // Rekonstruksi permutasi eksak terpendek untuk titik akhir endIdx
+    const routeIndices = [];
+    let curIdx = endIdx;
+    let curMask = fullMask;
+    while (curIdx !== -1) {
+      routeIndices.push(curIdx);
+      const prevIdx = parent[curMask * m + curIdx];
+      curMask ^= (1 << curIdx);
+      curIdx = prevIdx;
+    }
+    routeIndices.reverse();
+    endpointCandidates.push({
+      totalHours: ladenH + retH,
+      route: routeIndices.map(idx => selectedLocations[idx]),
     });
-    return withTelemetry(alns.routes, {
-      ...alns.telemetry,
-      locations: m,
-      evaluatedRoutes: alns.routes.length,
-      ...(!wantsAlns ? { fallbackReason: `${m} lokasi > batas pencarian eksak ${HELD_KARP_MAX_LOCATIONS}; otomatis memakai ALNS` } : {}),
-    });
   }
 
-  if (m <= 4) {
-    const all = permutations(selectedLocations);
-    return withTelemetry(all, { algorithm: 'permutation (eksak)', enumeratedRoutes: all.length, evaluatedRoutes: all.length, locations: m });
+  if (endpointCandidates.length === 0) {
+    return [selectedLocations];
   }
 
-  const { H } = await buildLegMatrices(matrixArgs);
-  const hk = heldKarpOrders(selectedLocations, H);
-  return withTelemetry(hk.routes, {
-    algorithm: 'Held-Karp (eksak)', evaluatedRoutes: hk.routes.length, locations: m,
-    bestHours: Number.isFinite(hk.bestHours) ? +hk.bestHours.toFixed(2) : null,
-  });
+  endpointCandidates.sort((a, b) => a.totalHours - b.totalHours);
+  const seenRoutes = new Set();
+  const optimalRoutes = [];
+  for (const ec of endpointCandidates) {
+    const rk = ec.route.join('|');
+    if (!seenRoutes.has(rk)) {
+      seenRoutes.add(rk);
+      optimalRoutes.push(ec.route);
+    }
+  }
+  return optimalRoutes;
 }
 
-function formatRoutingTelemetry(t) {
-  if (!t) return '';
-  const base = `${t.algorithm}, ${t.enumeratedRoutes != null ? `${t.enumeratedRoutes} urutan dienumerasi, ` : ''}${t.evaluatedRoutes ?? 0} urutan dievaluasi`;
-  if (t.iterations != null) {
-    return `${base}, ${t.iterations} iterasi, perbaikan ${t.improvementPct ?? 0}% vs tur awal${t.fallbackReason ? ` (${t.fallbackReason})` : ''}`;
-  }
-  return base;
-}
 /**
  * Resolve dan cache geometri pelayaran per-leg dalam satu kapal agar permutasi rute
  * tidak mengulang query A* / DB berulang kali untuk leg yang sama.
@@ -252,7 +725,7 @@ async function resolveRouteLegGeometry({
   origin, dest, vessel, vesselLegMemory, savedSwKeys,
   weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
   maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear,
-  berthData, isRisk = false,
+  berthData, isRisk = false, silentConsole = false,
 }) {
   const legKey = `${origin}|${dest}`;
   const revLegKey = `${dest}|${origin}`;
@@ -282,7 +755,7 @@ async function resolveRouteLegGeometry({
   }
   if (!weatherCacheByZone && vesselLegMemory.has(revLegKey)) {
     const res = applyCachedEntry(vesselLegMemory.get(revLegKey), true);
-    console.log(`     ⚡ Rute Pulang Simetris${riskTag}: ${origin} ke ${dest} | Jarak: ${res.dist.toFixed(1)} NM (Otomatis membalik rute pergi)`);
+    if (!silentConsole) console.log(`     ⚡ Rute Pulang Simetris${riskTag}: ${origin} ke ${dest} | Jarak: ${res.dist.toFixed(1)} NM (Otomatis membalik rute pergi)`);
     return res;
   }
 
@@ -298,7 +771,7 @@ async function resolveRouteLegGeometry({
   let routeDeadEnd = false;
   const activeBathyEngine = params?.bathyEngine === 'gebco' ? 'gebco' : 'batnas';
   if (geoMap && geoMap[origin] && geoMap[dest]) {
-    console.log(`  -> [Leg] ${origin} ke ${dest} | Draft: ${vessel.draft}m`);
+    if (!silentConsole) console.log(`  -> [Leg] ${origin} ke ${dest} | Draft: ${vessel.draft}m`);
     updateJobProgress({
       stage: 'routing',
       message: `Mengevaluasi rute laut & batimetri: ${origin} ➔ ${dest}`,
@@ -307,7 +780,7 @@ async function resolveRouteLegGeometry({
     try {
       const rRes = await computeRoute(
         { name: origin, lat: geoMap[origin].latitude, lon: geoMap[origin].longitude },
-        { name: dest,   lat: geoMap[dest].latitude,   lon: geoMap[dest].longitude },
+        { name: dest, lat: geoMap[dest].latitude, lon: geoMap[dest].longitude },
         {
           draft: vessel.draft,
           vesselId: vessel.id,
@@ -319,9 +792,11 @@ async function resolveRouteLegGeometry({
           bottomTypeInner: params?.bottomTypeInner,
           bottomTypeOuter: params?.bottomTypeOuter,
           siteWeatherEnabled: isSiteWeatherActive,
+          outerChannelHs: params?.outerChannelHs,
           weatherEnabled: isWeatherActive,
           timeHorizon: params?.timeHorizon,
           analysisYear,
+          silentConsole,
         }
       );
       if (rRes && rRes.distanceNm > 0) {
@@ -335,12 +810,14 @@ async function resolveRouteLegGeometry({
         berthDest = rRes.berthDest || null;
         if (!berthData[origin] && berthOrigin) berthData[origin] = berthOrigin;
         if (!berthData[dest] && berthDest) berthData[dest] = berthDest;
-        console.log(`     ✅ A* Engine${riskTag}: ${rRes.fromCache ? 'CACHE DB' : 'HITUNG BARU'} | ${dist.toFixed(1)} NM | ${legWaypoints.length} waypoints | ${legTotalReal || 0} sel cuaca`);
+        if (!silentConsole) console.log(`     ✅ A* Engine${riskTag}: ${rRes.fromCache ? 'CACHE DB' : 'HITUNG BARU'} | ${dist.toFixed(1)} NM | ${legWaypoints.length} waypoints | ${legTotalReal || 0} sel cuaca`);
       } else if (rRes && rRes.distanceNm < 0) {
         routeDeadEnd = true;
       }
     } catch (err) {
-      console.warn(`     ⚠️ A* Engine${riskTag} gagal: ${err.message} -> Menggunakan fallback swMap.`);
+      // Jangan pernah fallback diam-diam ke garis lurus Haversine saat A* atau GeoTIFF melempar error
+      console.error(`     ❌ A* Engine${riskTag} error fatal (${origin} -> ${dest}): ${err.message}`);
+      throw err;
     }
   }
 
@@ -361,7 +838,7 @@ async function resolveRouteLegGeometry({
         if (bDestRaw) berthDest = { ...bDestRaw, locationName: dest, origLat: bDestRaw.origLat ?? geoMap?.[dest]?.latitude, origLon: bDestRaw.origLon ?? geoMap?.[dest]?.longitude };
         if (!berthData[origin] && berthOrigin) berthData[origin] = berthOrigin;
         if (!berthData[dest] && berthDest) berthData[dest] = berthDest;
-        console.log(`     📦 Fallback swMap${riskTag}: ${dist.toFixed(1)} NM | ${legWaypoints.length} waypoints${reversed ? ' (dibalik)' : ''}`);
+        if (!silentConsole) console.log(`     📦 Fallback swMap${riskTag}: ${dist.toFixed(1)} NM | ${legWaypoints.length} waypoints${reversed ? ' (dibalik)' : ''}`);
 
         const vesselKey = makeRouteKey(origin, dest, vessel.draft, vessel.name, {
           speedKts: vessel.speedKnot,
@@ -387,7 +864,7 @@ async function resolveRouteLegGeometry({
               berthDest: sw.berthDest || null,
             };
             await prisma.spatialRouteCache.upsert({ where: { routeKey: vesselKey }, update: dbRecord, create: dbRecord });
-            console.log(`     💾 Tersimpan ke DB: ${vesselKey}`);
+            if (!silentConsole) console.log(`     💾 Tersimpan ke DB: ${vesselKey}`);
           } catch (dbErr) {
             console.warn(`     ⚠️ Gagal simpan ke DB: ${dbErr.message}`);
           }
@@ -496,12 +973,12 @@ function evaluateCapacityLowerBound({
   if (!Number.isFinite(minDistNm) || minDistNm <= 0) return { canSkip: false };
 
   const minRtdDays = (minDistNm / spd) / 24;
-  const demList = selectedLocations.map(l => ((demandBBTUD[l] || 0) / 24.04) * 1000);
+  const { mmbtuPerM3 } = resolveEngineLngContext(params?.lngProperties?.[terminal] || params?.lngProperties, params, terminal);
+  const demList = selectedLocations.map(l => ((demandBBTUD[l] || 0) / mmbtuPerM3) * 1000);
   const demandForBound = isP2P ? Math.max(...demList) : demList.reduce((s, v) => s + v, 0);
+  // I03 (MIRP/GIIGNL ADP): Check 1 murni menguji kargo fisik 1 siklus RTD tanpa maint_buffer_m3 per trip
   const minTripCargoM3 = demandForBound * minRtdDays;
-  const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
-  const minMaintBuffer = minTripCargoM3 * (horizonDays > 0 ? (maintDays / horizonDays) : (maintDays / 365));
-  const minWorkingVol = minTripCargoM3 + minMaintBuffer;
+  const minWorkingVol = minTripCargoM3;
   const unpumpPct = typeof params?.unpumpable_pct === 'number' ? params.unpumpable_pct : 0.05;
   const fillPct = typeof params?.filling_pct === 'number' ? params.filling_pct : 0.98;
   const minUnpumpVol = ((1 / (1 - unpumpPct)) - 1) * minWorkingVol;
@@ -528,7 +1005,7 @@ function evaluateCapacityLowerBound({
  */
 async function precheckSubsetJettyAccess({
   terminal, selectedLocations, vessel, geoMap, maxJettyM, params, weatherCacheByZone,
-  jettyMemCache, deadJettyDrafts,
+  jettyMemCache, deadJettyDrafts, silentConsole = false,
 }) {
   if (!geoMap || !vessel?.draft) return { ok: true };
   const vDraft = parseFloat(vessel.draft);
@@ -559,9 +1036,13 @@ async function precheckSubsetJettyAccess({
           bottomTypeInner: bInner,
           bottomTypeOuter: bOuter,
           weatherCacheByZone,
+          silentConsole,
         });
         jettyMemCache?.set?.(jKey, rep);
-      } catch (_) {
+      } catch (err) {
+        if (/BATNAS Out of Bounds|gagal dimuat/i.test(err?.message || '')) {
+          throw err;
+        }
         rep = null;
       }
     }
@@ -655,9 +1136,9 @@ function haversineNm(lat1, lon1, lat2, lon2) {
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
     Math.cos(toRad(lat1)) *
-      Math.cos(toRad(lat2)) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
+    Math.cos(toRad(lat2)) *
+    Math.sin(dLon / 2) *
+    Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   const distKm = R_km * c;
   return distKm / 1.852; // 1 NM = 1.852 km
@@ -668,9 +1149,9 @@ function haversineNm(lat1, lon1, lat2, lon2) {
 function getDistanceNM(distanceMap, origin, destination, geoMap, spatialDistances) {
   // 1. Prefer spatial (bathymetry) distances when available
   if (spatialDistances) {
-    const sk  = `${origin}|${destination}`;
+    const sk = `${origin}|${destination}`;
     const sk2 = `${destination}|${origin}`;
-    const sv  = spatialDistances.get(sk) ?? spatialDistances.get(sk2);
+    const sv = spatialDistances.get(sk) ?? spatialDistances.get(sk2);
     if (typeof sv === 'number') return sv;
   }
   // 2. Manual route table
@@ -685,11 +1166,11 @@ function getDistanceNM(distanceMap, origin, destination, geoMap, spatialDistance
   return haversineNm(o.latitude, o.longitude, d.latitude, d.longitude);
 }
 // Tank defaults: Data Update User (Tahun 2021: Rp 18.873.918.955,16 per 500 m3)
-const TANK_SIZE_M3        = 500;                  // m3 (fixed unit)
+const TANK_SIZE_M3 = 500;                  // m3 (fixed unit)
 const TANK_PRICE_IDR_2021 = 18873918955.16;       // IDR per 500 m3 unit (Tahun 2021)
-const TANK_BASE_YEAR      = 2021;
-const DEFAULT_TANK_KURS   = 14500;                 // Acuan sementara IDR/USD sebelum konfirmasi kurs final dari user
-const TANK_PRICE_USD      = TANK_PRICE_IDR_2021 / DEFAULT_TANK_KURS; // Base USD per 500 m3 unit (2021)
+const TANK_BASE_YEAR = 2021;
+const DEFAULT_TANK_KURS = 14500;                 // Acuan sementara IDR/USD sebelum konfirmasi kurs final dari user
+const TANK_PRICE_USD = TANK_PRICE_IDR_2021 / DEFAULT_TANK_KURS; // Base USD per 500 m3 unit (2021)
 
 // Risk column map and II-stage map (needed by buildRiskDB)
 const COL_MAP = {
@@ -701,11 +1182,11 @@ const COL_MAP = {
 };
 
 const II_MAP = {
-  P1_Biaya_Operasi: ['II.1','II.2','II.3','II.4','II.5','II.6','II.7','II.8'],
-  P2_Durasi: ['II.1','II.2','II.3','II.4','II.5'],
-  P3_Biaya_Investasi: ['II.1','II.2','II.3','II.4','II.5','II.6','II.7','II.8'],
-  P4_Panjang_Jalur: ['II.2','II.3','II.5'],
-  P5_Kecepatan_Kapal: ['II.2','II.5'],
+  P1_Biaya_Operasi: ['II.1', 'II.2', 'II.3', 'II.4', 'II.5', 'II.6', 'II.7', 'II.8'],
+  P2_Durasi: ['II.1', 'II.2', 'II.3', 'II.4', 'II.5'],
+  P3_Biaya_Investasi: ['II.1', 'II.2', 'II.3', 'II.4', 'II.5', 'II.6', 'II.7', 'II.8'],
+  P4_Panjang_Jalur: ['II.2', 'II.3', 'II.5'],
+  P5_Kecepatan_Kapal: ['II.2', 'II.5'],
 };
 
 const RISK_SECTION_DETAILS = {
@@ -786,13 +1267,26 @@ function normalizeRiskSelections(riskSelections) {
   return {};
 }
 
-function buildRiskDB(riskSelections, riskRows) {
+function filterRiskSelectionsForWeather(normalizedSelections, weatherEnabled = false) {
+  if (!normalizedSelections || typeof normalizedSelections !== 'object') return {};
+  if (!weatherEnabled) return normalizedSelections;
+  const cleaned = {};
+  for (const [iiCode, codes] of Object.entries(normalizedSelections)) {
+    const arr = Array.isArray(codes) ? codes : [];
+    cleaned[iiCode] = arr.filter(c => String(c || '').trim().toUpperCase() !== 'R22');
+  }
+  return cleaned;
+}
+
+function buildRiskDB(riskSelections, riskRows, { weatherEnabled = false } = {}) {
   const db = {
     P1_Biaya_Operasi: {}, P2_Durasi: {}, P3_Biaya_Investasi: {}, P4_Panjang_Jalur: {}, P5_Kecepatan_Kapal: {},
+    excludedByWeather: weatherEnabled ? ['R22'] : [],
   };
   if (!riskSelections || !riskRows || !Array.isArray(riskRows)) return db;
 
-  const normalizedSelections = normalizeRiskSelections(riskSelections);
+  const rawNormalized = normalizeRiskSelections(riskSelections);
+  const normalizedSelections = filterRiskSelectionsForWeather(rawNormalized, weatherEnabled);
   const rowMap = new Map(riskRows.map(r => [r.riskCode, r]));
 
   for (const [iiCode, codes] of Object.entries(normalizedSelections)) {
@@ -826,10 +1320,10 @@ function getRiskImpact(db, pGroup, iiCode) {
   return rec ? rec.impact : 0.0;
 }
 
-function buildRiskSelectionSummary(riskSelections, riskRows) {
+function buildRiskSelectionSummary(riskSelections, riskRows, { weatherEnabled = false } = {}) {
   if (!riskSelections || !riskRows || !Array.isArray(riskRows)) return [];
 
-  const normalizedSelections = normalizeRiskSelections(riskSelections);
+  const normalizedSelections = filterRiskSelectionsForWeather(normalizeRiskSelections(riskSelections), weatherEnabled);
   const rowMap = new Map(riskRows.map((row) => [row.riskCode, row]));
   const summary = [];
 
@@ -908,19 +1402,19 @@ function hitungBiayaPelabuhan(gt, loadingHours, analysisYear, inflationRate) {
   const biayaLtp2022 = jasaLabuh2022 + jasaTambat2022 + jasaPandu2022;
 
   let tundaTetap;
-  if      (gt > 18000) tundaTetap = 2860000;
-  else if (gt > 8000)  tundaTetap = 1299100;
-  else if (gt > 3500)  tundaTetap = 771456;
-  else                 tundaTetap = 546260;
+  if (gt > 18000) tundaTetap = 2860000;
+  else if (gt > 8000) tundaTetap = 1299100;
+  else if (gt > 3500) tundaTetap = 771456;
+  else tundaTetap = 546260;
 
   const biayaPenundaan2022 =
     ((1.120 * tundaTetap) / KURS * loadingHours) +
     (gt * ((1.120 * 10) / KURS) * loadingHours);
 
-  const selisihTahun  = Math.max(0, (analysisYear || 2022) - 2022);
+  const selisihTahun = Math.max(0, (analysisYear || 2022) - 2022);
   const faktorInflasi = Math.pow(1 + (inflationRate || 0), selisihTahun);
   return {
-    ltp:   biayaLtp2022    * faktorInflasi,
+    ltp: biayaLtp2022 * faktorInflasi,
     delay: biayaPenundaan2022 * faktorInflasi,
     gt,
     kurs: KURS,
@@ -941,41 +1435,151 @@ function hitungBiayaPelabuhan(gt, loadingHours, analysisYear, inflationRate) {
 // ─────────────────────────────────────────────────────────────────────────────
 /**
  * Helper: Resolve operational duration in calendar days from timeHorizon or params.
- * Falls back to 365 days if no dates specified.
+ * D01: Rentang berujung tepat di 00:00 (misal 2028-01-01 s/d 2029-01-01) menghasilkan 366 hari tepat (tanpa +1).
  */
-function resolveHorizonDays(input) {
-  // 1. Cek dari rentang data time series jika ada (misal dari file Excel yang diupload)
+function isLeapYear(year) {
+  const y = Number(year);
+  if (!Number.isFinite(y)) return false;
+  return (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
+}
+
+function resolveCalendarYearDays(input = {}) {
+  const ts = input?.demandTimeSeries || input?.params?.demandTimeSeries;
+  const th = input?.timeHorizon || input?.params?.timeHorizon;
+  let refDate = null;
+  if (Array.isArray(ts) && ts.length > 0) {
+    const firstStr = ts
+      .map(r => r?.['Timestamp'] || r?.timestamp || r?.date || r?.['Tanggal'])
+      .find(d => d && typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d.trim()));
+    if (firstStr) {
+      const parsed = new Date(firstStr.trim().replace(' ', 'T'));
+      if (!isNaN(parsed.getTime())) refDate = parsed;
+    }
+  }
+  if (!refDate && th?.startDate) {
+    const parsed = new Date(th.startDate);
+    if (!isNaN(parsed.getTime())) refDate = parsed;
+  }
+  if (refDate) {
+    const y = refDate.getUTCFullYear();
+    const feb29SameYear = isLeapYear(y) ? new Date(Date.UTC(y, 1, 29)) : null;
+    const feb29NextYear = isLeapYear(y + 1) ? new Date(Date.UTC(y + 1, 1, 29)) : null;
+    const endDate = new Date(Date.UTC(y + 1, refDate.getUTCMonth(), refDate.getUTCDate()));
+    if ((feb29SameYear && feb29SameYear >= refDate && feb29SameYear < endDate) ||
+        (feb29NextYear && feb29NextYear >= refDate && feb29NextYear < endDate)) {
+      return 366;
+    }
+    return 365;
+  }
+  const analysisYr = Number(input?.params?.analysis_year || input?.analysis_year || 2028);
+  return isLeapYear(analysisYr) ? 366 : 365;
+}
+
+function parseTsUtcDate(rawStr) {
+  const s = String(rawStr || '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(`${s}T00:00:00Z`);
+  const isoLike = s.replace(' ', 'T');
+  const withTz = /[Zz]|[+-]\d{2}:?\d{2}$/.test(isoLike) ? isoLike : `${isoLike}Z`;
+  const d = new Date(withTz);
+  return !isNaN(d.getTime()) ? d : new Date(isoLike);
+}
+
+function resolveRawHorizonDays(input = {}) {
   const ts = input?.demandTimeSeries || input?.params?.demandTimeSeries;
   if (Array.isArray(ts) && ts.length > 0) {
-    const rawDates = ts
-      .map(r => r.date || r['Tanggal'] || (r['Timestamp'] ? String(r['Timestamp']).split(' ')[0] : null))
-      .filter(d => d && typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d))
+    const rawTimestamps = ts
+      .map(r => r?.['Timestamp'] || r?.timestamp || r?.date || r?.['Tanggal'])
+      .filter(d => d && typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d.trim()))
+      .map(d => d.trim())
       .sort();
-    if (rawDates.length > 0) {
-      const minD = new Date(rawDates[0]);
-      const maxD = new Date(rawDates[rawDates.length - 1]);
-      if (!isNaN(minD.getTime()) && !isNaN(maxD.getTime()) && maxD >= minD) {
-        const diffDays = Math.round((maxD.getTime() - minD.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-        if (diffDays > 0) return diffDays;
+    if (rawTimestamps.length > 0) {
+      const firstStr = rawTimestamps[0];
+      const lastStr = rawTimestamps[rawTimestamps.length - 1];
+      const minD = parseTsUtcDate(firstStr);
+      const maxD = parseTsUtcDate(lastStr);
+      if (minD && maxD && !isNaN(minD.getTime()) && !isNaN(maxD.getTime()) && maxD >= minD) {
+        const msSpan = maxD.getTime() - minD.getTime();
+        if (msSpan === 0) return 1;
+        const hasSubDayTicks = rawTimestamps.some(
+          (s) => /\d{2}:\d{2}/.test(s) && !/(?:^|[T\s])00:00(?::00(?:\.\d+)?)?(?:Z)?$/i.test(s)
+        );
+        const endsAtMidnight = !/\d{2}:\d{2}/.test(lastStr) || /(?:^|[T\s])00:00(?::00(?:\.\d+)?)?(?:Z)?$/i.test(lastStr);
+        const stepOffsetMs = !hasSubDayTicks ? 86400000 : (endsAtMidnight ? 0 : (3 * 3600 * 1000));
+        const exactDays = Math.round((msSpan + stepOffsetMs) / (1000 * 60 * 60 * 24));
+        if (exactDays > 0) return exactDays;
       }
     }
   }
 
-  // 2. Cek dari timeHorizon input (startDate & endDate)
   const th = input?.timeHorizon || input?.params?.timeHorizon;
   if (th?.startDate && th?.endDate) {
     const sDate = new Date(th.startDate);
     const eDate = new Date(th.endDate);
     if (!isNaN(sDate.getTime()) && !isNaN(eDate.getTime()) && eDate >= sDate) {
-      const diffDays = Math.round((eDate.getTime() - sDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-      if (diffDays > 0) return diffDays;
+      const msSpan = eDate.getTime() - sDate.getTime();
+      if (msSpan === 0) return 1;
+      const exactDays = Math.round(msSpan / (1000 * 60 * 60 * 24));
+      if (exactDays > 0) return exactDays;
     }
   }
-  if (input?.params?.charter_days) {
-    const cd = Number(input.params.charter_days);
-    if (!isNaN(cd) && cd > 0) return cd;
+  const numCandidate = Number(
+    (typeof th === 'number' || typeof th === 'string' ? th : null) ??
+    input?.params?.charter_days ??
+    input?.params?.time_horizon ??
+    input?.horizonDays ??
+    input?.params?.horizonDays
+  );
+  if (Number.isFinite(numCandidate) && numCandidate > 0) return numCandidate;
+  return resolveCalendarYearDays(input);
+}
+
+/**
+ * Helper: D05 & I03 — Input < 1 tahun direpetisi sampai genap 1 tahun kalender (365/366) agar output selalu per tahun.
+ */
+function resolveHorizonMeta(input = {}) {
+  const calendarYearDays = resolveCalendarYearDays(input);
+  const rawInputDays = resolveRawHorizonDays(input);
+  const isSubAnnual = rawInputDays < calendarYearDays;
+  const effectiveHorizonDays = isSubAnnual ? calendarYearDays : rawInputDays;
+  const repetitionFactor = rawInputDays > 0 ? (effectiveHorizonDays / rawInputDays) : 1;
+  const th = input?.timeHorizon || input?.params?.timeHorizon;
+  const ts = input?.demandTimeSeries || input?.params?.demandTimeSeries;
+  let startDateStr = th?.startDate ? String(th.startDate).trim().slice(0, 10) : null;
+  if (!startDateStr && Array.isArray(ts) && ts.length > 0) {
+    const firstTs = ts.map(r => r?.['Timestamp'] || r?.timestamp || r?.date || r?.['Tanggal'])
+      .find(d => d && typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d.trim()));
+    if (firstTs) startDateStr = firstTs.trim().slice(0, 10);
   }
-  return 365;
+  return {
+    rawInputDays,
+    calendarYearDays,
+    isSubAnnual,
+    repetitionFactor,
+    effectiveHorizonDays,
+    startDate: startDateStr,
+  };
+}
+
+function resolveHorizonDays(input) {
+  return resolveHorizonMeta(input).effectiveHorizonDays;
+}
+
+/**
+ * I02: Dead stock tangki darat mengikuti input heel kapal (unpumpable_pct),
+ * sehingga Strategi 1 menskalakan gross storage secara simetris: 1 / (filling_pct - heel).
+ */
+function resolveShoreTankGrossRatio(params = {}) {
+  const fillPct = Number(params?.filling_pct) > 0 ? Number(params.filling_pct) : 0.98;
+  const unpumpPct = (typeof params?.unpumpable_pct === 'number' && Number.isFinite(params.unpumpable_pct))
+    ? params.unpumpable_pct
+    : 0.05;
+  const deadStockPct = params?.dead_stock_pct != null ? Number(params.dead_stock_pct) : unpumpPct;
+  const explicitGross = Number(params?.gross_storage_pct);
+  if (params?.useExplicitGrossStoragePct && Number.isFinite(explicitGross) && explicitGross > 1.0) {
+    return explicitGross;
+  }
+  return 1 / Math.max(0.1, fillPct - deadStockPct);
 }
 
 // Master Terminal Database Resolution & Compatibility Surcharge Helper
@@ -1072,8 +1676,19 @@ function isTerminalModChargeApplicable(terminalName) {
   return (term.smallVesselBaseCapexUSD || 0) > 0;
 }
 
-function getEffectiveSpeed(vessel, weatherCacheByZone) {
+function getEffectiveSpeed(vessel, weatherCacheByZone, origin = null, dest = null, geoMap = null) {
   if (!weatherCacheByZone || !vessel.lpp) return vessel.speedKnot;
+  if (geoMap && origin && dest) {
+    const o = geoMap[origin];
+    const d = geoMap[dest];
+    const oLat = Number(o?.latitude ?? o?.lat), oLon = Number(o?.longitude ?? o?.lon);
+    const dLat = Number(d?.latitude ?? d?.lat), dLon = Number(d?.longitude ?? d?.lon);
+    const oValid = Number.isFinite(oLat) && Number.isFinite(oLon);
+    const dValid = Number.isFinite(dLat) && Number.isFinite(dLon);
+    if (oValid && dValid && !isWithinSeaWeatherBounds(oLat, oLon) && !isWithinSeaWeatherBounds(dLat, dLon)) {
+      return vessel.speedKnot;
+    }
+  }
   const zones = Object.values(weatherCacheByZone);
   if (!zones.length) return vessel.speedKnot;
   const wx = zones[0] || { wave: 0, wind: 0 };
@@ -1113,17 +1728,17 @@ async function buildLegHoursCache(vessels, locations, swMap, weatherCacheByZone)
 
 // Get sailing hours for one leg (without risk multiplier).
 // Uses pre-computed spatial cache when available, otherwise dist / effective_speed.
-function getLegHours(legHoursCache, vesselName, origin, dest, distNm, vessel, weatherCacheByZone) {
+function getLegHours(legHoursCache, vesselName, origin, dest, distNm, vessel, weatherCacheByZone, geoMap = null) {
   const h = legHoursCache.get(`${vesselName}|${origin}|${dest}`) ??
-            legHoursCache.get(`${vesselName}|${dest}|${origin}`);
+    legHoursCache.get(`${vesselName}|${dest}|${origin}`);
   if (typeof h === 'number') return h;
-  const spd = getEffectiveSpeed(vessel, weatherCacheByZone);
+  const spd = getEffectiveSpeed(vessel, weatherCacheByZone, origin, dest, geoMap);
   return distNm / (spd > 0 ? spd : vessel.speedKnot);
 }
 
 
-const LOOKAHEAD_TARGET_FEASIBLE = 3;
-const LOOKAHEAD_MAX_INDEX_GAP = 8;
+const LOOKAHEAD_TARGET_FEASIBLE = 6;
+const LOOKAHEAD_MAX_INDEX_GAP = 12;
 
 function shouldStopLookAhead(
   firstFeasibleIndex,
@@ -1140,9 +1755,10 @@ function shouldStopLookAhead(
  * Menghitung durasi & konsumsi MDO-ekivalen per fase (Laden, Ballast, Berth) dari daftar leg rute.
  */
 function computeLegFuelAndHours(legs, isP2P, totalLoadingTime, vessel) {
-  const vBallastTon = Number(vessel.ballastTonPerDay || vessel.fuelConsSea) || 12;
-  const vVoyageTon = Number(vessel.voyageTonPerDay || vessel.fuelConsSea) || 12;
-  const vBerthTon = Number(vessel.berthTonPerDay || vessel.fuelConsPort) || 3;
+  const vVoyageTon = Number(vessel?.voyageTonPerDay ?? vessel?.fuelConsSea) || 0;
+  const rawBalTon = Number(vessel?.ballastTonPerDay ?? vessel?.fuelConsSea);
+  const vBallastTon = (Number.isFinite(rawBalTon) && rawBalTon > 0) ? rawBalTon : vVoyageTon;
+  const vBerthTon = Number(vessel?.berthTonPerDay ?? vessel?.fuelConsPort) || 0;
 
   let fuel_voyage = 0;
   let fuel_ballast = 0;
@@ -1240,11 +1856,14 @@ function evaluateStrategyCAndWinner({
   params,
   vessel,
   terminalLngProps,
+  mmbtuPerM3,
   hargaBBM,
   hargaLNG,
+  hargaLngUnit,
   discountRate,
   projectLifeYears,
   horizonDays,
+  calendarYearDays = null,
   dem_tot_BBTUD,
   cap_term,
   cap_locs_A,
@@ -1252,6 +1871,14 @@ function evaluateStrategyCAndWinner({
   op_locs_A,
   op_term,
   rent_cost,
+  relief_charter_cost = 0,
+  reliefMeta_A = null,
+  relief_charter_cost_C: reliefCostCOverride = null,
+  evaluateReliefForStrategyC = null,
+  lngCtx = null,
+  inflationFactor = 1,
+  horizonMeta = null,
+  preExpandedTimeSeries = null,
   capex_usd_mmbtu_A,
   opex_usd_mmbtu_A,
   total_cost_A,
@@ -1263,8 +1890,20 @@ function evaluateStrategyCAndWinner({
   vesselPumpRate,
   riskUnloadFactor = 0,
 }) {
-  const fillPct = Number(params.filling_pct) || 0.98;
-  const tankSafetyFactor = 1 - (buffer_day > 0 ? 0.10 : 0.05);
+  const fillPct = Number(params?.filling_pct) > 0 ? Number(params.filling_pct) : 0.98;
+  const unpumpPct = (typeof params?.unpumpable_pct === 'number' && Number.isFinite(params.unpumpable_pct)) ? params.unpumpable_pct : 0.05;
+  const deadStockPct = params?.dead_stock_pct != null
+    ? Number(params.dead_stock_pct)
+    : unpumpPct;
+  // I02: Dead stock tangki darat mengikuti input heel kapal (unpumpable_pct), ruang kerja = (fillPct - deadStockPct)
+  const safeTankWorkingFrac = Math.max(0.1, fillPct - deadStockPct);
+  const dynMmbtuPerM3 = Number(mmbtuPerM3) > 0
+    ? Number(mmbtuPerM3)
+    : resolveEngineLngContext(terminalLngProps, params).mmbtuPerM3;
+  const periodMmbtu = dem_tot_BBTUD * 1000 * horizonDays;
+  const calDays = Math.max(365, Number(calendarYearDays) || (horizonDays === 366 ? 366 : 365));
+  const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
+  const maxUtilPct = calDays > 0 ? (1 - (maintDays / calDays)) * 100 : 97.26;
 
   let useful_cargo_C = working_volume_lngc;
   let days_stock_C = days_stock_A;
@@ -1279,21 +1918,25 @@ function evaluateStrategyCAndWinner({
   let total_cost_C = total_cost_A;
   let fuelRes_C = fuelRes_A;
   let rtd_C = RTD;
+  let reliefMeta_C = reliefMeta_A;
+  let relief_charter_cost_C = relief_charter_cost;
 
   let canExpand = false;
+  let isFeasible_C = true;
+  let status_C = 'LOLOS';
   let deltaPortHours_C = 0;
   let cycleCargoLoadedM3_C = vesselLosses.cycleCargoLoadedM3_A;
+  let workingCargo_C = working_volume_lngc;
 
   if (isP2P && route.length > 0 && storage_per_loc_A) {
-    // Evaluasi batas aman tangki darat eksisting per masing-masing spoke P2P
     let sumUsefulLoc = 0;
     let maxLocCargo = 0;
     let minRetainDays = Infinity;
 
     for (const loc of route) {
       const locTankM3 = Number(storage_per_loc_A[loc]) || 0;
-      const safeLocStorage = locTankM3 * fillPct * tankSafetyFactor;
-      const demLocM3Day = ((demandBBTUD[loc] || 0) / 24.04) * 1000;
+      const safeLocStorage = locTankM3 * safeTankWorkingFrac;
+      const demLocM3Day = ((Number(demandBBTUD[loc]) || 0) / dynMmbtuPerM3) * 1000;
       const outLeg = legs.find(l => !l.isBallast && (l.dest === loc || l.dest?.includes(loc)));
       const baseLegCargo = (outLeg && Number(outLeg.cargoM3) > 0) ? Number(outLeg.cargoM3) : (demLocM3Day * RTD);
       const usefulLoc = Math.max(baseLegCargo, Math.min(useful_cargo_B, safeLocStorage));
@@ -1312,65 +1955,153 @@ function evaluateStrategyCAndWinner({
     }
 
     useful_cargo_C = maxLocCargo > 0 ? maxLocCargo : working_volume_lngc;
+    workingCargo_C = sumUsefulLoc > 0 ? sumUsefulLoc : working_volume_lngc;
     const baseSumCargo = vesselLosses.cycleBaseCargoM3 || (working_volume_lngc * route.length);
-    canExpand = sumUsefulLoc > baseSumCargo * 1.02;
+    canExpand = sumUsefulLoc > baseSumCargo * 1.005;
     if (canExpand) {
       rtd_C = RTD + (deltaPortHours_C / 24);
       days_delivered_C = Number.isFinite(minRetainDays) ? minRetainDays : days_stock_A;
-      days_stock_C = Math.max(rtd_C, days_delivered_C);
-      cycleCargoLoadedM3_C = sumUsefulLoc + vesselLosses.totalCargoLossVolM3;
+      // I04: Hapus Math.max(rtd_C, days_delivered_C). Jika days_delivered_C < rtd_C -> STOCKOUT!
+      days_stock_C = days_delivered_C;
     }
   } else {
-    const safeExistingWorkingStorage = selected_storage_total_A * fillPct * tankSafetyFactor;
+    const safeExistingWorkingStorage = selected_storage_total_A * safeTankWorkingFrac;
     useful_cargo_C = Math.min(useful_cargo_B, safeExistingWorkingStorage);
-    canExpand = useful_cargo_C > working_volume_lngc * 1.02;
+    workingCargo_C = useful_cargo_C;
+    canExpand = useful_cargo_C > working_volume_lngc * 1.005;
     if (canExpand) {
       const extraPumpRateC = (1 / Math.max(10, effectiveLoadingRate)) + (1 / Math.max(10, effectiveUnloadingRate));
       deltaPortHours_C = Math.max(0, (useful_cargo_C - working_volume_lngc) * extraPumpRateC);
       rtd_C = RTD + (deltaPortHours_C / 24);
       days_delivered_C = demand_m3_day > 0 ? (useful_cargo_C / demand_m3_day) : days_stock_A;
-      days_stock_C = Math.max(rtd_C, days_delivered_C);
-      cycleCargoLoadedM3_C = useful_cargo_C + vesselLosses.totalCargoLossVolM3;
+      days_stock_C = days_delivered_C;
     }
   }
 
   if (canExpand) {
     const totalLoadingTime_C = totalLoadingTime + deltaPortHours_C;
-    voyages_C = Math.max(1, horizonDays / days_stock_C);
-    util_C = (rtd_C * voyages_C / horizonDays) * 100;
+    // I04: Diskualifikasi jika waktu habis stok < durasi siklus RTD baru
+    if (days_delivered_C < rtd_C - 1e-6) {
+      isFeasible_C = false;
+      status_C = 'STOCKOUT';
+      voyages_C = days_delivered_C > 0 ? Math.max(1, horizonDays / days_delivered_C) : voyages_A;
+      util_C = (rtd_C * voyages_C / horizonDays) * 100;
+    } else {
+      // I05: Hitung ulang losses dan cek batas aman fill_pct kapal memakai rtd_C aktual
+      const losses_C = estimateCargoPhaseLossesM3({
+        vessel,
+        terminalLngProps,
+        hoursLaden: hours_laden,
+        hoursBallast: hours_ballast,
+        hoursBerth: totalLoadingTime_C,
+        config: params,
+      });
+      const singleTripForced_C = isP2P
+        ? (losses_C.forcedLadenBerthVolM3 / Math.max(1, route.length))
+        : losses_C.forcedLadenBerthVolM3;
+      const rawVesselBorC = (vessel?.borPctDay != null && Number.isFinite(Number(vessel.borPctDay)) && Number(vessel.borPctDay) >= 0)
+        ? Number(vessel.borPctDay)
+        : ((params?.bog_pct != null && Number.isFinite(Number(params.bog_pct)) && Number(params.bog_pct) >= 0 ? Number(params.bog_pct) : 0.0015) * 100);
+      const envelope_C = computeVesselCargoEnvelope({
+        capacityM3: vessel?.capacityM3 || 0,
+        workingVolumeM3: useful_cargo_C,
+        rtdDays: rtd_C,
+        fillPct,
+        unpumpPct,
+        borPctDay: rawVesselBorC,
+        forcedVolM3: singleTripForced_C,
+      });
+      cycleCargoLoadedM3_C = workingCargo_C + losses_C.totalCargoLossVolM3;
+      voyages_C = Math.max(1, horizonDays / days_stock_C);
+      util_C = (rtd_C * voyages_C / horizonDays) * 100;
 
-    fuelRes_C = evaluateMarineFuelAndVoyageEconomics({
-      vessel,
-      terminalLngProps,
-      phasesDuration: { hoursLaden: hours_laden, hoursBallast: hours_ballast, hoursBerth: totalLoadingTime_C },
-      cargoLoadedM3: cycleCargoLoadedM3_C,
-      pricing: { hargaBbm: hargaBBM, hargaLng: hargaLNG },
-      config: { ...params, discountRate, projectLifeYears },
-      horizonDays,
-      demandTargetBbtud: dem_tot_BBTUD,
-      terminalCapexUsd: cap_term,
-      shoreStorageCapexUsd: cap_locs_A,
-      portCostPerTripUsd: portCostPerTrip,
-      shoreAnnualOpexUsd: op_locs_A + op_term,
-      numVessels: 1,
-      voyagesCount: voyages_C,
-    });
+      if (envelope_C.maxDeliverableCargoCap <= 0 || envelope_C.nominalCapacity > (Number(vessel?.capacityM3) || 0) * 1.001) {
+        isFeasible_C = false;
+        status_C = envelope_C.maxDeliverableCargoCap <= 0 ? 'GAGAL (KAPASITAS EFEKTIF NOL)' : 'GAGAL (KAPASITAS >98%)';
+      } else if (util_C > maxUtilPct + 1e-4) {
+        isFeasible_C = false;
+        status_C = 'GAGAL (UTILITAS)';
+      } else {
+        // R03: Evaluate Strategy 2's own relief charter cost & tank simulation BEFORE ranking Strategy 1 vs 2
+        if (typeof evaluateReliefForStrategyC === 'function') {
+          reliefMeta_C = evaluateReliefForStrategyC({
+            rtd_C,
+            voyages_C,
+            maxDeliverableCargoCapM3: envelope_C.maxDeliverableCargoCap,
+          });
+          relief_charter_cost_C = Number(reliefMeta_C?.reliefCostUsd ?? 0);
+        } else if (reliefCostCOverride != null && Number.isFinite(Number(reliefCostCOverride))) {
+          relief_charter_cost_C = Number(reliefCostCOverride);
+          reliefMeta_C = reliefMeta_A
+            ? { ...reliefMeta_A, reliefCostUsd: relief_charter_cost_C, reliefApplied: relief_charter_cost_C > 0 }
+            : null;
+        } else if (lngCtx) {
+          reliefMeta_C = evaluateVesselReliefCharter({
+            vessel,
+            rentCostPeriod: rent_cost,
+            horizonDays,
+            calendarYearDays: calDays,
+            maintDays,
+            mode: params?.maintenance_replacement_mode || 'deficit',
+            spotMultiplier: params?.spot_charter_multiplier ?? 2,
+            locations: route,
+            storagePerLoc: storage_per_loc_A,
+            demandBBTUD,
+            lngCtx,
+            fillPct,
+            unpumpPct,
+            inflationFactor,
+            rtdDays: rtd_C,
+            voyagesYear: voyages_C,
+            routeLegs: legs,
+            maxDeliverableCargoCapM3: envelope_C.maxDeliverableCargoCap,
+            horizonMeta,
+            preExpandedTimeSeries,
+            params,
+          });
+          relief_charter_cost_C = reliefMeta_C.reliefCostUsd;
+        } else {
+          relief_charter_cost_C = relief_charter_cost;
+        }
 
-    fuel_cost_C = voyages_C * fuelRes_C.fuelPerTrip.fuelCashUsd;
-    port_cost_C = voyages_C * portCostPerTrip;
-    total_opex_C = fuel_cost_C + port_cost_C + rent_cost + op_locs_A + op_term;
-    opex_usd_mmbtu_C = total_opex_C / (dem_tot_BBTUD * 1000 * horizonDays);
-    total_cost_C = capex_usd_mmbtu_C + opex_usd_mmbtu_C;
+        fuelRes_C = evaluateMarineFuelAndVoyageEconomics({
+          vessel,
+          terminalLngProps,
+          phasesDuration: { hoursLaden: hours_laden, hoursBallast: hours_ballast, hoursBerth: totalLoadingTime_C },
+          cargoLoadedM3: cycleCargoLoadedM3_C,
+          pricing: { hargaBbm: hargaBBM, hargaLng: hargaLNG, hargaLngUnit },
+          config: { ...params, discountRate, projectLifeYears, calendarYearDays: calDays },
+          horizonDays,
+          demandTargetBbtud: dem_tot_BBTUD,
+          terminalCapexUsd: cap_term,
+          shoreStorageCapexUsd: cap_locs_A,
+          portCostPerTripUsd: portCostPerTrip,
+          shoreAnnualOpexUsd: op_locs_A + op_term + relief_charter_cost_C,
+          numVessels: 1,
+          voyagesCount: voyages_C,
+        });
+
+        const fuelCashPeriod_C = voyages_C * (fuelRes_C.fuelPerTrip.fuelCashUsd || 0);
+        const gasEnergyPeriod_C = voyages_C * (fuelRes_C.fuelPerTrip.gasEnergyUsd || 0);
+        fuel_cost_C = fuelCashPeriod_C + gasEnergyPeriod_C;
+        port_cost_C = voyages_C * portCostPerTrip;
+        total_opex_C = fuel_cost_C + port_cost_C + rent_cost + relief_charter_cost_C + op_locs_A + op_term;
+        opex_usd_mmbtu_C = periodMmbtu > 0 ? (total_opex_C / periodMmbtu) : 0;
+        total_cost_C = capex_usd_mmbtu_C + opex_usd_mmbtu_C;
+      }
+    }
   }
 
   let winningKey = 'A';
   let winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
   let recommendationReason = '';
 
-  if (canExpand && total_cost_C < total_cost_A - 0.00001) {
+  if (canExpand && isFeasible_C && total_cost_C < total_cost_A - 0.00001) {
     winningKey = 'C';
     winnerName = 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)';
     recommendationReason = `Muatan kargo dioptimalkan hingga batas aman tangki eksisting (${Math.round(useful_cargo_C).toLocaleString()} m³) tanpa ekspansi CAPEX tangki darat. Frekuensi trip terpangkas (${voyages_A.toFixed(1)} -> ${voyages_C.toFixed(1)} trip/${horizonDays >= 365 ? 'thn' : `${horizonDays}h`}), memangkas biaya pelabuhan & BBM dengan unit cost termurah $${total_cost_C.toFixed(4)}/MMBTU (hemat $${(total_cost_A - total_cost_C).toFixed(4)}/MMBTU vs Strategi 1).`;
+  } else if (canExpand && !isFeasible_C) {
+    recommendationReason = `Strategi 2 (${status_C}) didiskualifikasi karena ${status_C === 'STOCKOUT' ? 'days_delivered < RTD baru' : 'melebihi batas aman pengisian 98% / utilisasi kapal'}; Strategi 1 dipilih ($${total_cost_A.toFixed(4)}/MMBTU).`;
   } else {
     recommendationReason = `Kapasitas tangki darat pas-pasan sesuai kebutuhan siklus RTD (${Math.round(selected_storage_total_A).toLocaleString()} m³) memberikan investasi awal terendah (Unit Cost: $${total_cost_A.toFixed(4)}/MMBTU).`;
   }
@@ -1379,6 +2110,9 @@ function evaluateStrategyCAndWinner({
     useful_cargo_C, days_stock_C, days_delivered_C, voyages_C, util_C,
     fuel_cost_C, port_cost_C, total_opex_C, opex_usd_mmbtu_C, capex_usd_mmbtu_C, total_cost_C,
     fuelRes_C, rtd_C, winningKey, winnerName, recommendationReason,
+    isFeasible_C, status_C,
+    reliefMeta_C,
+    relief_charter_cost_C,
   };
 }
 
@@ -1398,7 +2132,10 @@ async function runSupplyChainModel(input) {
     method = 'milk-run',
     lookAheadTarget,
     lookAheadMaxGap,
+    silentConsole = false,
   } = input;
+  const logOut = (...args) => { if (!silentConsole) console.log(...args); };
+  const warnOut = (...args) => { if (!silentConsole) console.warn(...args); };
   const effectiveLookAheadTarget = Number.isFinite(Number(lookAheadTarget)) && Number(lookAheadTarget) > 0
     ? Number(lookAheadTarget)
     : LOOKAHEAD_TARGET_FEASIBLE;
@@ -1406,17 +2143,15 @@ async function runSupplyChainModel(input) {
     ? Number(lookAheadMaxGap)
     : LOOKAHEAD_MAX_INDEX_GAP;
   const isP2P = method === 'point-to-point';
-  // Hitung ulang cuaca 3 jam Layer 2 (params.exhaustiveVesselScan): semua kapal dievaluasi, tanpa early stopping.
-  const exhaustiveScan = params?.exhaustiveVesselScan === true;
   const isWeatherActive = params?.weather_enabled === true || params?.weatherEnabled === true;
   const isSiteWeatherActive = params?.siteWeatherEnabled !== undefined ? Boolean(params.siteWeatherEnabled) : true;
 
-  const tankSize  = TANK_SIZE_M3;
+  const tankSize = TANK_SIZE_M3;
   const analysisYear = params?.analysis_year || (params?.timeHorizon?.startDate ? new Date(params.timeHorizon.startDate).getFullYear() : 2028);
   const futureInflationPct = params?.future_inflation_pct ?? ((params?.inflation_rate || 0.025) * 100);
   const futureKurs = params?.future_kurs ?? params?.kurs_usd ?? 16500;
   const kursTarget = getKursUsdIdr(analysisYear, futureKurs);
-  const tankKurs  = kursTarget;
+  const tankKurs = kursTarget;
   const tankPrice = params?.tank_price_usd || (TANK_PRICE_IDR_2021 / tankKurs);
   const tankInflation = Math.pow(1 + (params?.inflation_rate || 0), (analysisYear || 2022) - TANK_BASE_YEAR);
   const distanceMap = buildDistanceMap(routes);
@@ -1449,15 +2184,21 @@ async function runSupplyChainModel(input) {
   const totalDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
   let globalScenarioId = 0;
 
-  const horizonDays = resolveHorizonDays(input);
+  const horizonMeta = resolveHorizonMeta(input);
+  const horizonDays = horizonMeta.effectiveHorizonDays;
+  const calendarYearDays = horizonMeta.calendarYearDays;
   const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
-  const maintenanceRatio = horizonDays > 0 ? (maintDays / horizonDays) : (maintDays / 365);
+  const maintenanceRatio = calendarYearDays > 0 ? (maintDays / calendarYearDays) : (maintDays / 365);
   const Batas_Maksimum_Utilisasi_LNGC = (1 - maintenanceRatio) * 100;
+  const lngCtx = resolveEngineLngContext(input?.lngProperties?.[terminal] || params?.lngProperties?.[terminal], params, terminal);
+  const preExpandedTsSingle = Array.isArray(params?.demandTimeSeries) && params.demandTimeSeries.length > 0
+    ? repeatSubAnnualTimeSeries(params.demandTimeSeries, horizonDays)
+    : null;
 
-  const initDemandMMSCFD = totalDemandBBTUD / ((params?.heating_value || 1050) / 1000);
-  const initDemandM3Day = (totalDemandBBTUD * 1000) / 24.04;
-  addLog('Inisialisasi Engine', 'INFO', `Memulai optimasi supply chain LNG. Terminal Pemuat: ${terminal}, Lokasi Penerima: ${selectedLocations.join(', ')}. Metode: ${method.toUpperCase()}.`);
-  addLog('Konversi Demand Gas', 'INFO', `Total Demand Gas = ${initDemandMMSCFD.toFixed(2)} MMSCFD (${totalDemandBBTUD.toFixed(3)} BBTUD) = ${initDemandM3Day.toFixed(2)} m³ LNG/hari. Horizon Analisis: ${horizonDays} hari.`);
+  const initDemandMMSCFD = lngCtx.ghvBtuScf > 0 ? ((totalDemandBBTUD * 1000) / lngCtx.ghvBtuScf) : 0;
+  const initDemandM3Day = (totalDemandBBTUD * 1000) / lngCtx.mmbtuPerM3;
+  addLog('Inisialisasi Engine', 'INFO', `Memulai optimasi supply chain LNG. Terminal Pemuat: ${terminal} (${lngCtx.energyFactors.terminalName}), Lokasi Penerima: ${selectedLocations.join(', ')}. Metode: ${method.toUpperCase()}.`);
+  addLog('Konversi Demand Gas', 'INFO', `Total Demand Gas = ${initDemandMMSCFD.toFixed(2)} MMSCFD (${totalDemandBBTUD.toFixed(3)} BBTUD, GHV=${lngCtx.ghvBtuScf.toFixed(2)} BTU/SCF) = ${initDemandM3Day.toFixed(2)} m³ LNG/hari (ED=${lngCtx.mmbtuPerM3.toFixed(4)} MMBTU/m³). Horizon Analisis: ${horizonDays} hari (Kalender ${calendarYearDays}h${horizonMeta.isSubAnnual ? `, Repetisi dari ${horizonMeta.rawInputDays}h` : ''}).`);
   addLog('Armada Kandidat', 'INFO', `Memuat ${vesselAdj.length} kapal kandidat dari database (kapasitas terurut: ${vesselAdj[0]?.capacityM3?.toLocaleString()} m³ s/d ${vesselAdj[vesselAdj.length - 1]?.capacityM3?.toLocaleString()} m³).`);
 
   // Pre-compute per-leg voyage hours using spatial waypoints when available
@@ -1471,12 +2212,12 @@ async function runSupplyChainModel(input) {
 
   for (let i = 0; i < vesselAdj.length; i++) {
     const vessel = vesselAdj[i];
-    console.log(`\n[Engine] Memproses Kapal ke-${i+1}: ${vessel.name}, Draft: ${vessel.draft} m, Kapasitas: ${vessel.capacityM3} m3`);
-    addLog('Evaluasi Armada', 'INFO', `Memproses Kapal ke-${i+1}: ${vessel.name} (Kapasitas: ${vessel.capacityM3?.toLocaleString()} m³, Draft: ${vessel.draft} m, Speed: ${vessel.speedKnot} knot)`);
+    logOut(`\n[Engine] Memproses Kapal ke-${i + 1}: ${vessel.name}, Draft: ${vessel.draft} m, Kapasitas: ${vessel.capacityM3} m3`);
+    addLog('Evaluasi Armada', 'INFO', `Memproses Kapal ke-${i + 1}: ${vessel.name} (Kapasitas: ${vessel.capacityM3?.toLocaleString()} m³, Draft: ${vessel.draft} m, Speed: ${vessel.speedKnot} knot)`);
 
     // BLOKIR MUTLAK: Jika kapal tidak punya data draft, lewati! Jangan izinkan fallback garis lurus.
     if (!vessel.draft || isNaN(parseFloat(vessel.draft))) {
-      console.warn(`[Engine Skip] Kapal ${vessel.name} dilewati karena tidak ada spesifikasi draft eksak.`);
+      warnOut(`[Engine Skip] Kapal ${vessel.name} dilewati karena tidak ada spesifikasi draft eksak.`);
       addLog('Uji Draft & Navigasi', 'WARN', `[Engine Skip] Kapal ${vessel.name} dilewati karena tidak ada spesifikasi draft eksak untuk navigasi laut aman.`);
       vesselEvaluations.push({
         no: vesselEvaluations.length + 1,
@@ -1503,11 +2244,41 @@ async function runSupplyChainModel(input) {
       continue;
     }
 
+    // F11: Blokir kapal dengan data konsumsi BBM kosong/<=0 (jangan fallback diam-diam ke || 0)
+    const fuelCheck = validateVesselFuelData(vessel);
+    if (fuelCheck.isMissingFuelData) {
+      warnOut(`[Engine Skip] Kapal ${vessel.name} dilewati (${fuelCheck.reason}).`);
+      addLog('Uji Data BBM', 'WARN', `[Engine Skip] Kapal ${vessel.name} dilewati: ${fuelCheck.reason}.`);
+      vesselEvaluations.push({
+        no: vesselEvaluations.length + 1,
+        vesselName: vessel.name,
+        fuelType: vessel.fuelType || (vessel.propulsion === 'DFDE' ? 'LNG (Dual Fuel)' : 'MDO (BBM)'),
+        propulsion: vessel.propulsion || 'Mekanis',
+        capacityM3: vessel.capacityM3,
+        draftM: vessel.draft,
+        speedKnot: vessel.speedKnot,
+        route: selectedLocations.join(' - '),
+        rtdDays: null,
+        nominalCapacityM3: null,
+        marginM3: null,
+        utilizationPct: null,
+        maxUtilizationPct: Batas_Maksimum_Utilisasi_LNGC,
+        status: 'DILEWATI (DATA BBM KOSONG)',
+        statusCategory: 'SKIP',
+        totalCapexUSD: null,
+        totalOpexUSD: null,
+        unitCostUSD: null,
+        rank: '-',
+        notes: fuelCheck.reason,
+      });
+      continue;
+    }
+
     // MEKANISME EARLY STOPPING: Berhenti setelah minimal N kapal berbeda lolos syarat (atau batas pengaman)!
-    if (!exhaustiveScan && shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
-      console.log(`[Engine] Stop di kapal ke-${i+1} (${vessel.name}): ${feasibleVesselCount} kapal layak sudah terkumpul.`);
-      addLog('Batas Optimasi', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i+1} (${vessel.name}) karena target minimal ${effectiveLookAheadTarget} kapal layak (atau batas pengaman +${effectiveLookAheadGap}) tercapai.`);
-      break; 
+    if (shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
+      logOut(`[Engine] Stop di kapal ke-${i + 1} (${vessel.name}): ${feasibleVesselCount} kapal layak sudah terkumpul.`);
+      addLog('Batas Optimasi', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i + 1} (${vessel.name}) karena target minimal ${effectiveLookAheadTarget} kapal layak (atau batas pengaman +${effectiveLookAheadGap}) tercapai.`);
+      break;
     }
 
     const kapasitas_kapal = vessel.capacityM3;
@@ -1526,7 +2297,7 @@ async function runSupplyChainModel(input) {
 
     const jettyPre = await precheckSubsetJettyAccess({
       terminal, selectedLocations, vessel, geoMap, maxJettyM, params, weatherCacheByZone,
-      jettyMemCache, deadJettyDrafts,
+      jettyMemCache, deadJettyDrafts, silentConsole,
     });
     if (!jettyPre.ok) {
       addLog('Pre-Filter Jetty', 'FAIL', `[Pre-Filter Jetty] ${vessel.name} (Draft ${vessel.draft}m) gagal sandar di ${jettyPre.failedLocation}: ${jettyPre.reason}`);
@@ -1542,9 +2313,8 @@ async function runSupplyChainModel(input) {
     const allRoutes = await solveExactOptimalRoutesForVessel({
       terminal, selectedLocations, isP2P, vessel, vesselLegMemory, savedSwKeys,
       legHoursCache, weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
-      maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear, isRisk: false, demandBBTUD,
+      maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear, isRisk: false, silentConsole,
     });
-    if (allRoutes.telemetry?.iterations != null) addLog('Pencarian Rute', 'INFO', `Kapal ${vessel.name}: ${formatRoutingTelemetry(allRoutes.telemetry)}`);
 
     for (const route of allRoutes) {
       const fullRoute = isP2P
@@ -1554,7 +2324,7 @@ async function runSupplyChainModel(input) {
       let sailingTime = 0;
       const legs = []; // each entry: { dist, hours }
 
-            // KODE BARU:
+      // KODE BARU:
       let combinedWaypoints = [];
       let berthData = {}; // WADAH UNTUK MENYIMPAN KEDALAMAN BATNAS
 
@@ -1567,11 +2337,38 @@ async function runSupplyChainModel(input) {
           origin, dest, vessel, vesselLegMemory, savedSwKeys,
           weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
           maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear,
-          berthData, isRisk: false,
+          berthData, isRisk: false, silentConsole,
         });
-        
-        if (!dist) { totalDistance = null; break; }
-        console.log(`     ✓ Leg selesai: ${origin} → ${dest} | Jarak: ${dist.toFixed(1)} NM | Waypoints: ${legWaypoints.length}\n`);
+
+        if (!dist) {
+          totalDistance = null;
+          if (!vesselEvaluations.some(e => e.vesselName === vessel.name)) {
+            vesselEvaluations.push({
+              no: vesselEvaluations.length + 1,
+              vesselName: vessel.name,
+              fuelType: vessel.fuelType || (vessel.propulsion === 'DFDE' ? 'LNG (Dual Fuel)' : 'MDO (BBM)'),
+              propulsion: vessel.propulsion || 'Mekanis',
+              capacityM3: vessel.capacityM3,
+              draftM: vessel.draft || null,
+              speedKnot: vessel.speedKnot,
+              route: fullRoute.join(' - '),
+              rtdDays: null,
+              nominalCapacityM3: null,
+              marginM3: null,
+              utilizationPct: null,
+              maxUtilizationPct: Batas_Maksimum_Utilisasi_LNGC,
+              status: 'GAGAL (RUTE LAUT BUNTU)',
+              statusCategory: 'FAIL_ROUTE',
+              totalCapexUSD: null,
+              totalOpexUSD: null,
+              unitCostUSD: null,
+              rank: '-',
+              notes: `[Rev.9.2.2] Leg rute laut buntu/tidak tembus: ${origin} -> ${dest} (Draft ${vessel.draft}m).`,
+            });
+          }
+          break;
+        }
+        logOut(`     ✓ Leg selesai: ${origin} → ${dest} | Jarak: ${dist.toFixed(1)} NM | Waypoints: ${legWaypoints.length}\n`);
         totalDistance += dist;
 
         // Jahit Waypoints untuk Peta Frontend
@@ -1581,7 +2378,7 @@ async function runSupplyChainModel(input) {
           combinedWaypoints.push(...legWaypoints);
         }
 
-        const legH = getLegHours(legHoursCache, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
+        const legH = getLegHours(legHoursCache, vessel.name, origin, dest, dist, vessel, weatherCacheByZone, geoMap);
         sailingTime += legH;
         const isBallast = isP2P ? (i % 2 === 1) : (i === fullRoute.length - 2);
         const tripIndex = isP2P ? Math.floor(i / 2) + 1 : 1;
@@ -1608,7 +2405,7 @@ async function runSupplyChainModel(input) {
       }
       if (totalDistance == null) continue;
 
-      const demand_m3_day = route.reduce((acc, l) => acc + ((demandBBTUD[l] / 24.04) * 1000), 0);
+      const demand_m3_day = route.reduce((acc, l) => acc + ((Math.max(0, Number(demandBBTUD[l]) || 0) / lngCtx.mmbtuPerM3) * 1000), 0);
       // Evaluasi Laju Pompa Kapal (Q_ship) dengan Capping Resmi (Kecil: actual, Menengah: <=5000, Besar: <=10000 m3/h)
       const termMaster = resolveTerminalData(terminal);
       const vesselPumpRate = getCappedVesselPumpRate(vessel);
@@ -1643,7 +2440,7 @@ async function runSupplyChainModel(input) {
       const effectiveLoadingRate = Math.min(vesselPumpRate, terminalPumpRate);
       const avgDestRate = Object.values(destPumpRateMap).reduce((a, b) => a + b, 0) / Math.max(1, Object.keys(destPumpRateMap).length);
       const effectiveUnloadingRate = Math.min(vesselPumpRate, avgDestRate);
-      
+
       // Kalkulasi Terpadu Operasi Pelabuhan (Berth, Unberth, Pre-Cargo, Cargo Transfer, Post-Cargo)
       const portOpsResult = solveVoyageScheduleAndPortOperations({
         route,
@@ -1653,7 +2450,7 @@ async function runSupplyChainModel(input) {
         isP2P,
         sailingTime,
         legs,
-        params,
+        params: { ...params, mmbtuPerM3: lngCtx.mmbtuPerM3 },
         terminalPumpRate,
         destPumpRateMap,
         rcTypeMap,
@@ -1671,22 +2468,21 @@ async function runSupplyChainModel(input) {
       const terminalLngProps = (input?.lngProperties && input.lngProperties[terminal]) || (params?.lngProperties && params?.lngProperties[terminal]) || null;
 
       const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
-      const buffer_day = roundUpDecimal(horizonDays > 0 ? (maintDays / horizonDays) * RTD : (maintDays / 365) * RTD);
+      const buffer_day = roundUpDecimal(calendarYearDays > 0 ? (maintDays / calendarYearDays) * RTD : (maintDays / 365) * RTD);
       const max_trip_cargo_m3 = isP2P
         ? Math.max(...legs.filter(l => !l.isBallast).map(l => l.cargoM3 || 0))
         : (demand_m3_day * RTD);
-      const maint_buffer_m3 = max_trip_cargo_m3 * (horizonDays > 0 ? (maintDays / horizonDays) : (maintDays / 365));
-      const working_volume_lngc = max_trip_cargo_m3 + maint_buffer_m3;
+      // I03 (MIRP & GIIGNL ADP): kargo kapal Check 1 murni 1 siklus RTD (tanpa maint_buffer_m3 per trip)
+      const maint_buffer_m3 = 0;
+      const working_volume_lngc = max_trip_cargo_m3;
       const unpump_pct = (typeof params.unpumpable_pct === 'number') ? params.unpumpable_pct : 0.05;
-      const fill_pct = (typeof params.filling_pct === 'number') ? params.filling_pct : 0.98; // Sesuai inputan pengguna (default 98% / 0.98)
-      const unpumpable_vol = ((1 / (1 - unpump_pct)) - 1) * working_volume_lngc;
-      const vesselBogPct = (typeof vessel.borPctDay === 'number' && vessel.borPctDay > 0)
-        ? (vessel.borPctDay / 100)
-        : (params.bog_pct || 0.0015);
-      const bog_vol = ((1 / (1 - vesselBogPct * RTD)) - 1) * working_volume_lngc;
+      const fill_pct = (typeof params.filling_pct === 'number') ? params.filling_pct : 0.98;
+      const vesselBogPct = (vessel.borPctDay != null && Number.isFinite(Number(vessel.borPctDay)) && Number(vessel.borPctDay) >= 0)
+        ? (Number(vessel.borPctDay) / 100)
+        : (params.bog_pct != null && Number.isFinite(Number(params.bog_pct)) && Number(params.bog_pct) >= 0 ? Number(params.bog_pct) : 0.0015);
       const vesselLosses = computeForcedAndCargoLoadCompensation({
         vessel,
-        terminalLngProps,
+        terminalLngProps: lngCtx.energyFactors,
         legs,
         route,
         isP2P,
@@ -1696,31 +2492,42 @@ async function runSupplyChainModel(input) {
         totalLoadingTime,
         params,
       });
-      const max_fill = working_volume_lngc + unpumpable_vol + bog_vol + vesselLosses.singleTripForcedVolM3;
-      const nominal_capacity = max_fill / fill_pct;
+      const env1 = computeVesselCargoEnvelope({
+        capacityM3: kapasitas_kapal,
+        workingVolumeM3: working_volume_lngc,
+        rtdDays: RTD,
+        fillPct: fill_pct,
+        unpumpPct: unpump_pct,
+        borPctDay: vesselBogPct * 100,
+        forcedVolM3: vesselLosses.singleTripForcedVolM3,
+      });
+      const unpumpable_vol = env1.unpumpableVol;
+      const bog_vol = env1.bogVol;
+      const max_fill = env1.maxFill;
+      const nominal_capacity = env1.nominalCapacity;
 
       // Log rincian pembentukan muatan nominal secara terstruktur
-      console.log(`\n  ┌─────────────────────────────────────────────────────────────────────────────`);
-      console.log(`  │ 📦 [EVALUASI MUATAN NOMINAL] Kapal: ${vessel.name} (Kapasitas: ${kapasitas_kapal?.toLocaleString()} m³)`);
-      console.log(`  ├─────────────────────────────────────────────────────────────────────────────`);
-      console.log(`  │  1. Parameter Siklus : RTD = ${RTD.toFixed(2)} hari | Laju Demand = ${demand_m3_day.toFixed(2)} m³/hari`);
-      console.log(`  │  2. Kargo Bersih Trip: ${demand_m3_day.toFixed(2)} m³/hari × ${RTD.toFixed(2)} hari = ${max_trip_cargo_m3.toFixed(2)} m³ (Konsumsi kontinu PLTMG)`);
-      console.log(`  │  3. Cadangan Maint.  : ${max_trip_cargo_m3.toFixed(2)} m³ × (${maintDays}/${horizonDays}) = ${maint_buffer_m3.toFixed(2)} m³ (Penyaluran saat dry-dock)`);
-      console.log(`  │  4. Working Volume   : ${max_trip_cargo_m3.toFixed(2)} + ${maint_buffer_m3.toFixed(2)} = ${working_volume_lngc.toFixed(2)} m³`);
-      console.log(`  │  5. Unpumpable Heel  : [1/(1-${unpump_pct}) - 1] × ${working_volume_lngc.toFixed(2)} = ${unpumpable_vol.toFixed(2)} m³ (Sisa ${(unpump_pct*100).toFixed(0)}% pendingin -162°C & anti-kavitasi)`);
-      console.log(`  │  6. Boil-Off Gas(BOG): [1/(1-${(vesselBogPct*100).toFixed(3)}%×${RTD.toFixed(2)}) - 1] × ${working_volume_lngc.toFixed(2)} = ${bog_vol.toFixed(2)} m³ (Kompensasi penguapan laut)`);
-      console.log(`  │  7. Forced LNG V2    : ${vesselLosses.singleTripForcedVolM3.toFixed(2)} m³ (${vesselLosses.allowForcedLng ? 'ON - defisit ditutup kargo' : 'OFF / Non-LNG'})`);
-      console.log(`  │  8. Total Cairan Muat: ${working_volume_lngc.toFixed(2)} + ${unpumpable_vol.toFixed(2)} + ${bog_vol.toFixed(2)} + ${vesselLosses.singleTripForcedVolM3.toFixed(2)} = ${max_fill.toFixed(2)} m³`);
-      console.log(`  │  9. Batas Aman ${(fill_pct*100).toFixed(1)}%: ${max_fill.toFixed(2)} / ${fill_pct} = ${nominal_capacity.toFixed(2)} m³ (Batas pengisian operasional aman ${(fill_pct*100).toFixed(1)}%, IMO Max 98%)`);
-      console.log(`  └─────────────────────────────────────────────────────────────────────────────`);
+      logOut(`\n  ┌─────────────────────────────────────────────────────────────────────────────`);
+      logOut(`  │ 📦 [EVALUASI MUATAN NOMINAL] Kapal: ${vessel.name} (Kapasitas: ${kapasitas_kapal?.toLocaleString()} m³)`);
+      logOut(`  ├─────────────────────────────────────────────────────────────────────────────`);
+      logOut(`  │  1. Parameter Siklus : RTD = ${RTD.toFixed(2)} hari | Laju Demand = ${demand_m3_day.toFixed(2)} m³/hari`);
+      logOut(`  │  2. Kargo Bersih Trip: ${demand_m3_day.toFixed(2)} m³/hari × ${RTD.toFixed(2)} hari = ${max_trip_cargo_m3.toFixed(2)} m³ (Konsumsi kontinu PLTMG)`);
+      logOut(`  │  3. Buffer Darat M11W2: ${buffer_day.toFixed(2)} hari (Cadangan tangki darat & dry-dock ${maintDays}/${calendarYearDays}h; muatan trip kapal murni 1 RTD)`);
+      logOut(`  │  4. Working Volume   : ${working_volume_lngc.toFixed(2)} m³ (Murni 1 siklus RTD × demand)`);
+      logOut(`  │  5. Unpumpable Heel  : [1/(1-${unpump_pct}) - 1] × ${working_volume_lngc.toFixed(2)} = ${unpumpable_vol.toFixed(2)} m³ (Sisa ${(unpump_pct * 100).toFixed(0)}% pendingin -162°C & anti-kavitasi)`);
+      logOut(`  │  6. Boil-Off Gas(BOG): [1/(1-${(vesselBogPct * 100).toFixed(3)}%×${RTD.toFixed(2)}) - 1] × ${working_volume_lngc.toFixed(2)} = ${bog_vol.toFixed(2)} m³ (Kompensasi penguapan laut)`);
+      logOut(`  │  7. Forced LNG V2    : ${vesselLosses.singleTripForcedVolM3.toFixed(2)} m³ (${vesselLosses.allowForcedLng ? 'ON - defisit ditutup kargo' : 'OFF / Non-LNG'})`);
+      logOut(`  │  8. Total Cairan Muat: ${working_volume_lngc.toFixed(2)} + ${unpumpable_vol.toFixed(2)} + ${bog_vol.toFixed(2)} + ${vesselLosses.singleTripForcedVolM3.toFixed(2)} = ${max_fill.toFixed(2)} m³`);
+      logOut(`  │  9. Batas Aman ${(fill_pct * 100).toFixed(1)}%: ${max_fill.toFixed(2)} / ${fill_pct} = ${nominal_capacity.toFixed(2)} m³ (Batas pengisian operasional aman ${(fill_pct * 100).toFixed(1)}%, IMO Max 98%)`);
+      logOut(`  └─────────────────────────────────────────────────────────────────────────────`);
 
       addLog('Analisis Kapasitas', 'INFO', `Kapal ${vessel.name}: WorkingVol=${working_volume_lngc.toFixed(2)} m³ + Heel=${unpumpable_vol.toFixed(2)} m³ + BOG=${bog_vol.toFixed(2)} m³ + Forced=${vesselLosses.singleTripForcedVolM3.toFixed(2)} m³ -> Kebutuhan Muatan Nominal (IMO 98%)=${nominal_capacity.toFixed(2)} m³`);
 
-      // CHECK 1: nominal_capacity <= kapasitas_kapal
-      if (nominal_capacity > kapasitas_kapal) {
-        const deficit = nominal_capacity - kapasitas_kapal;
-        console.log(`  ❌ [GAGAL UJI KAPASITAS] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal} m³) < Kebutuhan Muatan Nominal (${nominal_capacity.toFixed(2)} m³) | Defisit: ${deficit.toFixed(2)} m³`);
-        console.log(`     ⚠️ Konsekuensi Operasional: Kapal tekor ${deficit.toFixed(2)} m³. Jika dipaksakan, tangki darat akan kosong dan PLTMG mengalami pemadaman (blackout) sebelum siklus berlayar ${RTD.toFixed(2)} hari selesai!`);
+      // CHECK 1: nominal_capacity <= kapasitas_kapal AND effective deliverable cargo > 0 (R05/RT16)
+      if (nominal_capacity > kapasitas_kapal || env1.maxDeliverableCargoCap <= 0) {
+        const deficit = Math.max(0, nominal_capacity - kapasitas_kapal);
+        logOut(`  ❌ [GAGAL UJI KAPASITAS] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal} m³) < Kebutuhan Muatan Nominal (${nominal_capacity.toFixed(2)} m³) | Defisit: ${deficit.toFixed(2)} m³`);
+        logOut(`     ⚠️ Konsekuensi Operasional: Kapal tekor ${deficit.toFixed(2)} m³. Jika dipaksakan, tangki darat akan kosong dan PLTMG mengalami pemadaman (blackout) sebelum siklus berlayar ${RTD.toFixed(2)} hari selesai!`);
         addLog('Uji Kapasitas', 'FAIL', `[GAGAL UJI KAPASITAS] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal?.toLocaleString()} m³) < Kebutuhan Nominal (${nominal_capacity.toFixed(2)} m³) | Defisit: ${deficit.toFixed(2)} m³. Risiko: Blackout PLTMG.`);
         vesselEvaluations.push({
           no: vesselEvaluations.length + 1,
@@ -1769,14 +2576,17 @@ async function runSupplyChainModel(input) {
         continue;
       }
 
-      let days_stock = RTD + buffer_day;
+      let days_stock = RTD;
       let voyages_year = horizonDays / days_stock;
-      let Utilitasi_Factor_LNGC = (RTD * voyages_year / horizonDays) * 100;
+      const minAnnualUtilNeededPct = (maintDays > 0 && env1.maxVesselCargoM3 > 0)
+        ? Math.min(100, (working_volume_lngc / env1.maxVesselCargoM3) * 100)
+        : (RTD * voyages_year / horizonDays) * 100;
+      let Utilitasi_Factor_LNGC = minAnnualUtilNeededPct;
 
       // CHECK 2: utilisasi check
       if (Utilitasi_Factor_LNGC > Batas_Maksimum_Utilisasi_LNGC) {
-        console.log(`  ❌ [GAGAL UJI UTILITAS] Rute [${route.join('->')}] Kapal ${vessel.name}: Utilitas (${Utilitasi_Factor_LNGC.toFixed(2)}%) > Batas Maksimum (${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%)`);
-        console.log(`     ⚠️ Konsekuensi Operasional: Jadwal kapal terlalu padat tanpa jeda aman untuk perbaikan atau cuaca buruk.`);
+        logOut(`  ❌ [GAGAL UJI UTILITAS] Rute [${route.join('->')}] Kapal ${vessel.name}: Utilitas (${Utilitasi_Factor_LNGC.toFixed(2)}%) > Batas Maksimum (${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%)`);
+        logOut(`     ⚠️ Konsekuensi Operasional: Jadwal kapal terlalu padat tanpa jeda aman untuk perbaikan atau cuaca buruk.`);
         addLog('Uji Utilitas', 'FAIL', `[GAGAL UJI UTILITAS] Rute [${route.join('->')}] Kapal ${vessel.name}: Utilitas (${Utilitasi_Factor_LNGC.toFixed(2)}%) > Batas Maksimum (${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%)`);
         vesselEvaluations.push({
           no: vesselEvaluations.length + 1,
@@ -1823,8 +2633,8 @@ async function runSupplyChainModel(input) {
         });
         continue;
       }
-      
-      console.log(`  ✅ [LOLOS UJI AWAL] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal} m³) ≥ Muatan (${nominal_capacity.toFixed(2)} m³) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
+
+      logOut(`  ✅ [LOLOS UJI AWAL] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal} m³) ≥ Muatan (${nominal_capacity.toFixed(2)} m³) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
       addLog('Kelayakan Kapal', 'SUCCESS', `[LOLOS UJI AWAL] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal?.toLocaleString()} m³) ≥ Muatan (${nominal_capacity.toFixed(2)} m³) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
 
 
@@ -1840,24 +2650,24 @@ async function runSupplyChainModel(input) {
       let total_trestle_capex = 0;
       // isWeatherActive & isSiteWeatherActive declared at function scope
 
-      // Plafon muatan berguna maksimum kapal di batas aman fill_pct (dengan ruang Forced LNG bila aktif)
-      const max_liquid_fill = kapasitas_kapal * fill_pct;
-      const heel_ratio_max = (1 / (1 - unpump_pct)) - 1;
-      const bog_ratio_max = (1 / (1 - (vesselBogPct * RTD))) - 1;
-      const availableCargoLiquidM3 = Math.max(0, max_liquid_fill - (vesselLosses.singleTripForcedVolM3 || 0));
-      const max_deliverable_cargo_cap = availableCargoLiquidM3 / (1 + heel_ratio_max + bog_ratio_max);
-      const maxVesselCargoM3 = Math.max(working_volume_lngc, max_deliverable_cargo_cap);
-      const dem_tot_BBTUD = route.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
+      // Plafon muatan berguna maksimum kapal via envelope helper (I01)
+      const maxVesselCargoM3 = env1.maxVesselCargoM3;
+      const dem_tot_BBTUD = route.reduce((s, l) => s + (Math.max(0, Number(demandBBTUD[l]) || 0)), 0);
+      const capexItemsA = [];
 
       for (const loc of route) {
-        const demMmscfd = demandBBTUD[loc] || 5;
-        const peakMmscfd = (params.demandPeak && params.demandPeak[loc]) ? params.demandPeak[loc] : demMmscfd;
-        // Rekomendasi 1: Storage sizing based on Peak Demand (menjamin tangki tidak pernah habis stok saat beban puncak)
-        const sizingDemMmscfd = Math.max(demMmscfd, peakMmscfd);
-        const demL_m3 = (sizingDemMmscfd / 24.04) * 1000;
+        const avgBbtudLoc = Number.isFinite(Number(demandBBTUD[loc])) && Number(demandBBTUD[loc]) >= 0
+          ? Number(demandBBTUD[loc])
+          : 0; // D04: Tanpa fallback || 5
+        const avgMmscfdLoc = lngCtx.ghvBtuScf > 0 ? (avgBbtudLoc * 1000) / lngCtx.ghvBtuScf : avgBbtudLoc;
+        const rawPeakMmscfd = (params.demandPeak && params.demandPeak[loc] != null) ? Number(params.demandPeak[loc]) : avgMmscfdLoc;
+        const peakMmscfd = Math.max(avgMmscfdLoc, Number.isFinite(rawPeakMmscfd) ? rawPeakMmscfd : avgMmscfdLoc);
+        const peakBbtudLoc = convertMmscfdToBbtud(peakMmscfd, lngCtx.ghvBtuScf);
+        // D06: Tangki darat memakai beban RATA-RATA siklus RTD; ORF & Pompa Regas tetap memakai beban PUNCAK
+        const demL_m3 = (avgBbtudLoc / lngCtx.mmbtuPerM3) * 1000;
 
-        // Strategi 1 (Lean RTD): Tangki pas-pasan sesuai RTD + buffer
-        const gross_storage_ratio = Number(params?.gross_storage_pct) > 0 ? Number(params.gross_storage_pct) : 1.1;
+        // Strategi 1 (Lean RTD): I02 dead stock mengikuti input heel kapal -> gross = 1 / (fill - heel)
+        const gross_storage_ratio = resolveShoreTankGrossRatio(params);
         const s_st_A = roundUp((demL_m3 * RTD + buffer_day * demL_m3) * gross_storage_ratio, tankSize);
         selected_storage_total_A += s_st_A;
         storage_per_loc_A[loc] = s_st_A;
@@ -1865,11 +2675,11 @@ async function runSupplyChainModel(input) {
         const tank_capex_A = tankRes_A.targetCapexIDR / kursTarget;
         tank_capex_per_loc_A[loc] = tank_capex_A;
 
-        // Fasilitas Darat Regasifikasi (ORF + Regas & Pompa) - Matriks 2025
+        // Fasilitas Darat Regasifikasi (ORF + Regas & Pompa) - Matriks 2025 berdasarkan Peak
         const orfRes = getOrfCapex(peakMmscfd, analysisYear, futureInflationPct);
         const rpRes = getRegasPumpCapex(peakMmscfd, analysisYear, futureInflationPct);
         const oru_capex = (orfRes.targetCapexIDR + rpRes.targetCapexIDR) / kursTarget;
-        
+
         // CAPEX Jetty LNGC & CAPEX Trestle
         const locWaveHs = (params.locWaveHeight && params.locWaveHeight[loc]) || 0.8;
         const locWindKts = (params.locWindSpeed && params.locWindSpeed[loc]) || 12.0;
@@ -1933,6 +2743,13 @@ async function runSupplyChainModel(input) {
         total_marine_capex_locs += (capex_jetty + capex_trestle + capex_trestle_pipe);
 
         cap_locs_A += tank_capex_A + fixed_capex;
+        capexItemsA.push(
+          { category: 'Shore Tank Storage', location: loc, amountUsd: Math.round(tank_capex_A), crfApplied: true },
+          { category: 'ORF & Regas Pump (Peak)', location: loc, amountUsd: Math.round(oru_capex), crfApplied: true },
+          { category: 'Jetty LNGC Spoke', location: loc, amountUsd: Math.round(capex_jetty), crfApplied: true },
+          { category: 'Trestle & Trestle Pipe', location: loc, amountUsd: Math.round(capex_trestle + capex_trestle_pipe), crfApplied: true },
+          { category: 'Onshore Pipeline', location: loc, amountUsd: Math.round(capex_onshore_pipe), crfApplied: true },
+        );
       }
 
       // Terminal Loading Facility / Custom Greenfield Terminal vs Predefined
@@ -1982,16 +2799,31 @@ async function runSupplyChainModel(input) {
       const terminalOpexSurchargePerTrip = termEval.opexSurchargePerTripUSD || 0;
       const appliesModCharge = termEval.status === 'UNDER_MIN';
 
-      // Total CAPEX Strategi 1 (Lean RTD)
+      // Total CAPEX Strategi 1 (Lean RTD) - D05 & Q06: Prorata garis lurus (capex/Pyears)*(horizonDays/365) dibagi MMBTU periode
       const total_capex_A = cap_locs_A + cap_term;
-      const capex_usd_mmbtu_A = total_capex_A / (dem_tot_BBTUD * 1000 * 365 * Pyears);
+      if (cap_term > 0) {
+        capexItemsA.push({ category: 'Terminal Origin Jetty/Trestle/Surcharge', location: terminal, amountUsd: Math.round(cap_term), crfApplied: true });
+      }
+      const periodMmbtu = dem_tot_BBTUD * 1000 * horizonDays;
+      const capex_period_SL_A = (total_capex_A / Number(Pyears || 20)) * (horizonDays / calendarYearDays);
+      const capex_usd_mmbtu_A = periodMmbtu > 0 ? (capex_period_SL_A / periodMmbtu) : 0;
 
       // OPEX (Python: no risk, no inflation on port/rent)
       const vRentPerDay = Number(vessel.rentPerDayUSD || vessel.charterRate) || 14000;
 
-      // ─── Evaluasi Bahan Bakar, BOG & Termodinamika Maritim Terkoreksi (IMO MEPC 391 / Standalone Revisi) ───
-      const hargaBBM = (params.harga_bbm != null && Number(params.harga_bbm) > 0) ? Number(params.harga_bbm) : 543;
-      const hargaLNG = (params.harga_lng != null && Number(params.harga_lng) > 0) ? Number(params.harga_lng) : 350;
+      // ─── Evaluasi Bahan Bakar, BOG & Termodinamika Maritim Terkoreksi (IMO MEPC 391 / Layer 1 Defaults) ───
+      const hargaBBM = (params.harga_bbm != null && Number(params.harga_bbm) > 0)
+        ? Number(params.harga_bbm)
+        : LAYER1_DEFAULT_PRICES.mdoUsdPerTon;
+      const hargaLngUnit = params.harga_lng_unit || params.hargaLngUnit || LAYER1_DEFAULT_PRICES.lngPriceUnit;
+      const rawHargaLNG = (params.harga_lng != null && Number(params.harga_lng) > 0)
+        ? Number(params.harga_lng)
+        : LAYER1_DEFAULT_PRICES.lngUsdPerTon;
+      const hargaLNG = normalizeLngPrice({
+        value: rawHargaLNG,
+        unit: hargaLngUnit,
+        terminalOrProps: lngCtx.energyFactors,
+      }).priceUsdPerTon;
       const discountRate = params.discount_rate != null ? Number(params.discount_rate) : 0.10;
       const projectLifeYears = Number(Pyears) || 20;
 
@@ -2003,58 +2835,84 @@ async function runSupplyChainModel(input) {
       const effectivePortLoadingHours = totalLoadingTime / numPortCalls;
       if (vessel.gt) {
         const pc = hitungBiayaPelabuhan(vessel.gt, effectivePortLoadingHours, params.analysis_year, params.inflation_rate);
-        portLTP  = pc.ltp;
+        portLTP = pc.ltp;
         portDelay = pc.delay;
         portDetailMeta = pc;
       } else if (vessel.portCostLTP != null) {
-        portLTP  = vessel.portCostLTP * inflationFactor;
+        portLTP = vessel.portCostLTP * inflationFactor;
         portDelay = (vessel.portCostDelay || 0) * inflationFactor;
         portDetailMeta = { gt: vessel.gt || null, kurs: 14500, loadingHours: effectivePortLoadingHours, faktorInflasi: inflationFactor, jasaLabuh: portLTP, jasaTambat: 0, jasaPandu: 0, jasaTunda: portDelay, ltp: portLTP, delay: portDelay };
       } else {
         const estGT = Math.max(1000, Math.round(vessel.capacityM3 * 0.7));
         const pc = hitungBiayaPelabuhan(estGT, effectivePortLoadingHours, params.analysis_year, params.inflation_rate);
-        portLTP  = pc.ltp;
+        portLTP = pc.ltp;
         portDelay = pc.delay;
         portDetailMeta = pc;
       }
       const portCostPerTrip = (numPortCalls * (portLTP + portDelay)) + terminalOpexSurchargePerTrip;
 
       const rent_cost = vRentPerDay * horizonDays * inflationFactor;
+      const reliefMeta = evaluateVesselReliefCharter({
+        vessel,
+        rentCostPeriod: rent_cost,
+        horizonDays,
+        calendarYearDays,
+        maintDays,
+        mode: params?.maintenance_replacement_mode || 'deficit',
+        spotMultiplier: params?.spot_charter_multiplier ?? 2,
+        locations: route,
+        storagePerLoc: storage_per_loc_A,
+        demandBBTUD,
+        lngCtx,
+        fillPct: fill_pct,
+        unpumpPct: unpump_pct,
+        inflationFactor,
+        rtdDays: RTD,
+        voyagesYear: horizonDays / Math.max(0.25, RTD),
+        routeLegs: legs,
+        maxDeliverableCargoCapM3: env1.maxDeliverableCargoCap,
+        horizonMeta,
+        preExpandedTimeSeries: preExpandedTsSingle,
+        params,
+      });
+      const relief_charter_cost = reliefMeta.reliefCostUsd;
       // Segmented OPEX: Darat 3% & Laut 5% (Tanpa Double-Count Terminal OPEX)
-      const op_darat_A = total_darat_capex_A * 0.03 * (horizonDays / 365);
-      const op_marine_locs_A = total_marine_capex_locs * 0.05 * (horizonDays / 365);
-      const op_term = cap_term * 0.05 * (horizonDays / 365);
+      const op_darat_A = total_darat_capex_A * 0.03 * (horizonDays / calendarYearDays);
+      const op_marine_locs_A = total_marine_capex_locs * 0.05 * (horizonDays / calendarYearDays);
+      const op_term = cap_term * 0.05 * (horizonDays / calendarYearDays);
       const op_locs_A = op_darat_A + op_marine_locs_A;
 
       // Evaluasi Finansial & Termodinamika Strategi A (Lean RTD):
-      const days_stock_A = RTD + buffer_day;
+      const days_stock_A = RTD;
       const voyages_A = horizonDays / days_stock_A;
-      const util_A = (RTD * voyages_A / horizonDays) * 100;
+      const util_A = Utilitasi_Factor_LNGC;
 
       // Muatan berangkat dikompensasi dengan NBOG + Forced LNG fase Laden+Berth agar delivered bersih utuh
       const cycleCargoLoadedM3_A = vesselLosses.cycleCargoLoadedM3_A;
 
       const fuelRes_A = evaluateMarineFuelAndVoyageEconomics({
         vessel,
-        terminalLngProps,
+        terminalLngProps: lngCtx.energyFactors,
         phasesDuration: { hoursLaden: hours_laden, hoursBallast: hours_ballast, hoursBerth: totalLoadingTime },
         cargoLoadedM3: cycleCargoLoadedM3_A,
-        pricing: { hargaBbm: hargaBBM, hargaLng: hargaLNG },
-        config: { ...params, discountRate, projectLifeYears },
+        pricing: { hargaBbm: hargaBBM, hargaLng: hargaLNG, hargaLngUnit: 'USD_PER_TON' },
+        config: { ...params, discountRate, projectLifeYears, calendarYearDays },
         horizonDays,
         demandTargetBbtud: dem_tot_BBTUD,
         terminalCapexUsd: cap_term,
         shoreStorageCapexUsd: cap_locs_A,
         portCostPerTripUsd: portCostPerTrip,
-        shoreAnnualOpexUsd: op_locs_A + op_term,
+        shoreAnnualOpexUsd: op_locs_A + op_term + relief_charter_cost,
         numVessels: 1,
         voyagesCount: voyages_A,
       });
 
-      const fuel_cost_A = voyages_A * fuelRes_A.fuelPerTrip.fuelCashUsd;
+      const fuel_cash_A = voyages_A * (fuelRes_A.fuelPerTrip.fuelCashUsd || 0);
+      const gas_energy_A = voyages_A * (fuelRes_A.fuelPerTrip.gasEnergyUsd || 0);
+      const fuel_cost_A = fuel_cash_A + gas_energy_A;
       const port_cost_A = voyages_A * portCostPerTrip;
-      const total_opex_A = fuel_cost_A + port_cost_A + rent_cost + op_locs_A + op_term;
-      const opex_usd_mmbtu_A = total_opex_A / (dem_tot_BBTUD * 1000 * horizonDays);
+      const total_opex_A = fuel_cost_A + port_cost_A + rent_cost + relief_charter_cost + op_locs_A + op_term;
+      const opex_usd_mmbtu_A = periodMmbtu > 0 ? (total_opex_A / periodMmbtu) : 0;
       const total_cost_A = capex_usd_mmbtu_A + opex_usd_mmbtu_A;
 
       // Evaluasi Finansial & BBM V2 Strategi 2 (Optimal Existing-Tank) + Pemilihan Pemenang Strategi 1 vs 2
@@ -2062,21 +2920,35 @@ async function runSupplyChainModel(input) {
         useful_cargo_C, days_stock_C, days_delivered_C, voyages_C, util_C,
         fuel_cost_C, port_cost_C, total_opex_C, opex_usd_mmbtu_C, capex_usd_mmbtu_C, total_cost_C,
         fuelRes_C, rtd_C, winningKey, winnerName, recommendationReason,
+        isFeasible_C, status_C, reliefMeta_C, relief_charter_cost_C,
       } = evaluateStrategyCAndWinner({
         isP2P, route, legs, demandBBTUD, demand_m3_day, working_volume_lngc, useful_cargo_B: maxVesselCargoM3,
         selected_storage_total_A, storage_per_loc_A, destPumpRateMap,
         effectiveLoadingRate, effectiveUnloadingRate,
         RTD, days_stock_A, voyages_A, util_A, buffer_day,
         totalLoadingTime, hours_laden, hours_ballast,
-        params, vessel, terminalLngProps, hargaBBM, hargaLNG, discountRate, projectLifeYears, horizonDays,
-        dem_tot_BBTUD, cap_term, cap_locs_A, portCostPerTrip, op_locs_A, op_term, rent_cost,
+        params, vessel, terminalLngProps: lngCtx.energyFactors, mmbtuPerM3: lngCtx.mmbtuPerM3,
+        hargaBBM, hargaLNG, hargaLngUnit: 'USD_PER_TON', discountRate, projectLifeYears, horizonDays, calendarYearDays,
+        dem_tot_BBTUD, cap_term, cap_locs_A, portCostPerTrip, op_locs_A, op_term, rent_cost, relief_charter_cost,
+        reliefMeta_A: reliefMeta, lngCtx, inflationFactor, horizonMeta, preExpandedTimeSeries: preExpandedTsSingle,
         capex_usd_mmbtu_A, opex_usd_mmbtu_A, total_cost_A, fuel_cost_A, port_cost_A, total_opex_A,
         fuelRes_A, vesselLosses, vesselPumpRate, riskUnloadFactor: 0,
       });
 
       const activeFuelRes = winningKey === 'C' ? fuelRes_C : fuelRes_A;
       const activeVoyagesYear = winningKey === 'C' ? voyages_C : voyages_A;
-      const fuelCostPerTripUSD = activeFuelRes.fuelPerTrip.fuelCashUsd;
+      const activeReliefMeta = (winningKey === 'C' && reliefMeta_C) ? reliefMeta_C : reliefMeta;
+      const activeReliefCharterCost = winningKey === 'C' ? relief_charter_cost_C : relief_charter_cost;
+      // R04: Consistent per-strategy total fuel per trip (fuelCash + gasEnergy), isolated between S1 & S2
+      const fuelCashPerTrip_A = Number(fuelRes_A?.fuelPerTrip?.fuelCashUsd || 0);
+      const gasEnergyPerTrip_A = Number(fuelRes_A?.fuelPerTrip?.gasEnergyUsd || 0);
+      const fuelTotalPerTrip_A = fuelCashPerTrip_A + gasEnergyPerTrip_A;
+      const fuelCashPerTrip_C = Number(fuelRes_C?.fuelPerTrip?.fuelCashUsd ?? fuelCashPerTrip_A);
+      const gasEnergyPerTrip_C = Number(fuelRes_C?.fuelPerTrip?.gasEnergyUsd ?? gasEnergyPerTrip_A);
+      const fuelTotalPerTrip_C = fuelCashPerTrip_C + gasEnergyPerTrip_C;
+      const fuelCashPerTripUSD = winningKey === 'C' ? fuelCashPerTrip_C : fuelCashPerTrip_A;
+      const gasEnergyPerTripUSD = winningKey === 'C' ? gasEnergyPerTrip_C : gasEnergyPerTrip_A;
+      const fuelCostPerTripUSD = winningKey === 'C' ? fuelTotalPerTrip_C : fuelTotalPerTrip_A;
       let total_fuel_cost = winningKey === 'C' ? fuel_cost_C : fuel_cost_A;
       const fuel_pilot_mdo_ton = activeFuelRes.fuelPerTrip.pilotMdoTon;
       const cost_pilot_mdo = activeVoyagesYear * (fuel_pilot_mdo_ton * hargaBBM);
@@ -2108,13 +2980,18 @@ async function runSupplyChainModel(input) {
           days_delivered: days_stock_A,
           voyages: voyages_A,
           utilizationPct: util_A,
+          adpMinUtilizationPct: minAnnualUtilNeededPct,
+          scheduleUtilizationPct: calendarYearDays > 0 ? Math.min(100, (RTD * voyages_A / calendarYearDays) * 100) : 100,
           rtdOperationalDays: RTD,
           isFeasible: true,
           status: 'LOLOS',
           fuelCostUSD: fuel_cost_A,
-          fuel_cost_trip: fuelCostPerTripUSD,
+          fuel_cost_trip: fuelTotalPerTrip_A,
+          fuel_cash_trip: fuelCashPerTrip_A,
+          gas_energy_trip: gasEnergyPerTrip_A,
           total_fuel_cost: fuel_cost_A,
           portCostUSD: port_cost_A,
+          reliefCharterCostUSD: relief_charter_cost,
           capexUSD: total_capex_A,
           capex_usd: total_capex_A,
           opexUSD: total_opex_A,
@@ -2135,16 +3012,20 @@ async function runSupplyChainModel(input) {
           storagePerLoc: storage_per_loc_A,
           storage_per_loc: storage_per_loc_A,
           daysStock: days_stock_C,
-          days_delivered: isP2P ? days_stock_C : (days_delivered_C || days_stock_C),
+          daysDelivered: days_delivered_C,
+          days_delivered: isP2P ? days_stock_C : days_delivered_C,
           voyages: voyages_C,
           utilizationPct: util_C,
           rtdOperationalDays: rtd_C,
-          isFeasible: true,
-          status: 'LOLOS',
+          isFeasible: isFeasible_C,
+          status: status_C,
           fuelCostUSD: fuel_cost_C,
-          fuel_cost_trip: fuelRes_C.fuelPerTrip?.fuelCashUsd || fuelCostPerTripUSD,
+          fuel_cost_trip: fuelTotalPerTrip_C,
+          fuel_cash_trip: fuelCashPerTrip_C,
+          gas_energy_trip: gasEnergyPerTrip_C,
           total_fuel_cost: fuel_cost_C,
           portCostUSD: port_cost_C,
+          reliefCharterCostUSD: relief_charter_cost_C,
           capexUSD: total_capex_A,
           capex_usd: total_capex_A,
           opexUSD: total_opex_C,
@@ -2186,13 +3067,55 @@ async function runSupplyChainModel(input) {
       const total_cost = winningKey === 'C' ? total_cost_C : total_cost_A;
       const lng_fuel_cost = total_fuel_cost;
 
+      // E01 & D05: Logistics Cost Garis Lurus (kunci utama) + CRF Pembanding (10%, 20 thn) + daftar item CAPEX terkena CRF
+      const crfSummary = buildCrfComparativeSummary({
+        capexItems: capexItemsA,
+        totalCapexUsd: total_capex,
+        totalOpexPeriodUsd: total_opex,
+        periodMmbtu,
+        horizonDays,
+        calendarYearDays,
+        discountRate,
+        projectLifeYears,
+      });
+      const maintenanceSchedule = buildMaintenanceScheduleMeta({
+        horizonDays,
+        calendarYearDays,
+        rawInputDays: horizonMeta.rawInputDays,
+        isSubAnnual: horizonMeta.isSubAnnual,
+        maintDays,
+        rtdDays: winningKey === 'C' ? rtd_C : RTD,
+        fillPct: fill_pct,
+        startDate: horizonMeta.startDate,
+      });
+      const activeLogisticsSL = crfSummary.logisticsCostSLUsdMmbtu;
+      const activeTankSimSummary = activeReliefMeta?.tankSimSummary || reliefMeta.tankSimSummary;
+      const deliveredMetrics = buildDeliveredMetricsSummary({
+        periodMmbtu,
+        tacPeriodUsd: crfSummary.capexPeriodSLUsd + total_opex,
+        tankSimSummary: activeTankSimSummary,
+      });
+      if (activeFuelRes?.financialSummary) {
+        activeFuelRes.financialSummary.logisticsCostUsdMmbtu = parseFloat(activeLogisticsSL.toFixed(4));
+        activeFuelRes.financialSummary.crfLogisticsCostUsdMmbtu = parseFloat(crfSummary.crfLogisticsCostUsdMmbtu.toFixed(4));
+        activeFuelRes.financialSummary.capexPeriodSLUsd = crfSummary.capexPeriodSLUsd;
+        activeFuelRes.financialSummary.capexPeriodCRFUsd = crfSummary.capexPeriodCRFUsd;
+        activeFuelRes.financialSummary.crfCapexItems = crfSummary.crfCapexItems;
+        activeFuelRes.financialSummary.reliefCharterCostUsd = activeReliefCharterCost;
+        activeFuelRes.financialSummary.serviceLevelVolumePct = deliveredMetrics.service_level_volume_pct;
+        activeFuelRes.financialSummary.actualServedUnitCostUsdMmbtu = deliveredMetrics.actual_served_unit_cost_usd_mmbtu;
+      }
+
       const auditResult = recordAndPrintAuditTrail({
         scenarioId: globalScenarioId + 1,
         vessel,
         route,
         fullRoute,
         isP2P,
+        silentConsole,
         terminal,
+        ghvBtuScf: lngCtx.ghvBtuScf,
+        mmbtuPerM3: lngCtx.mmbtuPerM3,
         selectedLocations,
         demandBBTUD,
         params,
@@ -2250,6 +3173,8 @@ async function runSupplyChainModel(input) {
         sailingDaysBallast,
         port_cost,
         rent_cost,
+        relief_charter_cost,
+        reliefCharterInfo: reliefMeta,
         op_locs,
         op_term,
         total_opex,
@@ -2288,6 +3213,8 @@ async function runSupplyChainModel(input) {
         fuelType: vessel.fuelType || (isPureBBM ? 'MDO (BBM)' : 'LNG (Dual Fuel)'),
         engineTypeIMO: vessel.engineTypeIMO || (isPureBBM ? 'Non-LNG' : 'Otto-MS'),
         propulsion: vessel.propulsion || 'Mekanis',
+        borSource: vessel.borSource || 'ALLOMETRIC_PROXY',
+        hasReliquefactionMeta: Boolean(vessel.hasReliquefaction),
         isPureBBM,
         fuelMethodDesc,
         capacityM3: kapasitas_kapal,
@@ -2314,6 +3241,8 @@ async function runSupplyChainModel(input) {
         fuelPilotMdoTon: parseFloat(fuel_pilot_mdo_ton.toFixed(2)),
         fuelPureBbmTon: parseFloat(fuel_mdo_pure_ton.toFixed(2)),
         fuelCostPerTripUSD: parseFloat(fuelCostPerTripUSD.toFixed(2)),
+        fuelCashPerTripUSD: parseFloat(fuelCashPerTripUSD.toFixed(2)),
+        gasEnergyPerTripUSD: parseFloat(gasEnergyPerTripUSD.toFixed(2)),
         fuelCostAnnualUSD: Math.round(total_fuel_cost),
 
         utilizationPct: parseFloat(Utilitasi_Factor_LNGC.toFixed(2)),
@@ -2324,7 +3253,6 @@ async function runSupplyChainModel(input) {
         totalOpexUSD: Math.round(total_opex),
         unitCostUSD: parseFloat(total_cost.toFixed(4)),
         logisticsCostUSD: activeFuelRes?.financialSummary?.logisticsCostUsdMmbtu,
-        deliveredCostUSD: activeFuelRes?.financialSummary?.deliveredCostUsdMmbtu,
         fleetRequired: activeFuelRes?.fleetRequired || 1,
         crf: activeFuelRes?.financialSummary?.crf,
         bogToEngineTon: activeFuelRes?.fuelPerTrip?.bogToEngineTon,
@@ -2358,7 +3286,7 @@ async function runSupplyChainModel(input) {
         selectedStrategy: winningKey,
         selectedStrategyName: winnerName,
         strategyReason: recommendationReason,
-        
+
         'Total Jarak (NM)': totalDistance,
         'RTD': RTD,
         'RTD Operasional (hari)': winningKey === 'C' ? rtd_C : RTD,
@@ -2388,6 +3316,8 @@ async function runSupplyChainModel(input) {
         'lng_fuel_cost': total_fuel_cost,
         'port_cost': port_cost,
         'rent_cost': rent_cost,
+        'relief_charter_cost': activeReliefCharterCost,
+        reliefCharterInfo: activeReliefMeta,
         fuelAnalysis: activeFuelRes,
         'Engine Version': 'V2',
         'Allow Forced LNG': activeFuelRes.allowForcedLng,
@@ -2397,17 +3327,37 @@ async function runSupplyChainModel(input) {
         'Surplus BOG (ton/trip)': activeFuelRes.fuelPerTrip.surplusBogTon,
         'Backup MDO (ton/trip)': activeFuelRes.fuelPerTrip.oilBackupTon,
         'MDO Cash (ton/trip)': activeFuelRes.fuelPerTrip.mdoCashTon,
-        'Logistics Cost (USD/MMBTU)': activeFuelRes.financialSummary.logisticsCostUsdMmbtu,
-        'Delivered Cost (USD/MMBTU)': activeFuelRes.financialSummary.deliveredCostUsdMmbtu,
+        'Logistics Cost (USD/MMBTU)': activeLogisticsSL,
+        'CRF Logistics Cost (USD/MMBTU)': crfSummary.crfLogisticsCostUsdMmbtu,
+        crfSummary,
+        crfCapexItems: crfSummary.crfCapexItems,
+        deliveredMetrics,
+        total_target_energy_mmbtu: deliveredMetrics.total_target_energy_mmbtu,
+        total_served_energy_mmbtu: deliveredMetrics.total_served_energy_mmbtu,
+        unserved_energy_mmbtu: deliveredMetrics.unserved_energy_mmbtu,
+        service_level_volume_pct: deliveredMetrics.service_level_volume_pct,
+        design_unit_cost_usd_mmbtu: deliveredMetrics.design_unit_cost_usd_mmbtu,
+        actual_served_unit_cost_usd_mmbtu: deliveredMetrics.actual_served_unit_cost_usd_mmbtu,
+        tankSimSummary: activeTankSimSummary,
+        initialInventoryConfig: activeTankSimSummary?.initialInventoryConfig || normalizeInitialInventoryConfig({ params }),
+        optimizationPolicy: {
+          searchSpacePolicy: SEARCH_SPACE_POLICY_LABEL,
+        },
+        maintenanceSchedule,
+        isSubAnnual: maintenanceSchedule.isSubAnnual,
+        horizonModeLabel: maintenanceSchedule.horizonModeLabel,
         'Delivered LNG (ton/trip)': activeFuelRes.cargoPerTrip.deliveredLngTon,
         'Delivered MMBTU (trip)': activeFuelRes.cargoPerTrip.deliveredMmbruHhv,
         'Cargo Loss (ton/trip)': activeFuelRes.fuelPerTrip.cargoLossTon,
         'BOG to Engine (ton/trip)': activeFuelRes.fuelPerTrip.bogToEngineTon,
         'Forced LNG (ton/trip)': activeFuelRes.fuelPerTrip.forcedLngTon,
         'Pilot MDO (ton/trip)': activeFuelRes.fuelPerTrip.pilotMdoTon,
-        'Fuel Cash (USD/trip)': activeFuelRes.fuelPerTrip.fuelCashUsd,
+        'Fuel Cash (USD/trip)': fuelCashPerTripUSD,
+        'Gas Energy Cost (USD/trip)': gasEnergyPerTripUSD,
+        'Total Fuel Cost (USD/trip)': fuelCostPerTripUSD,
+        fuelCostPerTripUSD: parseFloat(fuelCostPerTripUSD.toFixed(2)),
         'Fleet Required (Integer)': activeFuelRes.fleetRequired,
-        'CRF': activeFuelRes.financialSummary.crf,
+        'CRF': crfSummary.crf,
         'horizonDays': horizonDays,
         'charter_days': horizonDays,
         'Horizon (Hari)': horizonDays,
@@ -2505,7 +3455,7 @@ async function runSupplyChainModel(input) {
       });
       vesselFeasible = true; // Tandai bahwa kapal ini sukses melewati syarat kapasitas & utilitas
     }
-    
+
     // Jika kapal ini sukses, catat posisi pertama & naikkan penghitung kapal layak!
     if (vesselFeasible) {
       feasibleVesselCount += 1;
@@ -2590,7 +3540,10 @@ async function runSupplyChainModelRisk(input) {
     method = 'milk-run',
     lookAheadTarget,
     lookAheadMaxGap,
+    silentConsole = false,
   } = input;
+  const logOut = (...args) => { if (!silentConsole) console.log(...args); };
+  const warnOut = (...args) => { if (!silentConsole) console.warn(...args); };
   const effectiveLookAheadTarget = Number.isFinite(Number(lookAheadTarget)) && Number(lookAheadTarget) > 0
     ? Number(lookAheadTarget)
     : LOOKAHEAD_TARGET_FEASIBLE;
@@ -2598,11 +3551,10 @@ async function runSupplyChainModelRisk(input) {
     ? Number(lookAheadMaxGap)
     : LOOKAHEAD_MAX_INDEX_GAP;
   const isP2P = method === 'point-to-point';
-  const exhaustiveScan = params?.exhaustiveVesselScan === true; // lihat runSupplyChainModel
   const isWeatherActive = params?.weatherEnabled !== undefined ? Boolean(params.weatherEnabled) : false;
   const isSiteWeatherActive = params?.siteWeatherEnabled !== undefined ? Boolean(params.siteWeatherEnabled) : true;
 
-  const tankSize  = TANK_SIZE_M3;
+  const tankSize = TANK_SIZE_M3;
   const analysisYear = params?.analysis_year || (params?.timeHorizon?.startDate ? new Date(params.timeHorizon.startDate).getFullYear() : 2025);
   const futureInflationPct = params?.future_inflation_pct ?? ((params?.inflation_rate || 0.025) * 100);
   const futureKurs = params?.future_kurs ?? 16500;
@@ -2637,22 +3589,38 @@ async function runSupplyChainModelRisk(input) {
   const totalDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
   let globalScenarioId = 0;
 
-  const horizonDays = resolveHorizonDays(input);
+  const horizonMeta = resolveHorizonMeta(input);
+  const horizonDays = horizonMeta.effectiveHorizonDays;
+  const calendarYearDays = horizonMeta.calendarYearDays;
   const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
-  const maintenanceRatio = horizonDays > 0 ? (maintDays / horizonDays) : (maintDays / 365);
+  const maintenanceRatio = calendarYearDays > 0 ? (maintDays / calendarYearDays) : (maintDays / 365);
   const Batas_Maksimum_Utilisasi_LNGC = (1 - maintenanceRatio) * 100;
+  const lngCtx = resolveEngineLngContext(input?.lngProperties?.[terminal] || params?.lngProperties?.[terminal], params, terminal);
+  const preExpandedTsRisk = Array.isArray(params?.demandTimeSeries) && params.demandTimeSeries.length > 0
+    ? repeatSubAnnualTimeSeries(params.demandTimeSeries, horizonDays)
+    : null;
 
-  const initDemandMMSCFD_risk = totalDemandBBTUD / ((params?.heating_value || 1050) / 1000);
-  const initDemandM3Day_risk = (totalDemandBBTUD * 1000) / 24.04;
-  addLog('Inisialisasi Engine (Risk)', 'INFO', `Memulai optimasi supply chain LNG (Mode Risiko). Terminal: ${terminal}, Lokasi Penerima: ${selectedLocations.join(', ')}. Metode: ${method.toUpperCase()}.`);
-  addLog('Konversi Demand Gas (Risk)', 'INFO', `Total Demand Gas = ${initDemandMMSCFD_risk.toFixed(2)} MMSCFD (${totalDemandBBTUD.toFixed(3)} BBTUD) = ${initDemandM3Day_risk.toFixed(2)} m³ LNG/hari. Horizon: ${horizonDays} hari.`);
+  const initDemandMMSCFD_risk = lngCtx.ghvBtuScf > 0 ? ((totalDemandBBTUD * 1000) / lngCtx.ghvBtuScf) : 0;
+  const initDemandM3Day_risk = (totalDemandBBTUD * 1000) / lngCtx.mmbtuPerM3;
+  addLog('Inisialisasi Engine (Risk)', 'INFO', `Memulai optimasi supply chain LNG (Mode Risiko). Terminal: ${terminal} (${lngCtx.energyFactors.terminalName}), Lokasi Penerima: ${selectedLocations.join(', ')}. Metode: ${method.toUpperCase()}.`);
+  addLog('Konversi Demand Gas (Risk)', 'INFO', `Total Demand Gas = ${initDemandMMSCFD_risk.toFixed(2)} MMSCFD (${totalDemandBBTUD.toFixed(3)} BBTUD, GHV=${lngCtx.ghvBtuScf.toFixed(2)} BTU/SCF) = ${initDemandM3Day_risk.toFixed(2)} m³ LNG/hari (ED=${lngCtx.mmbtuPerM3.toFixed(4)} MMBTU/m³). Horizon: ${horizonDays} hari (Kalender ${calendarYearDays}h${horizonMeta.isSubAnnual ? `, Repetisi dari ${horizonMeta.rawInputDays}h` : ''}).`);
   addLog('Armada Kandidat (Risk)', 'INFO', `Memuat ${vesselAdj.length} kapal kandidat dari database.`);
 
+  // W01: Proteksi jika Holtrop (isWeatherActive) ON, kecualikan R22 agar tidak double-penalty cuaca
+  let effectiveRiskDB = riskDB;
+  if (isWeatherActive && riskDB?.P2_Durasi?.['II.3']?.codes?.some(c => String(c).toUpperCase() === 'R22')) {
+    const hasNonR22 = riskDB.P2_Durasi['II.3'].codes.filter(c => String(c).toUpperCase() !== 'R22');
+    addLog('Proteksi Cuaca (W01)', 'WARN', 'Holtrop Speed Loss aktif -> R22 dikecualikan otomatis dari II.3 untuk mencegah double-penalty cuaca.');
+    if (!hasNonR22.length) {
+      effectiveRiskDB = { ...riskDB, P2_Durasi: { ...riskDB.P2_Durasi, 'II.3': { impact: 0, codes: [] } } };
+    }
+  }
+
   // Risk impacts
-  const im_s = getRiskImpact(riskDB, 'P2_Durasi', 'II.3');
-  const impact_lt_II2 = getRiskImpact(riskDB, 'P2_Durasi', 'II.2');
-  const impact_lt_II4 = getRiskImpact(riskDB, 'P2_Durasi', 'II.4');
-  const impact_lt_II5 = getRiskImpact(riskDB, 'P2_Durasi', 'II.5');
+  const im_s = getRiskImpact(effectiveRiskDB, 'P2_Durasi', 'II.3');
+  const impact_lt_II2 = getRiskImpact(effectiveRiskDB, 'P2_Durasi', 'II.2');
+  const impact_lt_II4 = getRiskImpact(effectiveRiskDB, 'P2_Durasi', 'II.4');
+  const impact_lt_II5 = getRiskImpact(effectiveRiskDB, 'P2_Durasi', 'II.5');
 
   // Pre-compute per-leg voyage hours using spatial waypoints when available
   const allLocations_risk = [terminal, ...selectedLocations];
@@ -2665,12 +3633,12 @@ async function runSupplyChainModelRisk(input) {
 
   for (let i = 0; i < vesselAdj.length; i++) {
     const vessel = vesselAdj[i];
-    console.log(`\n[Engine Risk] Memproses Kapal ke-${i+1}: ${vessel.name}, Draft: ${vessel.draft} m, Kapasitas: ${vessel.capacityM3} m3`);
-    addLog('Evaluasi Armada (Risk)', 'INFO', `Memproses Kapal ke-${i+1}: ${vessel.name} (Kapasitas: ${vessel.capacityM3?.toLocaleString()} m³, Draft: ${vessel.draft} m, Speed: ${vessel.speedKnot} knot)`);
+    logOut(`\n[Engine Risk] Memproses Kapal ke-${i + 1}: ${vessel.name}, Draft: ${vessel.draft} m, Kapasitas: ${vessel.capacityM3} m3`);
+    addLog('Evaluasi Armada (Risk)', 'INFO', `Memproses Kapal ke-${i + 1}: ${vessel.name} (Kapasitas: ${vessel.capacityM3?.toLocaleString()} m³, Draft: ${vessel.draft} m, Speed: ${vessel.speedKnot} knot)`);
 
     // BLOKIR MUTLAK: Jika kapal tidak punya data draft, lewati! Jangan izinkan fallback garis lurus.
     if (!vessel.draft || isNaN(parseFloat(vessel.draft))) {
-      console.warn(`[Engine Skip] Kapal ${vessel.name} dilewati karena tidak ada spesifikasi draft eksak.`);
+      warnOut(`[Engine Skip] Kapal ${vessel.name} dilewati karena tidak ada spesifikasi draft eksak.`);
       addLog('Uji Draft (Risk)', 'WARN', `[Engine Skip] Kapal ${vessel.name} dilewati karena tidak ada spesifikasi draft eksak.`);
       vesselEvaluations.push({
         no: vesselEvaluations.length + 1,
@@ -2697,10 +3665,40 @@ async function runSupplyChainModelRisk(input) {
       continue;
     }
 
-    if (!exhaustiveScan && shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
-      console.log(`[Engine Risk] Stop di kapal ke-${i+1} (${vessel.name}): ${feasibleVesselCount} kapal layak sudah terkumpul.`);
-      addLog('Batas Optimasi (Risk)', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i+1} (${vessel.name}) karena target minimal ${effectiveLookAheadTarget} kapal layak (atau batas pengaman +${effectiveLookAheadGap}) tercapai.`);
-      break; 
+    // F11 (Risk): Blokir kapal dengan data konsumsi BBM kosong/<=0
+    const fuelCheckRisk = validateVesselFuelData(vessel);
+    if (fuelCheckRisk.isMissingFuelData) {
+      warnOut(`[Engine Skip Risk] Kapal ${vessel.name} dilewati (${fuelCheckRisk.reason}).`);
+      addLog('Uji Data BBM (Risk)', 'WARN', `[Engine Skip] Kapal ${vessel.name} dilewati: ${fuelCheckRisk.reason}.`);
+      vesselEvaluations.push({
+        no: vesselEvaluations.length + 1,
+        vesselName: vessel.name,
+        fuelType: vessel.fuelType || (vessel.propulsion === 'DFDE' ? 'LNG (Dual Fuel)' : 'MDO (BBM)'),
+        propulsion: vessel.propulsion || 'Mekanis',
+        capacityM3: vessel.capacityM3,
+        draftM: vessel.draft,
+        speedKnot: vessel.speedKnot,
+        route: selectedLocations.join(' - '),
+        rtdDays: null,
+        nominalCapacityM3: null,
+        marginM3: null,
+        utilizationPct: null,
+        maxUtilizationPct: Batas_Maksimum_Utilisasi_LNGC,
+        status: 'DILEWATI (DATA BBM KOSONG)',
+        statusCategory: 'SKIP',
+        totalCapexUSD: null,
+        totalOpexUSD: null,
+        unitCostUSD: null,
+        rank: '-',
+        notes: fuelCheckRisk.reason,
+      });
+      continue;
+    }
+
+    if (shouldStopLookAhead(firstFeasibleIndex, i, feasibleVesselCount, effectiveLookAheadTarget, effectiveLookAheadGap)) {
+      logOut(`[Engine Risk] Stop di kapal ke-${i + 1} (${vessel.name}): ${feasibleVesselCount} kapal layak sudah terkumpul.`);
+      addLog('Batas Optimasi (Risk)', 'INFO', `[Engine Stop] Berhenti di kapal ke-${i + 1} (${vessel.name}) karena target minimal ${effectiveLookAheadTarget} kapal layak (atau batas pengaman +${effectiveLookAheadGap}) tercapai.`);
+      break;
     }
 
     const kapasitas_kapal = vessel.capacityM3;
@@ -2719,7 +3717,7 @@ async function runSupplyChainModelRisk(input) {
 
     const jettyPreRisk = await precheckSubsetJettyAccess({
       terminal, selectedLocations, vessel, geoMap, maxJettyM, params, weatherCacheByZone,
-      jettyMemCache: jettyMemCacheRisk, deadJettyDrafts: deadJettyDraftsRisk,
+      jettyMemCache: jettyMemCacheRisk, deadJettyDrafts: deadJettyDraftsRisk, silentConsole,
     });
     if (!jettyPreRisk.ok) {
       addLog('Pre-Filter Jetty (Risk)', 'FAIL', `[Pre-Filter Jetty] ${vessel.name} (Draft ${vessel.draft}m) gagal sandar di ${jettyPreRisk.failedLocation}: ${jettyPreRisk.reason}`);
@@ -2735,9 +3733,8 @@ async function runSupplyChainModelRisk(input) {
     const allRoutes = await solveExactOptimalRoutesForVessel({
       terminal, selectedLocations, isP2P, vessel, vesselLegMemory: vesselLegMemoryRisk, savedSwKeys,
       legHoursCache: legHoursCache_risk, weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
-      maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear, isRisk: true, demandBBTUD,
+      maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear, isRisk: true, silentConsole,
     });
-    if (allRoutes.telemetry?.iterations != null) addLog('Pencarian Rute', 'INFO', `Kapal ${vessel.name}: ${formatRoutingTelemetry(allRoutes.telemetry)}`);
 
     for (const route of allRoutes) {
       const fullRoute = isP2P
@@ -2759,11 +3756,38 @@ async function runSupplyChainModelRisk(input) {
           origin, dest, vessel, vesselLegMemory: vesselLegMemoryRisk, savedSwKeys,
           weatherCacheByZone, geoMap, swMap, distanceMap, sdMap,
           maxJettyM, params, isSiteWeatherActive, isWeatherActive, analysisYear,
-          berthData, isRisk: true,
+          berthData, isRisk: true, silentConsole,
         });
-        
-        if (!dist) { totalDistance = null; break; }
-        console.log(`     ✓ Leg selesai (Risk): ${origin} → ${dest} | Jarak: ${dist.toFixed(1)} NM | Waypoints: ${legWaypoints.length}\n`);
+
+        if (!dist) {
+          totalDistance = null;
+          if (!vesselEvaluations.some(e => e.vesselName === vessel.name)) {
+            vesselEvaluations.push({
+              no: vesselEvaluations.length + 1,
+              vesselName: vessel.name,
+              fuelType: vessel.fuelType || (vessel.propulsion === 'DFDE' ? 'LNG (Dual Fuel)' : 'MDO (BBM)'),
+              propulsion: vessel.propulsion || 'Mekanis',
+              capacityM3: vessel.capacityM3,
+              draftM: vessel.draft || null,
+              speedKnot: vessel.speedKnot,
+              route: fullRoute.join(' - '),
+              rtdDays: null,
+              nominalCapacityM3: null,
+              marginM3: null,
+              utilizationPct: null,
+              maxUtilizationPct: Batas_Maksimum_Utilisasi_LNGC,
+              status: 'GAGAL (RUTE LAUT BUNTU)',
+              statusCategory: 'FAIL_ROUTE',
+              totalCapexUSD: null,
+              totalOpexUSD: null,
+              unitCostUSD: null,
+              rank: '-',
+              notes: `[Rev.9.2.2] Leg rute laut buntu/tidak tembus (Risk): ${origin} -> ${dest} (Draft ${vessel.draft}m).`,
+            });
+          }
+          break;
+        }
+        logOut(`     ✓ Leg selesai (Risk): ${origin} → ${dest} | Jarak: ${dist.toFixed(1)} NM | Waypoints: ${legWaypoints.length}\n`);
         totalDistance += dist;
 
         // Jahit Waypoints untuk Peta Frontend
@@ -2773,7 +3797,7 @@ async function runSupplyChainModelRisk(input) {
           combinedWaypoints.push(...legWaypoints);
         }
 
-        const baseLegH = getLegHours(legHoursCache_risk, vessel.name, origin, dest, dist, vessel, weatherCacheByZone);
+        const baseLegH = getLegHours(legHoursCache_risk, vessel.name, origin, dest, dist, vessel, weatherCacheByZone, geoMap);
         const legH = baseLegH * (1 + (im_s || 0));
         const isBallast = isP2P ? (i % 2 === 1) : (i === fullRoute.length - 2);
         const tripIndex = isP2P ? Math.floor(i / 2) + 1 : 1;
@@ -2807,7 +3831,7 @@ async function runSupplyChainModelRisk(input) {
       }
       const baseSailingTime = sailingTime / (1 + (im_s || 0));
 
-      const demand_m3_day = route.reduce((acc, l) => acc + ((demandBBTUD[l] / 24.04) * 1000), 0);
+      const demand_m3_day = route.reduce((acc, l) => acc + ((Math.max(0, Number(demandBBTUD[l]) || 0) / lngCtx.mmbtuPerM3) * 1000), 0);
       // Evaluasi Laju Pompa Kapal (Q_ship) dengan Capping Resmi (Kecil: actual, Menengah: <=5000, Besar: <=10000 m3/h)
       const termMaster = resolveTerminalData(terminal);
       const vesselPumpRate = getCappedVesselPumpRate(vessel);
@@ -2844,7 +3868,7 @@ async function runSupplyChainModelRisk(input) {
       const effUnloadWithRisk = (Math.min(vesselPumpRate, avgDestRate)) / (1 + (impact_lt_II5 || 0) + (impact_lt_II4 || 0));
       const effectiveLoadingRate = effLoadWithRisk;
       const effectiveUnloadingRate = effUnloadWithRisk;
-      
+
       // Kalkulasi Terpadu Operasi Pelabuhan (Berth, Unberth, Pre-Cargo, Cargo Transfer, Post-Cargo) dengan Faktor Risiko
       const portOpsResult = solveVoyageScheduleAndPortOperations({
         route,
@@ -2854,12 +3878,12 @@ async function runSupplyChainModelRisk(input) {
         isP2P,
         sailingTime,
         legs,
-        params,
+        params: { ...params, mmbtuPerM3: lngCtx.mmbtuPerM3 },
         terminalPumpRate,
         destPumpRateMap,
         rcTypeMap,
         defaultRcType: params.referenceCase || 'RC1',
-        riskDB,
+        riskDB: effectiveRiskDB,
         getRiskImpact,
       });
 
@@ -2874,22 +3898,21 @@ async function runSupplyChainModelRisk(input) {
       const terminalLngProps = (input?.lngProperties && input.lngProperties[terminal]) || (params?.lngProperties && params.lngProperties[terminal]) || null;
 
       const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
-      const buffer_day = roundUpDecimal(horizonDays > 0 ? (maintDays / horizonDays) * RTD : (maintDays / 365) * RTD);
+      const buffer_day = roundUpDecimal(calendarYearDays > 0 ? (maintDays / calendarYearDays) * RTD : (maintDays / 365) * RTD);
       const max_trip_cargo_m3 = isP2P
         ? Math.max(...legs.filter(l => !l.isBallast).map(l => l.cargoM3 || 0))
         : (demand_m3_day * RTD);
-      const maint_buffer_m3 = max_trip_cargo_m3 * (horizonDays > 0 ? (maintDays / horizonDays) : (maintDays / 365));
-      const working_volume_lngc = max_trip_cargo_m3 + maint_buffer_m3;
+      // I03 (MIRP & GIIGNL ADP): kargo kapal Check 1 murni 1 siklus RTD (tanpa maint_buffer_m3 per trip)
+      const maint_buffer_m3 = 0;
+      const working_volume_lngc = max_trip_cargo_m3;
       const unpump_pct = (typeof params.unpumpable_pct === 'number') ? params.unpumpable_pct : 0.05;
       const fill_pct = (typeof params.filling_pct === 'number') ? params.filling_pct : 0.98; // Sesuai inputan pengguna (default 98% / 0.98) (Risk Model)
-      const unpumpable_vol = ((1 / (1 - unpump_pct)) - 1) * working_volume_lngc;
-      const vesselBogPct = (typeof vessel.borPctDay === 'number' && vessel.borPctDay > 0)
-        ? (vessel.borPctDay / 100)
-        : (params.bog_pct || 0.0015);
-      const bog_vol = ((1 / (1 - vesselBogPct * RTD)) - 1) * working_volume_lngc;
+      const vesselBogPct = (vessel.borPctDay != null && Number.isFinite(Number(vessel.borPctDay)) && Number(vessel.borPctDay) >= 0)
+        ? (Number(vessel.borPctDay) / 100)
+        : (params.bog_pct != null && Number.isFinite(Number(params.bog_pct)) && Number(params.bog_pct) >= 0 ? Number(params.bog_pct) : 0.0015);
       const vesselLosses = computeForcedAndCargoLoadCompensation({
         vessel,
-        terminalLngProps,
+        terminalLngProps: lngCtx.energyFactors,
         legs,
         route,
         isP2P,
@@ -2899,31 +3922,42 @@ async function runSupplyChainModelRisk(input) {
         totalLoadingTime,
         params,
       });
-      const max_fill = working_volume_lngc + unpumpable_vol + bog_vol + vesselLosses.singleTripForcedVolM3;
-      const nominal_capacity = max_fill / fill_pct;
+      const env1Risk = computeVesselCargoEnvelope({
+        capacityM3: kapasitas_kapal,
+        workingVolumeM3: working_volume_lngc,
+        rtdDays: RTD,
+        fillPct: fill_pct,
+        unpumpPct: unpump_pct,
+        borPctDay: vesselBogPct * 100,
+        forcedVolM3: vesselLosses.singleTripForcedVolM3,
+      });
+      const unpumpable_vol = env1Risk.unpumpableVol;
+      const bog_vol = env1Risk.bogVol;
+      const max_fill = env1Risk.maxFill;
+      const nominal_capacity = env1Risk.nominalCapacity;
 
       // Log rincian pembentukan muatan nominal secara terstruktur (Risk Model)
-      console.log(`\n  ┌─────────────────────────────────────────────────────────────────────────────`);
-      console.log(`  │ 📦 [EVALUASI MUATAN NOMINAL RISK] Kapal: ${vessel.name} (Kapasitas: ${kapasitas_kapal?.toLocaleString()} m³)`);
-      console.log(`  ├─────────────────────────────────────────────────────────────────────────────`);
-      console.log(`  │  1. Parameter Siklus : RTD = ${RTD.toFixed(2)} hari | Laju Demand = ${demand_m3_day.toFixed(2)} m³/hari`);
-      console.log(`  │  2. Kargo Bersih Trip: ${demand_m3_day.toFixed(2)} m³/hari × ${RTD.toFixed(2)} hari = ${max_trip_cargo_m3.toFixed(2)} m³ (Konsumsi kontinu PLTMG)`);
-      console.log(`  │  3. Cadangan Maint.  : ${max_trip_cargo_m3.toFixed(2)} m³ × (${maintDays}/${horizonDays}) = ${maint_buffer_m3.toFixed(2)} m³ (Penyaluran saat dry-dock)`);
-      console.log(`  │  4. Working Volume   : ${max_trip_cargo_m3.toFixed(2)} + ${maint_buffer_m3.toFixed(2)} = ${working_volume_lngc.toFixed(2)} m³`);
-      console.log(`  │  5. Unpumpable Heel  : [1/(1-${unpump_pct}) - 1] × ${working_volume_lngc.toFixed(2)} = ${unpumpable_vol.toFixed(2)} m³ (Sisa ${(unpump_pct*100).toFixed(0)}% pendingin -162°C & anti-kavitasi)`);
-      console.log(`  │  6. Boil-Off Gas(BOG): [1/(1-${(vesselBogPct*100).toFixed(3)}%×${RTD.toFixed(2)}) - 1] × ${working_volume_lngc.toFixed(2)} = ${bog_vol.toFixed(2)} m³ (Kompensasi penguapan laut)`);
-      console.log(`  │  7. Forced LNG V2    : ${vesselLosses.singleTripForcedVolM3.toFixed(2)} m³ (${vesselLosses.allowForcedLng ? 'ON - defisit ditutup kargo' : 'OFF / Non-LNG'})`);
-      console.log(`  │  8. Total Cairan Muat: ${working_volume_lngc.toFixed(2)} + ${unpumpable_vol.toFixed(2)} + ${bog_vol.toFixed(2)} + ${vesselLosses.singleTripForcedVolM3.toFixed(2)} = ${max_fill.toFixed(2)} m³`);
-      console.log(`  │  9. Batas Aman ${(fill_pct*100).toFixed(1)}%: ${max_fill.toFixed(2)} / ${fill_pct} = ${nominal_capacity.toFixed(2)} m³ (Batas pengisian operasional aman ${(fill_pct*100).toFixed(1)}%, IMO Max 98%)`);
-      console.log(`  └─────────────────────────────────────────────────────────────────────────────`);
+      logOut(`\n  ┌─────────────────────────────────────────────────────────────────────────────`);
+      logOut(`  │ 📦 [EVALUASI MUATAN NOMINAL RISK] Kapal: ${vessel.name} (Kapasitas: ${kapasitas_kapal?.toLocaleString()} m³)`);
+      logOut(`  ├─────────────────────────────────────────────────────────────────────────────`);
+      logOut(`  │  1. Parameter Siklus : RTD = ${RTD.toFixed(2)} hari | Laju Demand = ${demand_m3_day.toFixed(2)} m³/hari`);
+      logOut(`  │  2. Kargo Bersih Trip: ${demand_m3_day.toFixed(2)} m³/hari × ${RTD.toFixed(2)} hari = ${max_trip_cargo_m3.toFixed(2)} m³ (Konsumsi kontinu PLTMG)`);
+      logOut(`  │  3. Buffer Darat M11W2: ${buffer_day.toFixed(2)} hari (Cadangan tangki darat & dry-dock ${maintDays}/${calendarYearDays}h; muatan trip kapal murni 1 RTD)`);
+      logOut(`  │  4. Working Volume   : ${working_volume_lngc.toFixed(2)} m³ (Murni 1 siklus RTD × demand)`);
+      logOut(`  │  5. Unpumpable Heel  : [1/(1-${unpump_pct}) - 1] × ${working_volume_lngc.toFixed(2)} = ${unpumpable_vol.toFixed(2)} m³ (Sisa ${(unpump_pct * 100).toFixed(0)}% pendingin -162°C & anti-kavitasi)`);
+      logOut(`  │  6. Boil-Off Gas(BOG): [1/(1-${(vesselBogPct * 100).toFixed(3)}%×${RTD.toFixed(2)}) - 1] × ${working_volume_lngc.toFixed(2)} = ${bog_vol.toFixed(2)} m³ (Kompensasi penguapan laut)`);
+      logOut(`  │  7. Forced LNG V2    : ${vesselLosses.singleTripForcedVolM3.toFixed(2)} m³ (${vesselLosses.allowForcedLng ? 'ON - defisit ditutup kargo' : 'OFF / Non-LNG'})`);
+      logOut(`  │  8. Total Cairan Muat: ${working_volume_lngc.toFixed(2)} + ${unpumpable_vol.toFixed(2)} + ${bog_vol.toFixed(2)} + ${vesselLosses.singleTripForcedVolM3.toFixed(2)} = ${max_fill.toFixed(2)} m³`);
+      logOut(`  │  9. Batas Aman ${(fill_pct * 100).toFixed(1)}%: ${max_fill.toFixed(2)} / ${fill_pct} = ${nominal_capacity.toFixed(2)} m³ (Batas pengisian operasional aman ${(fill_pct * 100).toFixed(1)}%, IMO Max 98%)`);
+      logOut(`  └─────────────────────────────────────────────────────────────────────────────`);
 
       addLog('Analisis Kapasitas (Risk)', 'INFO', `Kapal ${vessel.name}: WorkingVol=${working_volume_lngc.toFixed(2)} m³ + Heel=${unpumpable_vol.toFixed(2)} m³ + BOG=${bog_vol.toFixed(2)} m³ + Forced=${vesselLosses.singleTripForcedVolM3.toFixed(2)} m³ -> Kebutuhan Muatan Nominal (IMO 98%)=${nominal_capacity.toFixed(2)} m³`);
 
-      // CHECK 1: nominal_capacity <= kapasitas_kapal
-      if (nominal_capacity > kapasitas_kapal) {
-        const deficit = nominal_capacity - kapasitas_kapal;
-        console.log(`  ❌ [GAGAL UJI KAPASITAS RISK] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal} m³) < Kebutuhan Muatan Nominal (${nominal_capacity.toFixed(2)} m³) | Defisit: ${deficit.toFixed(2)} m³`);
-        console.log(`     ⚠️ Konsekuensi Operasional: Kapal tekor ${deficit.toFixed(2)} m³. Jika dipaksakan, tangki darat akan kosong dan PLTMG mengalami pemadaman (blackout) sebelum siklus berlayar ${RTD.toFixed(2)} hari selesai!`);
+      // CHECK 1: nominal_capacity <= kapasitas_kapal AND effective deliverable cargo > 0 (R05/RT16)
+      if (nominal_capacity > kapasitas_kapal || env1Risk.maxDeliverableCargoCap <= 0) {
+        const deficit = Math.max(0, nominal_capacity - kapasitas_kapal);
+        logOut(`  ❌ [GAGAL UJI KAPASITAS RISK] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal} m³) < Kebutuhan Muatan Nominal (${nominal_capacity.toFixed(2)} m³) | Defisit: ${deficit.toFixed(2)} m³`);
+        logOut(`     ⚠️ Konsekuensi Operasional: Kapal tekor ${deficit.toFixed(2)} m³. Jika dipaksakan, tangki darat akan kosong dan PLTMG mengalami pemadaman (blackout) sebelum siklus berlayar ${RTD.toFixed(2)} hari selesai!`);
         addLog('Uji Kapasitas (Risk)', 'FAIL', `[GAGAL UJI KAPASITAS RISK] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal?.toLocaleString()} m³) < Kebutuhan Nominal (${nominal_capacity.toFixed(2)} m³) | Defisit: ${deficit.toFixed(2)} m³. Risiko: Blackout PLTMG.`);
         vesselEvaluations.push({
           no: vesselEvaluations.length + 1,
@@ -2971,14 +4005,17 @@ async function runSupplyChainModelRisk(input) {
         continue;
       }
 
-      let days_stock = RTD + buffer_day;
+      let days_stock = RTD;
       let voyages_year = horizonDays / days_stock;
-      let Utilitasi_Factor_LNGC = (RTD * voyages_year / horizonDays) * 100;
+      const minAnnualUtilNeededPct = (maintDays > 0 && env1Risk.maxVesselCargoM3 > 0)
+        ? Math.min(100, (working_volume_lngc / env1Risk.maxVesselCargoM3) * 100)
+        : (RTD * voyages_year / horizonDays) * 100;
+      let Utilitasi_Factor_LNGC = minAnnualUtilNeededPct;
 
       // CHECK 2: utilisasi check
       if (Utilitasi_Factor_LNGC > Batas_Maksimum_Utilisasi_LNGC) {
-        console.log(`  ❌ [GAGAL UJI UTILITAS RISK] Rute [${route.join('->')}] Kapal ${vessel.name}: Utilitas (${Utilitasi_Factor_LNGC.toFixed(2)}%) > Batas Maksimum (${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%)`);
-        console.log(`     ⚠️ Konsekuensi Operasional: Jadwal kapal terlalu padat tanpa jeda aman untuk perbaikan atau cuaca buruk.`);
+        logOut(`  ❌ [GAGAL UJI UTILITAS RISK] Rute [${route.join('->')}] Kapal ${vessel.name}: Utilitas (${Utilitasi_Factor_LNGC.toFixed(2)}%) > Batas Maksimum (${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%)`);
+        logOut(`     ⚠️ Konsekuensi Operasional: Jadwal kapal terlalu padat tanpa jeda aman untuk perbaikan atau cuaca buruk.`);
         addLog('Uji Utilitas (Risk)', 'FAIL', `[GAGAL UJI UTILITAS RISK] Rute [${route.join('->')}] Kapal ${vessel.name}: Utilitas (${Utilitasi_Factor_LNGC.toFixed(2)}%) > Batas Maksimum (${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%)`);
         vesselEvaluations.push({
           no: vesselEvaluations.length + 1,
@@ -3025,8 +4062,8 @@ async function runSupplyChainModelRisk(input) {
         });
         continue;
       }
-      
-      console.log(`  ✅ [LOLOS UJI AWAL RISK] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal} m³) ≥ Muatan (${nominal_capacity.toFixed(2)} m³) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
+
+      logOut(`  ✅ [LOLOS UJI AWAL RISK] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal} m³) ≥ Muatan (${nominal_capacity.toFixed(2)} m³) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
       addLog('Kelayakan Kapal (Risk)', 'SUCCESS', `[LOLOS UJI AWAL RISK] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal?.toLocaleString()} m³) ≥ Muatan (${nominal_capacity.toFixed(2)} m³) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
 
       // CAPEX with risk (mengakomodir II.4 Penyimpanan Terapung / FSU)
@@ -3052,35 +4089,34 @@ async function runSupplyChainModelRisk(input) {
       let total_trestle_capex = 0;
       // isWeatherActive & isSiteWeatherActive declared at function scope
 
-      // Plafon muatan berguna maksimum kapal di batas aman fill_pct (dengan ruang Forced LNG bila aktif - Risk)
-      const max_liquid_fill = kapasitas_kapal * fill_pct;
-      const heel_ratio_max_risk = (1 / (1 - unpump_pct)) - 1;
-      const bog_ratio_max_risk = (1 / (1 - (vesselBogPct * RTD))) - 1;
-      const availableCargoLiquidM3_risk = Math.max(0, max_liquid_fill - (vesselLosses.singleTripForcedVolM3 || 0));
-      const max_deliverable_cargo_cap_risk = availableCargoLiquidM3_risk / (1 + heel_ratio_max_risk + bog_ratio_max_risk);
-      const maxVesselCargoM3 = Math.max(working_volume_lngc, max_deliverable_cargo_cap_risk);
-      const dem_tot_BBTUD = route.reduce((s, l) => s + (demandBBTUD[l] || 0), 0);
+      // Plafon muatan berguna maksimum kapal via envelope helper (I01 Risk)
+      const maxVesselCargoM3 = env1Risk.maxVesselCargoM3;
+      const dem_tot_BBTUD = route.reduce((s, l) => s + (Math.max(0, Number(demandBBTUD[l]) || 0)), 0);
 
       let total_capex_locations_A = 0.0;
       let total_darat_capex_risk_A = 0.0;
       let total_marine_capex_risk = 0.0;
+      const capexItemsRisk = [];
 
       for (const loc of route) {
-        const demMmscfd = demandBBTUD[loc] || 5;
-        const peakMmscfd = (params.demandPeak && params.demandPeak[loc]) ? params.demandPeak[loc] : demMmscfd;
-        // Rekomendasi 1: Storage sizing based on Peak Demand (menjamin tangki tidak pernah habis stok saat beban puncak)
-        const sizingDemMmscfd = Math.max(demMmscfd, peakMmscfd);
-        const demL_m3 = (sizingDemMmscfd / 24.04) * 1000;
-        
-        // Strategi 1 (Lean RTD):
-        const gross_storage_ratio_risk = Number(params?.gross_storage_pct) > 0 ? Number(params.gross_storage_pct) : 1.1;
+        const avgBbtudLoc = Number.isFinite(Number(demandBBTUD[loc])) && Number(demandBBTUD[loc]) >= 0
+          ? Number(demandBBTUD[loc])
+          : 0; // D04: Tanpa fallback || 5
+        const avgMmscfdLoc = lngCtx.ghvBtuScf > 0 ? (avgBbtudLoc * 1000) / lngCtx.ghvBtuScf : avgBbtudLoc;
+        const rawPeakMmscfd = (params.demandPeak && params.demandPeak[loc] != null) ? Number(params.demandPeak[loc]) : avgMmscfdLoc;
+        const peakMmscfd = Math.max(avgMmscfdLoc, Number.isFinite(rawPeakMmscfd) ? rawPeakMmscfd : avgMmscfdLoc);
+        // D06: Tangki darat memakai beban RATA-RATA siklus RTD; ORF & Pompa Regas tetap memakai beban PUNCAK
+        const demL_m3 = (avgBbtudLoc / lngCtx.mmbtuPerM3) * 1000;
+
+        // Strategi 1 (Lean RTD): I02 dead stock mengikuti input heel kapal -> gross = 1 / (fill - heel)
+        const gross_storage_ratio_risk = resolveShoreTankGrossRatio(params);
         const s_st_A = roundUp((demL_m3 * RTD + buffer_day * demL_m3) * gross_storage_ratio_risk, tankSize);
         selected_storage_total_A += s_st_A;
         storage_per_loc_A[loc] = s_st_A;
         const tankRes_A = getTankStorageCapex(s_st_A, analysisYear, futureInflationPct);
         const tank_capex_A = tankRes_A.targetCapexIDR / kursTarget;
 
-        // Fasilitas Darat Regasifikasi (ORF + Regas & Pompa) - Matriks 2025
+        // Fasilitas Darat Regasifikasi (ORF + Regas & Pompa) - Matriks 2025 berdasarkan Peak
         const orfRes = getOrfCapex(peakMmscfd, analysisYear, futureInflationPct);
         const rpRes = getRegasPumpCapex(peakMmscfd, analysisYear, futureInflationPct);
         const oru_capex = (orfRes.targetCapexIDR + rpRes.targetCapexIDR) / kursTarget;
@@ -3150,6 +4186,13 @@ async function runSupplyChainModelRisk(input) {
         total_marine_capex_risk += marine_loc_risk;
 
         total_capex_locations_A += tank_capex_A + fixed_with_risk;
+        capexItemsRisk.push(
+          { category: 'Shore Tank Storage', location: loc, amountUsd: Math.round(tank_capex_A), crfApplied: true },
+          { category: 'ORF & Regas Pump (Peak, Risked)', location: loc, amountUsd: Math.round(oru_capex * (1 + impact_capex_start)), crfApplied: true },
+          { category: 'Jetty LNGC Spoke (Risked)', location: loc, amountUsd: Math.round(capex_jetty * (1 + impact_capex_start)), crfApplied: true },
+          { category: 'Trestle & Pipe (Risked)', location: loc, amountUsd: Math.round((capex_trestle + capex_trestle_pipe) * (1 + impact_capex_start)), crfApplied: true },
+          { category: 'Onshore Pipe (Risked)', location: loc, amountUsd: Math.round(capex_onshore_pipe * (1 + impact_capex_start)), crfApplied: true },
+        );
       }
 
       // Terminal Loading Facility / Custom Greenfield Terminal vs Predefined (with Risk)
@@ -3200,15 +4243,30 @@ async function runSupplyChainModelRisk(input) {
       const appliesModCharge = termEval.status === 'UNDER_MIN';
 
       const total_capex_A = total_capex_locations_A + capex_terminal_risked;
-      const capex_usd_mmbtu_A = total_capex_A / (dem_tot_BBTUD * 1000 * 365 * Pyears);
+      if (capex_terminal_risked > 0) {
+        capexItemsRisk.push({ category: 'Terminal Origin Jetty/Trestle/Surcharge (Risked)', location: terminal, amountUsd: Math.round(capex_terminal_risked), crfApplied: true });
+      }
+      const periodMmbtu = dem_tot_BBTUD * 1000 * horizonDays;
+      const capex_period_SL_A = (total_capex_A / Number(Pyears || 20)) * (horizonDays / calendarYearDays);
+      const capex_usd_mmbtu_A = periodMmbtu > 0 ? (capex_period_SL_A / periodMmbtu) : 0;
 
 
       // Fuel with risk
       const vRentPerDay = Number(vessel.rentPerDayUSD || vessel.charterRate) || 14000;
 
-      // ─── Evaluasi Bahan Bakar, BOG & Termodinamika Maritim Terkoreksi (IMO MEPC 391 / Standalone Revisi) ───
-      const hargaBBM = (params.harga_bbm != null && Number(params.harga_bbm) > 0) ? Number(params.harga_bbm) : 543;
-      const hargaLNG = (params.harga_lng != null && Number(params.harga_lng) > 0) ? Number(params.harga_lng) : 350;
+      // ─── Evaluasi Bahan Bakar, BOG & Termodinamika Maritim Terkoreksi (IMO MEPC 391 / Layer 1 Defaults) ───
+      const hargaBBM = (params.harga_bbm != null && Number(params.harga_bbm) > 0)
+        ? Number(params.harga_bbm)
+        : LAYER1_DEFAULT_PRICES.mdoUsdPerTon;
+      const hargaLngUnit = params.harga_lng_unit || params.hargaLngUnit || LAYER1_DEFAULT_PRICES.lngPriceUnit;
+      const rawHargaLNG = (params.harga_lng != null && Number(params.harga_lng) > 0)
+        ? Number(params.harga_lng)
+        : LAYER1_DEFAULT_PRICES.lngUsdPerTon;
+      const hargaLNG = normalizeLngPrice({
+        value: rawHargaLNG,
+        unit: hargaLngUnit,
+        terminalOrProps: lngCtx.energyFactors,
+      }).priceUsdPerTon;
       const discountRate = params.discount_rate != null ? Number(params.discount_rate) : 0.10;
       const projectLifeYears = Number(Pyears) || 20;
 
@@ -3220,58 +4278,84 @@ async function runSupplyChainModelRisk(input) {
       const effectivePortLoadingHours = totalLoadingTime / numPortCalls;
       if (vessel.gt) {
         const pc = hitungBiayaPelabuhan(vessel.gt, effectivePortLoadingHours, params.analysis_year, params.inflation_rate);
-        portLTP  = pc.ltp;
+        portLTP = pc.ltp;
         portDelay = pc.delay;
         portDetailMeta = pc;
       } else if (vessel.portCostLTP != null) {
-        portLTP  = vessel.portCostLTP * inflationFactor;
+        portLTP = vessel.portCostLTP * inflationFactor;
         portDelay = (vessel.portCostDelay || 0) * inflationFactor;
         portDetailMeta = { gt: vessel.gt || null, kurs: 14500, loadingHours: effectivePortLoadingHours, faktorInflasi: inflationFactor, jasaLabuh: portLTP, jasaTambat: 0, jasaPandu: 0, jasaTunda: portDelay, ltp: portLTP, delay: portDelay };
       } else {
         const estGT = Math.max(1000, Math.round(vessel.capacityM3 * 0.7));
         const pc = hitungBiayaPelabuhan(estGT, effectivePortLoadingHours, params.analysis_year, params.inflation_rate);
-        portLTP  = pc.ltp;
+        portLTP = pc.ltp;
         portDelay = pc.delay;
         portDetailMeta = pc;
       }
       const portCostPerTrip = (numPortCalls * (portLTP + portDelay) * (1 + impact_port_dues)) + terminalOpexSurchargePerTrip;
 
       const rent_cost = vRentPerDay * horizonDays * inflationFactor;
+      const reliefMeta = evaluateVesselReliefCharter({
+        vessel,
+        rentCostPeriod: rent_cost,
+        horizonDays,
+        calendarYearDays,
+        maintDays,
+        mode: params?.maintenance_replacement_mode || 'deficit',
+        spotMultiplier: params?.spot_charter_multiplier ?? 2,
+        locations: route,
+        storagePerLoc: storage_per_loc_A,
+        demandBBTUD,
+        lngCtx,
+        fillPct: fill_pct,
+        unpumpPct: unpump_pct,
+        inflationFactor,
+        rtdDays: RTD,
+        voyagesYear: horizonDays / Math.max(0.25, RTD),
+        routeLegs: legs,
+        maxDeliverableCargoCapM3: env1Risk.maxDeliverableCargoCap,
+        horizonMeta,
+        preExpandedTimeSeries: preExpandedTsRisk,
+        params,
+      });
+      const relief_charter_cost = reliefMeta.reliefCostUsd;
       // Segmented OPEX with Risk: Darat 3% & Laut 5% (Tanpa Double-Count Terminal OPEX)
-      const op_darat_risk_A = total_darat_capex_risk_A * 0.03 * (horizonDays / 365) * (1 + impact_opex_start);
-      const op_marine_locs_risk = total_marine_capex_risk * 0.05 * (horizonDays / 365) * (1 + impact_opex_start);
-      const op_term_risk = capex_terminal_risked * 0.05 * (horizonDays / 365) * (1 + impact_opex_end);
+      const op_darat_risk_A = total_darat_capex_risk_A * 0.03 * (horizonDays / calendarYearDays) * (1 + impact_opex_start);
+      const op_marine_locs_risk = total_marine_capex_risk * 0.05 * (horizonDays / calendarYearDays) * (1 + impact_opex_start);
+      const op_term_risk = capex_terminal_risked * 0.05 * (horizonDays / calendarYearDays) * (1 + impact_opex_end);
       const op_locs_risk = op_darat_risk_A + op_marine_locs_risk;
       let opex_oru_A = op_locs_risk + op_term_risk;
 
       // Evaluasi Finansial & Termodinamika Strategi A (Lean RTD):
-      const days_stock_A = RTD + buffer_day;
+      const days_stock_A = RTD;
       const voyages_A = horizonDays / days_stock_A;
-      const util_A = (RTD * voyages_A / horizonDays) * 100;
+      const util_A = Utilitasi_Factor_LNGC;
 
       const cycleCargoLoadedM3_A_risk = vesselLosses.cycleCargoLoadedM3_A;
 
       const fuelRes_A = evaluateMarineFuelAndVoyageEconomics({
         vessel,
-        terminalLngProps,
+        terminalLngProps: lngCtx.energyFactors,
         phasesDuration: { hoursLaden: hours_laden, hoursBallast: hours_ballast, hoursBerth: totalLoadingTime },
         cargoLoadedM3: cycleCargoLoadedM3_A_risk,
-        pricing: { hargaBbm: hargaBBM, hargaLng: hargaLNG },
-        config: { ...params, discountRate, projectLifeYears },
+        pricing: { hargaBbm: hargaBBM, hargaLng: hargaLNG, hargaLngUnit: 'USD_PER_TON' },
+        config: { ...params, discountRate, projectLifeYears, calendarYearDays },
         horizonDays,
         demandTargetBbtud: dem_tot_BBTUD,
         terminalCapexUsd: capex_terminal_risked,
         shoreStorageCapexUsd: total_capex_locations_A,
         portCostPerTripUsd: portCostPerTrip,
-        shoreAnnualOpexUsd: opex_oru_A,
+        shoreAnnualOpexUsd: opex_oru_A + relief_charter_cost,
         numVessels: 1,
         voyagesCount: voyages_A,
       });
 
-      const fuel_cost_A = voyages_A * fuelRes_A.fuelPerTrip.fuelCashUsd;
+      const fuel_cash_A = voyages_A * (fuelRes_A.fuelPerTrip.fuelCashUsd || 0);
+      const gas_energy_A = voyages_A * (fuelRes_A.fuelPerTrip.gasEnergyUsd || 0);
+      const fuel_cost_A = fuel_cash_A + gas_energy_A;
       const port_cost_A = voyages_A * portCostPerTrip;
-      const total_opex_A = fuel_cost_A + port_cost_A + rent_cost + opex_oru_A;
-      const opex_usd_mmbtu_A = total_opex_A / (dem_tot_BBTUD * 1000 * horizonDays);
+      const total_opex_A = fuel_cost_A + port_cost_A + rent_cost + relief_charter_cost + opex_oru_A;
+      const opex_usd_mmbtu_A = periodMmbtu > 0 ? (total_opex_A / periodMmbtu) : 0;
       const total_cost_A = capex_usd_mmbtu_A + opex_usd_mmbtu_A;
 
       // Evaluasi Finansial & BBM V2 Strategi 2 (Optimal Existing-Tank Load - Risk) + Pemenang Strategi 1 vs 2
@@ -3279,15 +4363,18 @@ async function runSupplyChainModelRisk(input) {
         useful_cargo_C, days_stock_C, days_delivered_C, voyages_C, util_C,
         fuel_cost_C, port_cost_C, total_opex_C, opex_usd_mmbtu_C, capex_usd_mmbtu_C, total_cost_C,
         fuelRes_C, rtd_C, winningKey, winnerName, recommendationReason,
+        isFeasible_C, status_C, reliefMeta_C, relief_charter_cost_C,
       } = evaluateStrategyCAndWinner({
         isP2P, route, legs, demandBBTUD, demand_m3_day, working_volume_lngc, useful_cargo_B: maxVesselCargoM3,
         selected_storage_total_A, storage_per_loc_A, destPumpRateMap,
         effectiveLoadingRate, effectiveUnloadingRate,
         RTD, days_stock_A, voyages_A, util_A, buffer_day,
         totalLoadingTime, hours_laden, hours_ballast,
-        params, vessel, terminalLngProps, hargaBBM, hargaLNG, discountRate, projectLifeYears, horizonDays,
+        params, vessel, terminalLngProps: lngCtx.energyFactors, mmbtuPerM3: lngCtx.mmbtuPerM3,
+        hargaBBM, hargaLNG, hargaLngUnit: 'USD_PER_TON', discountRate, projectLifeYears, horizonDays, calendarYearDays,
         dem_tot_BBTUD, cap_term: capex_terminal_risked, cap_locs_A: total_capex_locations_A, portCostPerTrip,
-        op_locs_A: opex_oru_A, op_term: 0, rent_cost,
+        op_locs_A: opex_oru_A, op_term: 0, rent_cost, relief_charter_cost,
+        reliefMeta_A: reliefMeta, lngCtx, inflationFactor, horizonMeta, preExpandedTimeSeries: preExpandedTsRisk,
         capex_usd_mmbtu_A, opex_usd_mmbtu_A, total_cost_A, fuel_cost_A, port_cost_A, total_opex_A,
         fuelRes_A, vesselLosses, vesselPumpRate,
         riskUnloadFactor: (impact_lt_II5 || 0) + (impact_lt_II4 || 0),
@@ -3295,7 +4382,18 @@ async function runSupplyChainModelRisk(input) {
 
       const activeFuelRes = winningKey === 'C' ? fuelRes_C : fuelRes_A;
       const activeVoyagesYear = winningKey === 'C' ? voyages_C : voyages_A;
-      const fuelCostPerTripUSD = activeFuelRes.fuelPerTrip.fuelCashUsd;
+      const activeReliefMeta = (winningKey === 'C' && reliefMeta_C) ? reliefMeta_C : reliefMeta;
+      const activeReliefCharterCost = winningKey === 'C' ? relief_charter_cost_C : relief_charter_cost;
+      // R04 (Risk): Consistent per-strategy total fuel per trip (fuelCash + gasEnergy), isolated between S1 & S2
+      const fuelCashPerTrip_A = Number(fuelRes_A?.fuelPerTrip?.fuelCashUsd || 0);
+      const gasEnergyPerTrip_A = Number(fuelRes_A?.fuelPerTrip?.gasEnergyUsd || 0);
+      const fuelTotalPerTrip_A = fuelCashPerTrip_A + gasEnergyPerTrip_A;
+      const fuelCashPerTrip_C = Number(fuelRes_C?.fuelPerTrip?.fuelCashUsd ?? fuelCashPerTrip_A);
+      const gasEnergyPerTrip_C = Number(fuelRes_C?.fuelPerTrip?.gasEnergyUsd ?? gasEnergyPerTrip_A);
+      const fuelTotalPerTrip_C = fuelCashPerTrip_C + gasEnergyPerTrip_C;
+      const fuelCashPerTripUSD = winningKey === 'C' ? fuelCashPerTrip_C : fuelCashPerTrip_A;
+      const gasEnergyPerTripUSD = winningKey === 'C' ? gasEnergyPerTrip_C : gasEnergyPerTrip_A;
+      const fuelCostPerTripUSD = winningKey === 'C' ? fuelTotalPerTrip_C : fuelTotalPerTrip_A;
       let total_fuel_cost = winningKey === 'C' ? fuel_cost_C : fuel_cost_A;
       const fuel_pilot_mdo_ton = activeFuelRes.fuelPerTrip.pilotMdoTon;
       const cost_pilot_mdo = activeVoyagesYear * (fuel_pilot_mdo_ton * hargaBBM);
@@ -3327,13 +4425,18 @@ async function runSupplyChainModelRisk(input) {
           days_delivered: days_stock_A,
           voyages: voyages_A,
           utilizationPct: util_A,
+          adpMinUtilizationPct: minAnnualUtilNeededPct,
+          scheduleUtilizationPct: calendarYearDays > 0 ? Math.min(100, (RTD * voyages_A / calendarYearDays) * 100) : 100,
           rtdOperationalDays: RTD,
           isFeasible: true,
           status: 'LOLOS',
           fuelCostUSD: fuel_cost_A,
-          fuel_cost_trip: fuelCostPerTripUSD,
+          fuel_cost_trip: fuelTotalPerTrip_A,
+          fuel_cash_trip: fuelCashPerTrip_A,
+          gas_energy_trip: gasEnergyPerTrip_A,
           total_fuel_cost: fuel_cost_A,
           portCostUSD: port_cost_A,
+          reliefCharterCostUSD: relief_charter_cost,
           capexUSD: total_capex_A,
           capex_usd: total_capex_A,
           opexUSD: total_opex_A,
@@ -3354,16 +4457,20 @@ async function runSupplyChainModelRisk(input) {
           storagePerLoc: storage_per_loc_A,
           storage_per_loc: storage_per_loc_A,
           daysStock: days_stock_C,
-          days_delivered: isP2P ? days_stock_C : (days_delivered_C || days_stock_C),
+          daysDelivered: days_delivered_C,
+          days_delivered: isP2P ? days_stock_C : days_delivered_C,
           voyages: voyages_C,
           utilizationPct: util_C,
           rtdOperationalDays: rtd_C,
-          isFeasible: true,
-          status: 'LOLOS',
+          isFeasible: isFeasible_C,
+          status: status_C,
           fuelCostUSD: fuel_cost_C,
-          fuel_cost_trip: fuelRes_C.fuelPerTrip?.fuelCashUsd || fuelCostPerTripUSD,
+          fuel_cost_trip: fuelTotalPerTrip_C,
+          fuel_cash_trip: fuelCashPerTrip_C,
+          gas_energy_trip: gasEnergyPerTrip_C,
           total_fuel_cost: fuel_cost_C,
           portCostUSD: port_cost_C,
+          reliefCharterCostUSD: relief_charter_cost_C,
           capexUSD: total_capex_A,
           capex_usd: total_capex_A,
           opexUSD: total_opex_C,
@@ -3397,17 +4504,56 @@ async function runSupplyChainModelRisk(input) {
       total_fuel_cost = winningKey === 'C' ? fuel_cost_C : fuel_cost_A;
       const port_cost = winningKey === 'C' ? port_cost_C : port_cost_A;
       const total_capex = total_capex_A;
-      const opex_oru = opex_oru_A; // sebelumnya tanpa deklarasi → variabel global tak sengaja (nilai hasil tidak berubah)
+      opex_oru = opex_oru_A;
       const total_opex = winningKey === 'C' ? total_opex_C : total_opex_A;
       const capex_usd_mmbtu = capex_usd_mmbtu_A;
       const opex_usd_mmbtu = winningKey === 'C' ? opex_usd_mmbtu_C : opex_usd_mmbtu_A;
       const total_cost = winningKey === 'C' ? total_cost_C : total_cost_A;
-      const lng_fuel_cost = total_fuel_cost; // idem
+      lng_fuel_cost = total_fuel_cost;
 
       // Hitung komponen OPEX riil fasilitas darat (3%) & laut (5%) dengan pengali risiko
       const total_capex_loc_winner = total_capex_locations_A;
       const opex_locs_winner = op_locs_risk;
       const opex_term_winner = op_term_risk;
+
+      // E01 & D05 (Risk): Logistics Cost Garis Lurus + CRF Pembanding + Jadwal Maintenance M11W2
+      const crfSummaryRisk = buildCrfComparativeSummary({
+        capexItems: capexItemsRisk,
+        totalCapexUsd: total_capex,
+        totalOpexPeriodUsd: total_opex,
+        periodMmbtu,
+        horizonDays,
+        calendarYearDays,
+        discountRate,
+        projectLifeYears,
+      });
+      const maintenanceScheduleRisk = buildMaintenanceScheduleMeta({
+        horizonDays,
+        calendarYearDays,
+        rawInputDays: horizonMeta.rawInputDays,
+        isSubAnnual: horizonMeta.isSubAnnual,
+        maintDays,
+        rtdDays: winningKey === 'C' ? rtd_C : RTD,
+        fillPct: fill_pct,
+        startDate: horizonMeta.startDate,
+      });
+      const activeLogisticsSLRisk = crfSummaryRisk.logisticsCostSLUsdMmbtu;
+      const activeTankSimSummaryRisk = activeReliefMeta?.tankSimSummary || reliefMeta.tankSimSummary;
+      const deliveredMetricsRisk = buildDeliveredMetricsSummary({
+        periodMmbtu,
+        tacPeriodUsd: crfSummaryRisk.capexPeriodSLUsd + total_opex,
+        tankSimSummary: activeTankSimSummaryRisk,
+      });
+      if (activeFuelRes?.financialSummary) {
+        activeFuelRes.financialSummary.logisticsCostUsdMmbtu = parseFloat(activeLogisticsSLRisk.toFixed(4));
+        activeFuelRes.financialSummary.crfLogisticsCostUsdMmbtu = parseFloat(crfSummaryRisk.crfLogisticsCostUsdMmbtu.toFixed(4));
+        activeFuelRes.financialSummary.capexPeriodSLUsd = crfSummaryRisk.capexPeriodSLUsd;
+        activeFuelRes.financialSummary.capexPeriodCRFUsd = crfSummaryRisk.capexPeriodCRFUsd;
+        activeFuelRes.financialSummary.crfCapexItems = crfSummaryRisk.crfCapexItems;
+        activeFuelRes.financialSummary.reliefCharterCostUsd = activeReliefCharterCost;
+        activeFuelRes.financialSummary.serviceLevelVolumePct = deliveredMetricsRisk.service_level_volume_pct;
+        activeFuelRes.financialSummary.actualServedUnitCostUsdMmbtu = deliveredMetricsRisk.actual_served_unit_cost_usd_mmbtu;
+      }
 
       const auditResultRisk = recordAndPrintAuditTrail({
         scenarioId: globalScenarioId + 1,
@@ -3415,7 +4561,10 @@ async function runSupplyChainModelRisk(input) {
         route,
         fullRoute,
         isP2P,
+        silentConsole,
         terminal,
+        ghvBtuScf: lngCtx.ghvBtuScf,
+        mmbtuPerM3: lngCtx.mmbtuPerM3,
         selectedLocations,
         demandBBTUD,
         params,
@@ -3473,6 +4622,8 @@ async function runSupplyChainModelRisk(input) {
         sailingDaysBallast,
         port_cost,
         rent_cost,
+        relief_charter_cost,
+        reliefCharterInfo: reliefMeta,
         op_locs: opex_locs_winner,
         op_term: opex_term_winner,
         total_opex,
@@ -3503,6 +4654,8 @@ async function runSupplyChainModelRisk(input) {
         fuelType: vessel.fuelType || (isPureBBM ? 'MDO (BBM)' : 'LNG (Dual Fuel)'),
         engineTypeIMO: vessel.engineTypeIMO || (isPureBBM ? 'Non-LNG' : 'Otto-MS'),
         propulsion: vessel.propulsion || 'Mekanis',
+        borSource: vessel.borSource || 'ALLOMETRIC_PROXY',
+        hasReliquefactionMeta: Boolean(vessel.hasReliquefaction),
         isPureBBM,
         fuelMethodDesc,
         capacityM3: kapasitas_kapal,
@@ -3529,6 +4682,8 @@ async function runSupplyChainModelRisk(input) {
         fuelPilotMdoTon: parseFloat(fuel_pilot_mdo_ton.toFixed(2)),
         fuelPureBbmTon: parseFloat(fuel_mdo_pure_ton.toFixed(2)),
         fuelCostPerTripUSD: parseFloat(fuelCostPerTripUSD.toFixed(2)),
+        fuelCashPerTripUSD: parseFloat(fuelCashPerTripUSD.toFixed(2)),
+        gasEnergyPerTripUSD: parseFloat(gasEnergyPerTripUSD.toFixed(2)),
         fuelCostAnnualUSD: Math.round(total_fuel_cost),
 
         utilizationPct: parseFloat(Utilitasi_Factor_LNGC.toFixed(2)),
@@ -3539,7 +4694,6 @@ async function runSupplyChainModelRisk(input) {
         totalOpexUSD: Math.round(total_opex),
         unitCostUSD: parseFloat(total_cost.toFixed(4)),
         logisticsCostUSD: activeFuelRes?.financialSummary?.logisticsCostUsdMmbtu,
-        deliveredCostUSD: activeFuelRes?.financialSummary?.deliveredCostUsdMmbtu,
         fleetRequired: activeFuelRes?.fleetRequired || 1,
         crf: activeFuelRes?.financialSummary?.crf,
         bogToEngineTon: activeFuelRes?.fuelPerTrip?.bogToEngineTon,
@@ -3573,7 +4727,7 @@ async function runSupplyChainModelRisk(input) {
         selectedStrategy: winningKey,
         selectedStrategyName: winnerName,
         strategyReason: recommendationReason,
-        
+
         'Total Jarak (NM)': totalDistance,
         'RTD': RTD,
         'RTD Operasional (hari)': winningKey === 'C' ? rtd_C : RTD,
@@ -3603,6 +4757,8 @@ async function runSupplyChainModelRisk(input) {
         'lng_fuel_cost': total_fuel_cost,
         'port_cost': port_cost,
         'rent_cost': rent_cost,
+        'relief_charter_cost': activeReliefCharterCost,
+        reliefCharterInfo: activeReliefMeta,
         fuelAnalysis: activeFuelRes,
         'Engine Version': 'V2',
         'Allow Forced LNG': activeFuelRes.allowForcedLng,
@@ -3612,17 +4768,37 @@ async function runSupplyChainModelRisk(input) {
         'Surplus BOG (ton/trip)': activeFuelRes.fuelPerTrip.surplusBogTon,
         'Backup MDO (ton/trip)': activeFuelRes.fuelPerTrip.oilBackupTon,
         'MDO Cash (ton/trip)': activeFuelRes.fuelPerTrip.mdoCashTon,
-        'Logistics Cost (USD/MMBTU)': activeFuelRes.financialSummary.logisticsCostUsdMmbtu,
-        'Delivered Cost (USD/MMBTU)': activeFuelRes.financialSummary.deliveredCostUsdMmbtu,
+        'Logistics Cost (USD/MMBTU)': activeLogisticsSLRisk,
+        'CRF Logistics Cost (USD/MMBTU)': crfSummaryRisk.crfLogisticsCostUsdMmbtu,
+        crfSummary: crfSummaryRisk,
+        crfCapexItems: crfSummaryRisk.crfCapexItems,
+        deliveredMetrics: deliveredMetricsRisk,
+        total_target_energy_mmbtu: deliveredMetricsRisk.total_target_energy_mmbtu,
+        total_served_energy_mmbtu: deliveredMetricsRisk.total_served_energy_mmbtu,
+        unserved_energy_mmbtu: deliveredMetricsRisk.unserved_energy_mmbtu,
+        service_level_volume_pct: deliveredMetricsRisk.service_level_volume_pct,
+        design_unit_cost_usd_mmbtu: deliveredMetricsRisk.design_unit_cost_usd_mmbtu,
+        actual_served_unit_cost_usd_mmbtu: deliveredMetricsRisk.actual_served_unit_cost_usd_mmbtu,
+        tankSimSummary: activeTankSimSummaryRisk,
+        initialInventoryConfig: activeTankSimSummaryRisk?.initialInventoryConfig || normalizeInitialInventoryConfig({ params }),
+        optimizationPolicy: {
+          searchSpacePolicy: SEARCH_SPACE_POLICY_LABEL,
+        },
+        maintenanceSchedule: maintenanceScheduleRisk,
+        isSubAnnual: maintenanceScheduleRisk.isSubAnnual,
+        horizonModeLabel: maintenanceScheduleRisk.horizonModeLabel,
         'Delivered LNG (ton/trip)': activeFuelRes.cargoPerTrip.deliveredLngTon,
         'Delivered MMBTU (trip)': activeFuelRes.cargoPerTrip.deliveredMmbruHhv,
         'Cargo Loss (ton/trip)': activeFuelRes.fuelPerTrip.cargoLossTon,
         'BOG to Engine (ton/trip)': activeFuelRes.fuelPerTrip.bogToEngineTon,
         'Forced LNG (ton/trip)': activeFuelRes.fuelPerTrip.forcedLngTon,
         'Pilot MDO (ton/trip)': activeFuelRes.fuelPerTrip.pilotMdoTon,
-        'Fuel Cash (USD/trip)': activeFuelRes.fuelPerTrip.fuelCashUsd,
+        'Fuel Cash (USD/trip)': fuelCashPerTripUSD,
+        'Gas Energy Cost (USD/trip)': gasEnergyPerTripUSD,
+        'Total Fuel Cost (USD/trip)': fuelCostPerTripUSD,
+        fuelCostPerTripUSD: parseFloat(fuelCostPerTripUSD.toFixed(2)),
         'Fleet Required (Integer)': activeFuelRes.fleetRequired,
-        'CRF': activeFuelRes.financialSummary.crf,
+        'CRF': crfSummaryRisk.crf,
         'horizonDays': horizonDays,
         'charter_days': horizonDays,
         'Horizon (Hari)': horizonDays,
@@ -3878,9 +5054,8 @@ async function runTwoVesselProbabilityCore(input, { isRisk = false } = {}) {
       const demand_k1 = Object.fromEntries(loc_k1.map(k => [k, demandBBTUD[k]]));
       const demand_k2 = Object.fromEntries(loc_k2.map(k => [k, demandBBTUD[k]]));
 
-      const lookAheadOpts = enforceSameVessel
-        ? { lookAheadTarget: 6, lookAheadMaxGap: 12 }
-        : { lookAheadTarget: 4, lookAheadMaxGap: 10 };
+      // Samakan search space Multi-Vessel Kembar & Bebas (O01 / O04)
+      const lookAheadOpts = { lookAheadTarget: 6, lookAheadMaxGap: 12 };
 
       const df1 = await singleRunner({
         vessels, routes, oru, terminal,
@@ -3902,6 +5077,8 @@ async function runTwoVesselProbabilityCore(input, { isRisk = false } = {}) {
       if (!df1.length || !df2.length) continue;
       const label = `${loc_k1.length}:${loc_k2.length}`;
 
+      let totalPairs = 0;
+      const twinFallbackPairs = [];
       for (const k1 of df1) {
         for (const k2 of df2) {
           if (Array.isArray(vesselNames) && vesselNames.length === 2) {
@@ -3909,7 +5086,7 @@ async function runTwoVesselProbabilityCore(input, { isRisk = false } = {}) {
           } else if (enforceSameVessel) {
             if (k1['Nama Kapal'] !== k2['Nama Kapal'] || k1['Kapasitas Kapal (m3)'] !== k2['Kapasitas Kapal (m3)']) continue;
           }
-
+          totalPairs += 1;
           globalScenarioId += 1;
           const comboRow = buildMultiVesselComboRow({
             kapalCombo: [k1, k2],
@@ -3932,6 +5109,8 @@ async function runTwoVesselProbabilityCore(input, { isRisk = false } = {}) {
           });
         }
       }
+      void twinFallbackPairs;
+      void totalPairs;
     }
   }
 
@@ -4109,20 +5288,100 @@ class BoundedLruCache {
   }
 }
 
+function stripHeavyFieldsForSubsetRow(row) {
+  if (!row || typeof row !== 'object') return row;
+  const {
+    auditTrail: _at,
+    auditLogText: _alt,
+    waypoints: _wps,
+    vesselEvaluations: _ve,
+    ...copy
+  } = row;
+  if (Array.isArray(copy.routeLegs)) {
+    copy.routeLegs = copy.routeLegs.map(leg => {
+      if (!leg || typeof leg !== 'object') return leg;
+      const { fullWeatherCells: _fwc, weatherCorridor: _wc, waypoints: _lwps, ...rest } = leg;
+      return rest;
+    });
+  }
+  return copy;
+}
+
 function stripHeavyWeatherForSubsetCache(df) {
   if (!Array.isArray(df)) return df;
-  return df.map(row => {
-    if (!row || typeof row !== 'object') return row;
-    const copy = { ...row };
-    if (Array.isArray(copy.routeLegs)) {
-      copy.routeLegs = copy.routeLegs.map(leg => {
-        if (!leg || typeof leg !== 'object' || !leg.fullWeatherCells) return leg;
-        const { fullWeatherCells, ...rest } = leg;
-        return rest;
+  return df.map(stripHeavyFieldsForSubsetRow);
+}
+
+function needsWinnerSpatialOrAuditRehydration(row) {
+  if (!row || typeof row !== 'object') return false;
+  const missingAudit = !Array.isArray(row.auditTrail) || row.auditTrail.length === 0;
+  const missingWaypoints = !Array.isArray(row.waypoints) || row.waypoints.length === 0;
+  const missingLegGeometry = Array.isArray(row.routeLegs) && row.routeLegs.some(
+    l => l && (!Array.isArray(l.waypoints) || l.waypoints.length === 0)
+  );
+  return missingAudit || missingWaypoints || missingLegGeometry;
+}
+
+async function rehydrateSubsetRowForWinner({
+  slimRow,
+  subset,
+  terminalLoc,
+  demandBBTUD,
+  vesselByName,
+  runnerFn,
+  baseInput,
+  numVessels,
+  isFeeder = false,
+  method = 'milk-run',
+  jettyMemCache,
+  deadJettyDrafts,
+  lookAheadOpts = {},
+  rehydrateCache,
+}) {
+  if (!slimRow || !needsWinnerSpatialOrAuditRehydration(slimRow)) return slimRow;
+  const vesselName = slimRow['Nama Kapal'];
+  const vesselObj = vesselByName.get(vesselName);
+  if (!vesselObj || !Array.isArray(subset) || subset.length === 0) return slimRow;
+
+  const sortedSubset = subset.slice().sort();
+  const cacheKey = `${isFeeder ? 'F' : 'M'}|${terminalLoc}|${vesselName}|${sortedSubset.join('|')}`;
+  let hydratedCandidates = rehydrateCache.get(cacheKey);
+  if (!hydratedCandidates) {
+    const subsetDemand = Object.fromEntries(subset.map(k => [k, demandBBTUD[k]]));
+    try {
+      hydratedCandidates = await runnerFn({
+        ...baseInput,
+        vessels: [vesselObj],
+        terminal: terminalLoc,
+        selectedLocations: subset,
+        demandBBTUD: subsetDemand,
+        numVessels,
+        isFeeder,
+        resultLimit: 5,
+        method,
+        jettyMemCache,
+        deadJettyDrafts,
+        silentConsole: true,
+        ...lookAheadOpts,
       });
+    } catch (_) {
+      hydratedCandidates = null;
     }
-    return copy;
-  });
+    rehydrateCache.set(cacheKey, Array.isArray(hydratedCandidates) ? hydratedCandidates : []);
+  }
+  if (!Array.isArray(hydratedCandidates) || hydratedCandidates.length === 0) return slimRow;
+  const matched =
+    hydratedCandidates.find(r => r['Nama Kapal'] === vesselName && (!slimRow['Rute'] || r['Rute'] === slimRow['Rute'])) ||
+    hydratedCandidates.find(r => r['Nama Kapal'] === vesselName) ||
+    hydratedCandidates[0];
+  if (!matched) return slimRow;
+  return {
+    ...slimRow,
+    auditTrail: matched.auditTrail,
+    waypoints: matched.waypoints,
+    routeLegs: matched.routeLegs,
+    berthData: matched.berthData || slimRow.berthData,
+  };
 }
 
 function compactEvalMapInPlace(evalMap, maxAllowed = 1200, targetKeep = 600) {
@@ -4203,14 +5462,54 @@ function buildMultiVesselComboRow({
   globalScenarioId,
   modeDesc = 'Multi-Vessel',
 }) {
-  const c_usd = kapalCombo.reduce((sum, k) => sum + (Number(k['Total CAPEX (USD)']) || 0), 0);
-  const sysOpexA = kapalCombo.reduce((sum, k) => sum + Number(k.strategyComparison?.strategyA?.opex_usd ?? k['Total OPEX (USD/year)'] ?? 0), 0);
-  const sysOpexC = kapalCombo.reduce((sum, k) => sum + Number(k.strategyComparison?.strategyC?.opex_usd ?? k.strategyComparison?.strategyA?.opex_usd ?? k['Total OPEX (USD/year)'] ?? 0), 0);
-
-  const annualDays = Number(horizonDays) || 365.0;
-  const contractMmbtu = totalDemandBBTUD * 1000.0 * 365.0 * Pyears;
+  const horizonMetaMV = resolveHorizonMeta({ params, horizonDays });
+  const calDays = horizonMetaMV.calendarYearDays;
+  const annualDays = Number(horizonDays) || horizonMetaMV.effectiveHorizonDays;
+  const pYearsNum = Number(Pyears) || 20;
+  const lngCtx = resolveEngineLngContext(params?.lngProperties, params);
   const annualMmbtu = totalDemandBBTUD * 1000.0 * annualDays;
-  const unitCapex = contractMmbtu > 0 ? (c_usd / contractMmbtu) : 0;
+
+  // E06: CAPEX Terminal Origin dihitung 1x di level sistem berdasar kapal terbesar (cegah N-kali penjumlahan aset bersama)
+  const rawLocCapexSum = kapalCombo.reduce((sum, k) => sum + Number(k['Location CAPEX (USD)'] ?? k.location_capex ?? 0), 0);
+  const rawTermCapexSum = kapalCombo.reduce((sum, k) => sum + Number(k['Terminal CAPEX (USD)'] ?? k.terminal_capex ?? 0), 0);
+  const rawTermOpexSum = kapalCombo.reduce((sum, k) => sum + Number(k['Terminal OPEX (USD/year)'] ?? k.terminal_opex ?? 0), 0);
+  const anyCustomTerm = kapalCombo.some(k => k.isCustomTerminal);
+  let sharedTermCapex = 0;
+  let sharedTermMeta = null;
+  if (anyCustomTerm) {
+    const futInf = params?.future_inflation_pct ?? ((params?.inflation_rate || 0.025) * 100);
+    const futKurs = params?.future_kurs ?? params?.kurs_usd ?? 16500;
+    const targetYr = params?.analysis_year || 2028;
+    const maxTermTrestle = Math.max(...kapalCombo.map(k => Number(k.capex_trestle_terminal || 0) * Math.max(1, numVessels)), 0);
+    sharedTermMeta = computeSharedTerminalSystemCapex({
+      vessels: kapalCombo.map(k => ({ name: k['Nama Kapal'], vesselName: k['Nama Kapal'], capacityM3: k['Kapasitas Kapal (m3)'], draft: k['Draft (m)'] })),
+      siteKey: 'BASE',
+      targetYear: targetYr,
+      futureInflationPct: futInf,
+      futureKurs: futKurs,
+      includeJettyLngc: true,
+      baseTerminalCapexUSD: maxTermTrestle,
+    });
+    sharedTermCapex = sharedTermMeta.totalSharedCapexUSD;
+  } else {
+    // Untuk terminal standar, ambil biaya kompatibilitas kapal terbesar 1x (tanpa penjumlahan berulang)
+    sharedTermCapex = Math.max(...kapalCombo.map(k => Number(k['Terminal CAPEX (USD)'] ?? k.terminal_capex ?? 0) * Math.max(1, k.terminalPolicy ? numVessels : 1)), 0);
+    if (rawTermCapexSum === 0) sharedTermCapex = 0;
+  }
+  const sysCapexAdjDelta = rawTermCapexSum > 0 ? (sharedTermCapex - rawTermCapexSum) : 0;
+  const sharedTermOpex = sharedTermCapex * 0.05 * (annualDays / calDays);
+  const sysOpexTermDelta = rawTermCapexSum > 0 ? (sharedTermOpex - rawTermOpexSum) : 0;
+
+  const rawCapexSum = kapalCombo.reduce((sum, k) => sum + (Number(k['Total CAPEX (USD)']) || 0), 0);
+  const c_usd = Math.max(0, rawCapexSum + sysCapexAdjDelta);
+  const rawOpexA = kapalCombo.reduce((sum, k) => sum + Number(k.strategyComparison?.strategyA?.opex_usd ?? k['Total OPEX (USD/year)'] ?? 0), 0);
+  const rawOpexC = kapalCombo.reduce((sum, k) => sum + Number(k.strategyComparison?.strategyC?.opex_usd ?? k.strategyComparison?.strategyA?.opex_usd ?? k['Total OPEX (USD/year)'] ?? 0), 0);
+  const sysOpexA = Math.max(0, rawOpexA + sysOpexTermDelta);
+  const sysOpexC = Math.max(0, rawOpexC + sysOpexTermDelta);
+
+  // D05 & Q06: Prorata CAPEX Garis Lurus ke horizonDays terhadap tahun kalender (365/366) dengan penyebut tunggal annualMmbtu
+  const capexPeriodSL = (c_usd / pYearsNum) * (annualDays / calDays);
+  const unitCapex = annualMmbtu > 0 ? (capexPeriodSL / annualMmbtu) : 0;
   const unitOpexA = annualMmbtu > 0 ? (sysOpexA / annualMmbtu) : 0;
   const unitOpexC = annualMmbtu > 0 ? (sysOpexC / annualMmbtu) : 0;
   const sysCostA = unitCapex + unitOpexA;
@@ -4218,6 +5517,7 @@ function buildMultiVesselComboRow({
 
   let sysCargoA = 0, sysCargoC = 0, sysStorageA = 0, sysStorageC = 0;
   let sysVoyagesA = 0, sysVoyagesC = 0, sysFuelA = 0, sysFuelC = 0;
+  let sysOpexMix = 0, sysFuelMix = 0, sysVoyagesMix = 0, sysCargoMix = 0;
   const vesselStrategies = [];
 
   for (let i = 0; i < numVessels; i++) {
@@ -4226,8 +5526,9 @@ function buildMultiVesselComboRow({
     const kA = kComp.strategyA || kComp.strategy1 || {};
     const kC = kComp.strategyC || kComp.strategy2 || {};
 
-    const cA = Number(kA.cargo_per_trip_m3 || (k['Kapasitas Kapal (m3)'] || 0) * 0.65 || 0);
-    const cC = Number(kC.cargo_per_trip_m3 || kA.cargo_per_trip_m3 || cA);
+    // I01: Hapus placeholder * 0.65, gunakan workingVolumeM3 / cargo_per_trip_m3 aktual
+    const cA = Number(kA.cargo_per_trip_m3 ?? kA.cargoPerTripM3 ?? k.workingVolumeM3 ?? k['Working Volume (m3)'] ?? 0);
+    const cC = Number(kC.cargo_per_trip_m3 ?? kC.cargoPerTripM3 ?? cA);
     sysCargoA += cA;
     sysCargoC += cC;
 
@@ -4246,6 +5547,14 @@ function buildMultiVesselComboRow({
     sysFuelA += fA;
     sysFuelC += fC;
 
+    // O07: Per-vessel strategi optimal independen ('A' vs 'C' teroptimal untuk masing-masing kapal)
+    const kWinKey = (k.selectedStrategy === 'C' || (kC.isFeasible && Number(kC.total_cost_usd_mmbtu) < Number(kA.total_cost_usd_mmbtu) - 0.00001)) ? 'C' : 'A';
+    const kBestObj = kWinKey === 'C' ? kC : kA;
+    sysOpexMix += Number(kBestObj.opex_usd ?? k['Total OPEX (USD/year)'] ?? 0);
+    sysFuelMix += (kWinKey === 'C' ? fC : fA);
+    sysVoyagesMix += (kWinKey === 'C' ? vC : vA);
+    sysCargoMix += (kWinKey === 'C' ? cC : cA);
+
     vesselStrategies.push({
       vesselIndex: i + 1,
       vesselName: k['Nama Kapal'],
@@ -4253,8 +5562,8 @@ function buildMultiVesselComboRow({
       spokes: partition[i],
       route: k['Rute'] || partition[i].join(', '),
       strategyComparison: kComp,
-      selectedStrategy: k.selectedStrategy || kComp.selected || 'A',
-      selectedStrategyName: k.selectedStrategyName || kComp.winnerName || 'Strategi 1 (Lean RTD - Capex Saver)',
+      selectedStrategy: kWinKey,
+      selectedStrategyName: kWinKey === 'C' ? 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)' : 'Strategi 1 (Lean RTD - Capex Saver)',
       reason: k.strategyReason || kComp.recommendationReason || kComp.reason || '-',
       cargo1: cA,
       cargo2: cC,
@@ -4266,12 +5575,20 @@ function buildMultiVesselComboRow({
       cost2: Number(kC.total_cost_usd_mmbtu || kA.total_cost_usd_mmbtu || k['Total Cost (USD/MMBTU)'] || 0),
     });
   }
+  sysOpexMix = Math.max(0, sysOpexMix + sysOpexTermDelta);
+  const unitOpexMix = annualMmbtu > 0 ? (sysOpexMix / annualMmbtu) : 0;
+  const sysCostMix = unitCapex + unitOpexMix;
 
   let winningKey = 'A';
   let winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
   let recommendationReason = '';
 
-  if (sysCostC < sysCostA - 0.00001 && sysCargoC > sysCargoA * 1.02) {
+  const isMixedPerVessel = vesselStrategies.some(v => v.selectedStrategy !== vesselStrategies[0]?.selectedStrategy);
+  if (isMixedPerVessel && sysCostMix < Math.min(sysCostA, sysCostC) - 0.00001) {
+    winningKey = 'OPTIMAL_MIX';
+    winnerName = 'Kombinasi Strategi Terbaik Per Kapal (O07)';
+    recommendationReason = `Setiap kapal memilih strategi terbaiknya (${vesselStrategies.map(v => `K${v.vesselIndex}:${v.selectedStrategy}`).join(', ')}) menghasilkan unit cost termurah $${sysCostMix.toFixed(4)}/MMBTU.`;
+  } else if (sysCostC < sysCostA - 0.00001 && sysCargoC > sysCargoA * 1.02) {
     winningKey = 'C';
     winnerName = 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)';
     recommendationReason = `Strategi 2 terpilih untuk armada gabungan (${numVessels} kapal): Muatan kargo armada dioptimalkan ke kapasitas tangki eksisting tanpa ekspansi CAPEX tangki baru. Total frekuensi pelayaran terpangkas (${sysVoyagesA.toFixed(1)} -> ${sysVoyagesC.toFixed(1)} trip/${annualDays >= 365 ? 'tahun' : `${annualDays} hari`}), memangkas biaya pelabuhan & BBM ke $${sysCostC.toFixed(4)}/MMBTU.`;
@@ -4281,24 +5598,34 @@ function buildMultiVesselComboRow({
     recommendationReason = `Strategi 1 terpilih untuk armada gabungan (${numVessels} kapal): Sizing tangki darat modular pas-pasan siklus RTD memberikan kombinasi investasi modal awal terendah ($${sysCostA.toFixed(4)}/MMBTU).`;
   }
 
-  const minCost = winningKey === 'C' ? sysCostC : sysCostA;
-  const o_usd_year = winningKey === 'C' ? sysOpexC : sysOpexA;
-  const activeFuelAnnual = winningKey === 'C' ? sysFuelC : sysFuelA;
-  const activeVoyagesTotal = winningKey === 'C' ? sysVoyagesC : sysVoyagesA;
+  const minCost = winningKey === 'OPTIMAL_MIX' ? sysCostMix : (winningKey === 'C' ? sysCostC : sysCostA);
+  const o_usd_year = winningKey === 'OPTIMAL_MIX' ? sysOpexMix : (winningKey === 'C' ? sysOpexC : sysOpexA);
+  const activeFuelAnnual = winningKey === 'OPTIMAL_MIX' ? sysFuelMix : (winningKey === 'C' ? sysFuelC : sysFuelA);
+  const activeVoyagesTotal = winningKey === 'OPTIMAL_MIX' ? sysVoyagesMix : (winningKey === 'C' ? sysVoyagesC : sysVoyagesA);
 
   const discRate = params.discount_rate != null ? Number(params.discount_rate) : 0.10;
-  const crfVal = calculateCRF(discRate, Pyears);
+  const crfVal = calculateCRF(discRate, pYearsNum);
   const annualCapexCRF = c_usd * crfVal;
-  const crfLogisticsCost = annualMmbtu > 0 ? (((annualCapexCRF * (annualDays / 365)) + o_usd_year) / annualMmbtu) : minCost;
+  const capexPeriodCRF = annualCapexCRF * (annualDays / calDays);
+  const crfLogisticsCost = annualMmbtu > 0 ? ((capexPeriodCRF + o_usd_year) / annualMmbtu) : minCost;
   const sysLogisticsCost = minCost;
 
-  const totLoadedLngPurchase = kapalCombo.reduce((acc, k) => acc + Number(k.fuelAnalysis?.financialSummary?.loadedLngPurchasePeriodUsd || 0), 0);
   const totDeliveredMmbtuPeriod = kapalCombo.reduce((acc, k) => acc + Number(k.fuelAnalysis?.financialSummary?.totalDeliveredMmbruPeriod || 0), 0);
-  const rawHargaLng = Number(params.harga_lng) || 350.0;
-  const mmbtuPerTonLng = (54.0 * 1000) / 1055.056;
-  const fallbackMolPrice = rawHargaLng > 50 ? (rawHargaLng / mmbtuPerTonLng) : rawHargaLng;
-  const effectiveMolPrice = totDeliveredMmbtuPeriod > 0 ? (totLoadedLngPurchase / totDeliveredMmbtuPeriod) : fallbackMolPrice;
-  const sysDeliveredCost = sysLogisticsCost + effectiveMolPrice;
+
+  const mvCapexItems = [
+    { category: 'Shore & Spoke Location Facilities', amountUsd: Math.round(rawLocCapexSum), crfApplied: true },
+    { category: 'Terminal Origin Shared Asset (1x Governing Vessel)', amountUsd: Math.round(sharedTermCapex), crfApplied: true },
+  ];
+  const crfSummaryMV = buildCrfComparativeSummary({
+    capexItems: mvCapexItems,
+    totalCapexUsd: c_usd,
+    totalOpexPeriodUsd: o_usd_year,
+    periodMmbtu: annualMmbtu,
+    horizonDays: annualDays,
+    calendarYearDays: calDays,
+    discountRate: discRate,
+    projectLifeYears: pYearsNum,
+  });
 
   const totLoadedLngTonTrip = kapalCombo.reduce((acc, k) => acc + Number(k.fuelAnalysis?.loadedLngTon || 0), 0);
   const totDeliveredLngTonTrip = kapalCombo.reduce((acc, k) => acc + Number(k['Delivered LNG (ton/trip)'] || k.fuelAnalysis?.cargoPerTrip?.deliveredLngTon || 0), 0);
@@ -4317,7 +5644,14 @@ function buildMultiVesselComboRow({
   const totReliqTonTrip = kapalCombo.reduce((acc, k) => acc + Number(k.fuelAnalysis?.fuelPerTrip?.reliqTon ?? 0), 0);
   const totGcuTonTrip = kapalCombo.reduce((acc, k) => acc + Number(k.fuelAnalysis?.fuelPerTrip?.gcuTon ?? 0), 0);
   const totFleetReq = kapalCombo.reduce((acc, k) => acc + Number(k['Fleet Required (Integer)'] || k.fuelAnalysis?.fleetRequired || 1), 0);
-  const multiTripFuelCash = kapalCombo.reduce((acc, k) => acc + Number(k['Fuel Cash (USD/trip)'] ?? k.fuelAnalysis?.fuelPerTrip?.fuelCashUsd ?? 0), 0);
+  const multiTripFuelCash = kapalCombo.reduce((acc, k) => {
+    const raw = k?.['Fuel Cash (USD/trip)'] ?? k?.fuelAnalysis?.fuelPerTrip?.fuelCashUsd;
+    return acc + (raw != null && Number.isFinite(Number(raw)) ? Number(raw) : 0);
+  }, 0);
+  const multiTripGasEnergy = kapalCombo.reduce((acc, k) => {
+    const raw = k?.['Gas Energy Cost (USD/trip)'] ?? k?.fuelAnalysis?.fuelPerTrip?.gasEnergyUsd;
+    return acc + (raw != null && Number.isFinite(Number(raw)) ? Number(raw) : 0);
+  }, 0);
   const multiAnnualFuelCash = kapalCombo.reduce((acc, k) => acc + Number(k['total_fuel_cost'] || k['lng_fuel_cost'] || 0), 0);
 
   const aggPhaseResults = aggregatePhaseResults(kapalCombo);
@@ -4341,10 +5675,10 @@ function buildMultiVesselComboRow({
       totalDeliveredMmbruPeriod: totDeliveredMmbtuPeriod || annualMmbtu,
       logisticsCostUsdMmbtu: sysLogisticsCost,
       crfLogisticsCostUsdMmbtu: crfLogisticsCost,
-      deliveredCostUsdMmbtu: sysDeliveredCost,
       annualFuelCashUsd: multiAnnualFuelCash,
       fuelCashPeriodUsd: multiAnnualFuelCash,
       charterCostPeriodUsd: kapalCombo.reduce((acc, k) => acc + Number(k['rent_cost'] || 0), 0),
+      reliefCharterCostUsd: kapalCombo.reduce((acc, k) => acc + Number(k['relief_charter_cost'] || 0), 0),
       portCostPeriodUsd: kapalCombo.reduce((acc, k) => acc + Number(k['port_cost'] || 0), 0),
       shoreOpexPeriodUsd: kapalCombo.reduce((acc, k) => acc + Number(k['Location OPEX (USD/year)'] || k.location_opex || 0) + Number(k['Terminal OPEX (USD/year)'] || k.terminal_opex || 0), 0),
     },
@@ -4370,6 +5704,7 @@ function buildMultiVesselComboRow({
       unroutedBogTon: totSurplusBogTonTrip,
       cargoLossTon: totCargoLossTonTrip,
       fuelCashUsd: multiTripFuelCash,
+      gasEnergyUsd: multiTripGasEnergy,
     },
     phaseResults: aggPhaseResults,
     annualFuelCashUsd: multiAnnualFuelCash,
@@ -4396,6 +5731,11 @@ function buildMultiVesselComboRow({
   const totJettyCapex = kapalCombo.reduce((acc, k) => acc + (k['Jetty CAPEX (USD)'] || 0), 0);
   const totTrestleCapex = kapalCombo.reduce((acc, k) => acc + (k['Trestle CAPEX (USD)'] || 0), 0);
   const totRentCost = kapalCombo.reduce((acc, k) => acc + (k['rent_cost'] || 0), 0);
+  const totReliefCost = kapalCombo.reduce((acc, k) => acc + (k['relief_charter_cost'] || 0), 0);
+  const mvReliefMeta = aggregateReliefCharterSummary(
+    kapalCombo.map((k, idx) => ({ ...k, reliefRoleLabel: `Kapal ${idx + 1}` })),
+    params
+  );
   const totPortCost = kapalCombo.reduce((acc, k) => acc + (k['port_cost'] || 0), 0);
   const totPilotCost = kapalCombo.reduce((acc, k) => acc + (k['cost_pilot_mdo'] || 0), 0);
   const totLngCost = kapalCombo.reduce((acc, k) => acc + (k['cost_lng'] || 0), 0);
@@ -4414,7 +5754,7 @@ function buildMultiVesselComboRow({
       name: 'Strategi 1 (Lean RTD - Capex Saver)',
       cargo_per_trip_m3: sysCargoA,
       storage_total_m3: sysStorageA,
-      days_delivered: (sysStorageA / (((totalDemandBBTUD * 1000) / 24.04) || 1)),
+      days_delivered: (sysStorageA / (((totalDemandBBTUD * 1000) / lngCtx.mmbtuPerM3) || 1)),
       voyages: sysVoyagesA,
       fuel_cost_trip: sysFuelA / Math.max(1, sysVoyagesA),
       total_fuel_cost: sysFuelA,
@@ -4431,7 +5771,7 @@ function buildMultiVesselComboRow({
       name: 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)',
       cargo_per_trip_m3: sysCargoC,
       storage_total_m3: sysStorageC,
-      days_delivered: (sysStorageC / (((totalDemandBBTUD * 1000) / 24.04) || 1)),
+      days_delivered: (sysStorageC / (((totalDemandBBTUD * 1000) / lngCtx.mmbtuPerM3) || 1)),
       voyages: sysVoyagesC,
       fuel_cost_trip: sysFuelC / Math.max(1, sysVoyagesC),
       total_fuel_cost: sysFuelC,
@@ -4458,11 +5798,87 @@ function buildMultiVesselComboRow({
   systemStrategyComparison.strategy1 = systemStrategyComparison.strategyA;
   systemStrategyComparison.strategy2 = systemStrategyComparison.strategyC;
 
+  const isAllVesselsSame = kapalCombo.length > 0 && kapalCombo.every(k => k['Nama Kapal'] === kapalCombo[0]['Nama Kapal']);
+  const periodDeliveredTon = lngCtx.mmbtuPerTon > 0 ? (annualMmbtu / lngCtx.mmbtuPerTon) : 0;
+  const perDayDeliveredTon = annualDays > 0 ? (periodDeliveredTon / annualDays) : 0;
+  const clusterSizes = Array.isArray(partition) ? partition.map(p => (Array.isArray(p) ? p.length : 0)) : [];
+  const singletonClusterCount = clusterSizes.filter(sz => sz === 1).length;
+  const multiPointClusterCount = clusterSizes.filter(sz => sz >= 2).length;
+  const hasSingletonCluster = singletonClusterCount > 0;
+  const isP2PMethod = /point-to-point/i.test(modeDesc);
+  const isPureMilkRun = !isP2PMethod && !hasSingletonCluster;
+  const mrPartitionTag = isP2PMethod
+    ? 'Dedicated Shuttle (P2P)'
+    : (multiPointClusterCount === 0
+      ? `Multi P2P (${singletonClusterCount} Dedicated Shuttle 1 Titik)`
+      : (hasSingletonCluster
+        ? `Hybrid (Milk-Run + ${singletonClusterCount} Shuttle 1 Titik)`
+        : 'Pure Milk-Run (Semua Kapal >= 2 Titik)'));
+  const mvTargetMmbtu = kapalCombo.reduce((s, k) => s + Number(k.total_target_energy_mmbtu ?? k.tankSimSummary?.totalTargetMmbtu ?? 0), 0) || annualMmbtu;
+  const mvServedMmbtu = kapalCombo.reduce((s, k) => s + Number(k.total_served_energy_mmbtu ?? k.tankSimSummary?.totalServedMmbtu ?? k.total_target_energy_mmbtu ?? 0), 0) || mvTargetMmbtu;
+  const mvTacPeriodUsd = ((c_usd / pYearsNum) * (annualDays / calDays)) + o_usd_year;
+  const mvTankRecs = kapalCombo.map(k => k.tankSimSummary?.reconciliation).filter(Boolean);
+  const mvTankSimSummary = {
+    isShipSynced: true,
+    clusterServiceLevelPct: mvTargetMmbtu > 0 ? Math.min(100, Math.max(0, (mvServedMmbtu / mvTargetMmbtu) * 100)) : 100,
+    totalTargetMmbtu: mvTargetMmbtu,
+    totalServedMmbtu: mvServedMmbtu,
+    reconciliation: mvTankRecs.length > 0 ? {
+      isShipSynced: true,
+      clusterStopCount: mvTankRecs.reduce((s, r) => s + Number(r.clusterStopCount || 0), 0),
+      backendVoyages: Number(mvTankRecs.reduce((s, r) => s + Number(r.backendVoyages || 0), 0).toFixed(2)),
+      scheduledVoyages: mvTankRecs.reduce((s, r) => s + Number(r.scheduledVoyages || 0), 0),
+      executedVoyages: mvTankRecs.reduce((s, r) => s + Number(r.executedVoyages || 0), 0),
+      regularExecutedVoyages: mvTankRecs.reduce((s, r) => s + Number(r.regularExecutedVoyages || 0), 0),
+      reliefVoyages: mvTankRecs.reduce((s, r) => s + Number(r.reliefVoyages || 0), 0),
+      cancelledMaintVoyages: mvTankRecs.reduce((s, r) => s + Number(r.cancelledMaintVoyages || 0), 0),
+      totalDeliveredM3: Math.round(mvTankRecs.reduce((s, r) => s + Number(r.totalDeliveredM3 || 0), 0) * 100) / 100,
+      voyageReconciliationOk: mvTankRecs.every(r => r.voyageReconciliationOk !== false),
+      massConservationOk: mvTankRecs.every(r => r.massConservationOk !== false),
+    } : null,
+  };
+  const mvDeliveredMetrics = buildDeliveredMetricsSummary({
+    periodMmbtu: annualMmbtu,
+    tacPeriodUsd: mvTacPeriodUsd,
+    tankSimSummary: mvTankSimSummary,
+  });
+  const mvOptimizationPolicy = {
+    mode: isP2PMethod ? 'Point-to-Point (P2P)' : 'Multi-Vessel Milk-Run',
+    rankingMetric: `Logistics Cost Straight-Line (CAPEX / ${pYearsNum} thn + Total OPEX incl. BBM/BOG/GCU/Forced LNG) per MMBTU; CRF (${(discRate * 100).toFixed(1)}%, ${pYearsNum} thn) ditampilkan sebagai memo`,
+    fleetRule: params?.enforceSameVessel === false ? 'Armada Bebas (boleh beda ukuran kapal)' : 'Armada Kembar (enforceSameVessel=true) dengan seed perbandingan armada optimal',
+    partitionTag: mrPartitionTag,
+    searchSpacePolicy: SEARCH_SPACE_POLICY_LABEL,
+    singletonNote: hasSingletonCluster && !isP2PMethod
+      ? (multiPointClusterCount === 0
+        ? 'O06: Semua kapal melayani 1 titik masing-masing (Multi P2P) karena total Logistics Cost lebih hemat dibanding rute Milk-Run gabung.'
+        : 'O06: Klaster singleton (1 titik) diperbolehkan karena menghasilkan total Logistics Cost lebih rendah dari pemaksaan >= 2 titik di semua cabang.')
+      : 'Seluruh klaster cabang melayani >= 2 titik tujuan.',
+    strategySelectionRule: 'O07: Setiap kapal memilih strategi optimal independen (Strategi 1 Lean RTD / Strategi 2 Existing-Tank) dengan biaya terendah tanpa duplikasi Terminal Origin.',
+  };
+
   const row = {
     'No. Skenario': globalScenarioId,
     numVessels,
-    method: /point-to-point/i.test(modeDesc) ? 'point-to-point' : 'milk-run',
+    isAllVesselsSame,
+    allVesselsSameLabel: isAllVesselsSame ? 'Ya' : 'Tidak',
+    'Semua Kapal Sama?': isAllVesselsSame ? 'Ya' : 'Tidak',
+    method: isP2PMethod ? 'point-to-point' : 'milk-run',
     'Probability': partition.map(p => p.length).join(':'),
+    hasSingletonCluster,
+    singletonClusterCount,
+    isPureMilkRun,
+    mrPartitionTag,
+    calendarYearDays: calDays,
+    optimizationPolicy: mvOptimizationPolicy,
+    maintenanceSchedule: kapalCombo[0]?.maintenanceSchedule || buildMaintenanceScheduleMeta({
+      horizonDays: annualDays,
+      calendarYearDays: calDays,
+      rawInputDays: horizonMetaMV.rawInputDays,
+      isSubAnnual: horizonMetaMV.isSubAnnual,
+      maintDays: params?.maintenance_days != null ? Number(params.maintenance_days) : 10,
+      rtdDays: maxRtd,
+      startDate: horizonMetaMV.startDate,
+    }),
     'Nama Kapal': combinedFleetName,
     'Kapasitas Kapal (m3)': isFleetHomogeneous ? kapalCombo[0]['Kapasitas Kapal (m3)'] : kapalCombo.reduce((acc, k) => acc + (k['Kapasitas Kapal (m3)'] || 0), 0),
     'Draft (m)': Math.max(...kapalCombo.map(k => Number(k['Draft (m)'] || 0))),
@@ -4470,6 +5886,8 @@ function buildMultiVesselComboRow({
     'RTD': maxRtd,
     'Total Jarak (NM)': totDistance,
     'Demand LNG/day (m3)': totDemandM3Day,
+    periodDeliveredTon: parseFloat(periodDeliveredTon.toFixed(2)),
+    perDayDeliveredTon: parseFloat(perDayDeliveredTon.toFixed(2)),
     'voyages_year': activeVoyagesTotal,
     'Utilitasi_Factor_LNGC': parseFloat(avgUtilPct.toFixed(2)),
     'Batas_Maksimum_Utilisasi_LNGC': maxUtilPct,
@@ -4486,9 +5904,21 @@ function buildMultiVesselComboRow({
     'Total Cost (USD/MMBTU)': minCost,
     'Total Cost USD/MMBTU': minCost,
     'Total CAPEX USD/MMBTU': unitCapex,
-    'Total OPEX (USD/MMBTU)': winningKey === 'C' ? unitOpexC : unitOpexA,
+    'Total OPEX (USD/MMBTU)': annualMmbtu > 0 ? (o_usd_year / annualMmbtu) : unitOpexA,
     'Logistics Cost (USD/MMBTU)': sysLogisticsCost,
-    'Delivered Cost (USD/MMBTU)': sysDeliveredCost,
+    'CRF Logistics Cost (USD/MMBTU)': crfSummaryMV.crfLogisticsCostUsdMmbtu,
+    crfSummary: crfSummaryMV,
+    crfCapexItems: crfSummaryMV.crfCapexItems,
+    deliveredMetrics: mvDeliveredMetrics,
+    total_target_energy_mmbtu: mvDeliveredMetrics.total_target_energy_mmbtu,
+    total_served_energy_mmbtu: mvDeliveredMetrics.total_served_energy_mmbtu,
+    unserved_energy_mmbtu: mvDeliveredMetrics.unserved_energy_mmbtu,
+    service_level_volume_pct: mvDeliveredMetrics.service_level_volume_pct,
+    design_unit_cost_usd_mmbtu: mvDeliveredMetrics.design_unit_cost_usd_mmbtu,
+    actual_served_unit_cost_usd_mmbtu: mvDeliveredMetrics.actual_served_unit_cost_usd_mmbtu,
+    tankSimSummary: mvTankSimSummary,
+    initialInventoryConfig: kapalCombo[0]?.initialInventoryConfig || normalizeInitialInventoryConfig({ params }),
+    sharedTerminalSystemMeta: sharedTermMeta,
     'Delivered LNG (ton/trip)': totDeliveredLngTonTrip,
     'Delivered MMBTU (trip)': totDeliveredMmbtuTrip,
     'Cargo Loss (ton/trip)': totCargoLossTonTrip,
@@ -4513,6 +5943,8 @@ function buildMultiVesselComboRow({
     'selected_storage Total': totSelectedStorage,
     terminalPolicy: termPolFirst,
     'rent_cost': totRentCost,
+    'relief_charter_cost': totReliefCost,
+    reliefCharterInfo: mvReliefMeta,
     'port_cost': totPortCost,
     'lng_fuel_cost': activeFuelAnnual,
     'total_fuel_cost': activeFuelAnnual,
@@ -4539,7 +5971,7 @@ function buildMultiVesselComboRow({
       opexDarat3Pct: kapalCombo.reduce((acc, k) => acc + Number(k.facilityCostBreakdown?.opexDarat3Pct || 0), 0),
       opexLaut5Pct: kapalCombo.reduce((acc, k) => acc + Number(k.facilityCostBreakdown?.opexLaut5Pct || 0), 0),
       opexTerminal5Pct: kapalCombo.reduce((acc, k) => acc + Number(k.facilityCostBreakdown?.opexTerminal5Pct || 0), 0),
-      opexAnnualized365: Math.round(o_usd_year * (365 / Math.max(1, annualDays))),
+      opexAnnualized365: Math.round(o_usd_year * (calDays / Math.max(1, annualDays))),
     },
     routeLegs: kapalCombo.flatMap((k, idx) => (k.routeLegs || []).map(l => ({ ...l, vesselIndex: idx + 1, vesselName: k['Nama Kapal'] }))),
     portCallsBreakdown: kapalCombo.flatMap((k, idx) => (k.portCallsBreakdown || []).map(p => ({ ...p, roleDetail: `Kapal ${idx + 1} (${k['Nama Kapal']})` }))),
@@ -4673,7 +6105,6 @@ function extractFleetChampionSummary(row, { isHubSpoke = false } = {}) {
     method: row.method || (isHubSpoke ? 'hub-spoke' : 'milk-run'),
     numVessels: Number(row.numVessels || 1),
     unitCostUsdMmbtu: parseFloat(unitCost.toFixed(5)),
-    deliveredCostUsdMmbtu: row['Delivered Cost (USD/MMBTU)'] != null ? parseFloat(Number(row['Delivered Cost (USD/MMBTU)']).toFixed(5)) : null,
     totalCapexUsd: Math.round(Number(row['System CAPEX (USD)'] || row['Total CAPEX (USD)'] || 0)),
     totalOpexUsd: Math.round(Number(row['System OPEX (USD/year)'] || row['Total OPEX (USD/year)'] || 0)),
     rtdDays: row['RTD'] != null ? parseFloat(Number(row['RTD']).toFixed(2)) : null,
@@ -4682,6 +6113,9 @@ function extractFleetChampionSummary(row, { isHubSpoke = false } = {}) {
     avgUtilPct: row['Utilitasi_Factor_LNGC'] != null ? parseFloat(Number(row['Utilitasi_Factor_LNGC']).toFixed(1)) : null,
     partitionRatio: row['Probability'] || null,
     clusterSplit,
+    serviceLevelVolumePct: row.service_level_volume_pct ?? null,
+    actualServedUnitCostUsdMmbtu: row.actual_served_unit_cost_usd_mmbtu ?? null,
+    searchSpacePolicy: SEARCH_SPACE_POLICY_LABEL,
   };
 }
 
@@ -4710,12 +6144,13 @@ function finalizeFleetChampionsList(championMap, maxEntries = 80) {
  * Bounded beam-search cross-join to avoid O(V^k) combinatorial RAM explosions
  * when merging N vessel candidate lists while preserving lowest-cost combinations.
  */
-function boundedCrossJoin(arrays, { maxCombos = 60, beamWidth = 45, perSlotCap = 6, horizonDays = 365, pYears = 20 } = {}) {
+function boundedCrossJoin(arrays, { maxCombos = 60, beamWidth = 45, perSlotCap = 6, horizonDays = 365, calendarYearDays = null, pYears = 20 } = {}) {
   if (!Array.isArray(arrays) || arrays.length === 0) return [];
   if (arrays.some(a => !Array.isArray(a) || a.length === 0)) return [];
 
-  const contractDiv = Math.max(1, 365 * pYears);
-  const annualDiv = Math.max(1, Number(horizonDays) || 365);
+  const calDays = Math.max(365, Number(calendarYearDays) || (Number(horizonDays) === 366 ? 366 : 365));
+  const contractDiv = Math.max(1, calDays * pYears);
+  const annualDiv = Math.max(1, Number(horizonDays) || calDays);
   const itemScore = (row) => (Number(row?.['Total CAPEX (USD)'] || 0) / contractDiv) + (Number(row?.['Total OPEX (USD/year)'] || 0) / annualDiv);
 
   const trimmed = arrays.map(arr => (
@@ -4823,6 +6258,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
   }
 
   // Shared helper untuk mengindeks kombinasi armada tanpa ledakan crossJoin O(V^k)
+  // O04: Saat Mode Bebas (!enforceTwin), sertakan seluruh kandidat Mode Kembar sebagai seed awal agar Cost_Bebas <= Cost_Kembar terjamin 100%
   const buildFilteredCombos = (subResults, { enforceTwin, requiredNames, crossJoinFn }) => {
     const count = subResults.length;
     if (count === 0) return [];
@@ -4831,7 +6267,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
       filtered = subResults.map((arr, idx) => arr.filter(k => k['Nama Kapal'] === requiredNames[idx]));
       if (filtered.some(arr => arr.length === 0)) return [];
     }
-    if (enforceTwin) {
+    const buildTwinCombos = () => {
       const maps = filtered.map(arr => {
         const m = new Map();
         for (const item of arr) {
@@ -4848,14 +6284,25 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
         combos.push(...crossJoinFn(grouped));
       }
       return combos;
+    };
+    if (enforceTwin) {
+      return buildTwinCombos();
     }
-    return crossJoinFn(filtered.map(arr => arr.slice(0, Math.min(6, arr.length))));
+    const bebasCombos = crossJoinFn(filtered.map(arr => arr.slice(0, Math.min(8, arr.length))));
+    const twinSeeds = buildTwinCombos();
+    const seenSig = new Set();
+    const merged = [];
+    for (const combo of [...bebasCombos, ...twinSeeds]) {
+      const sig = combo.map(c => `${c['Nama Kapal']}|${c['Rute']}|${c['selectedStrategy'] || 'A'}`).join('||');
+      if (seenSig.has(sig)) continue;
+      seenSig.add(sig);
+      merged.push(combo);
+    }
+    return merged;
   };
 
-  // Look-ahead diperluas untuk multi-kapal agar irisan enforceSameVessel tidak terpotong di rute terdekat.
-  const lookAheadOpts = enforceSameVessel
-    ? { lookAheadTarget: Math.max(6, numVessels * 2), lookAheadMaxGap: 12 }
-    : { lookAheadTarget: 4, lookAheadMaxGap: 10 };
+  // Samakan search space Multi-Vessel Kembar & Bebas (O01 / O04): 2-3 kapal = 6 (3x2), N kapal = max(6, N*2)
+  const lookAheadOpts = { lookAheadTarget: Math.max(6, numVessels * 2), lookAheadMaxGap: 12 };
 
   const totalPartitionsBig = countStirlingPartitions(n, numVessels);
   let processedBig = BigInt(resumeState?.processedPartitions || 0);
@@ -4872,6 +6319,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
     beamWidth: 45,
     perSlotCap: numVessels >= 5 ? 4 : 6,
     horizonDays,
+    calendarYearDays: resolveCalendarYearDays(input),
     pYears: Pyears,
   });
 
@@ -4885,6 +6333,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
   let sinceCheckpoint = 0;
   let lastYieldMs = Date.now();
   let lastProgressMs = 0;
+  let lastConsoleProgressMs = 0;
   let lastCheckpointMs = Date.now();
 
   for (const partition of generatePartitionsGenerator(selectedLocations, numVessels, processedBig)) {
@@ -4901,6 +6350,11 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
         message: `Evaluasi armada multi-kapal (${method}, ${numVessels} kapal)...`,
         detail: `Partisi ${processedBig.toString()}/${totalPartitionsBig.toString()} • Cache subset ${subsetCache.size}/800${enforceSameVessel ? ' • Wajib Kembar ON' : ' • Beam Optimizer ON'}`,
       });
+    }
+    if (nowMs - lastConsoleProgressMs >= 10000 || processedBig === totalPartitionsBig) {
+      lastConsoleProgressMs = nowMs;
+      const bestCost = allCombos.length > 0 ? `$${Number(allCombos[0]?.row?.['System Cost (USD/MMBTU)'] || 0).toFixed(4)}/MMBTU` : 'menunggu kandidat';
+      console.log(`[Engine ${isRisk ? 'Risk ' : ''}Multi-Vessel] Partisi ${processedBig.toString()}/${totalPartitionsBig.toString()} (${calcPct()}%) • Cache: ${subsetCache.size}/800 • Best: ${bestCost}`);
     }
 
     if (!partition.some(subset => subset.length === 0)) {
@@ -4925,6 +6379,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
             method,
             jettyMemCache: sharedJettyMemCache,
             deadJettyDrafts: sharedDeadJettyDrafts,
+            silentConsole: true,
             ...lookAheadOpts,
           });
           mergeEvaluations(rawDf?.vesselEvaluations);
@@ -5006,6 +6461,59 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
 
   allCombos.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
   const top20 = allCombos.slice(0, 20);
+
+  // Re-hydrate detail spasial (waypoints, corridor) & auditTrail HANYA untuk Top 20 pemenang
+  if (top20.length > 0) {
+    const vesselByName = new Map((vessels || []).map(v => [v.name, v]));
+    const rehydrateCache = new Map();
+    const rehydrateParams = params?.originTerminal ? params : { ...params, originTerminal: terminal };
+    const baseRehydrateInput = {
+      routes, oru, params: rehydrateParams, inflationFactor, riskDB, geoMap,
+      spatialDistances, spatialWaypointsMap, weatherCacheByZone, maxJettyM,
+    };
+    const mvModeLabel = method === 'point-to-point' ? 'Multi-Vessel Point-to-Point' : 'Multi-Vessel Milk-Run';
+    const mvModeDesc = isRisk ? `${mvModeLabel} (Risk)` : mvModeLabel;
+
+    for (let idx = 0; idx < top20.length; idx++) {
+      const item = top20[idx];
+      const hydratedCombo = [];
+      for (let i = 0; i < numVessels; i++) {
+        const k = item.kapalCombo[i];
+        const subset = (Array.isArray(item.partition?.[i]) && item.partition[i].length > 0)
+          ? item.partition[i]
+          : String(item.row?.[`V${i + 1}_Spokes`] || k?.['Spokes'] || '').split(',').map(s => s.trim()).filter(Boolean);
+        hydratedCombo.push(await rehydrateSubsetRowForWinner({
+          slimRow: k,
+          subset,
+          terminalLoc: terminal,
+          demandBBTUD,
+          vesselByName,
+          runnerFn: singleRunner,
+          baseInput: baseRehydrateInput,
+          numVessels,
+          isFeeder: false,
+          method,
+          jettyMemCache: sharedJettyMemCache,
+          deadJettyDrafts: sharedDeadJettyDrafts,
+          lookAheadOpts,
+          rehydrateCache,
+        }));
+      }
+      item.kapalCombo = hydratedCombo;
+      item.row = buildMultiVesselComboRow({
+        kapalCombo: hydratedCombo,
+        partition: item.partition,
+        numVessels,
+        horizonDays,
+        Pyears,
+        totalDemandBBTUD,
+        params,
+        globalScenarioId: idx + 1,
+        modeDesc: mvModeDesc,
+      });
+      item.row['No. Skenario'] = idx + 1;
+    }
+  }
   top20.forEach((item, idx) => { item.row['No. Skenario'] = idx + 1; });
 
   const result = { rankings: [], system: [] };
@@ -5086,6 +6594,668 @@ async function runHubSpokeNVesselModel(input) {
     P4_Panjang_Jalur: {}, P5_Kecepatan_Kapal: {},
   };
   return runHubSpokeNVesselModelRisk({ ...input, riskDB: emptyRiskDB });
+}
+
+function buildHubSpokeComboRow({
+  rm: rawRm,
+  feederCombo: rawFeederCombo,
+  partition,
+  hub,
+  terminal,
+  numFeeders,
+  totCluster,
+  horizonDays,
+  Pyears,
+  params,
+  globalScenarioId,
+}) {
+  const rm = {
+    ...rawRm,
+    berthData: rawRm?.berthData ? { ...rawRm.berthData } : undefined,
+  };
+  const feederCombo = (rawFeederCombo || []).map(f => ({
+    ...f,
+    berthData: f?.berthData ? { ...f.berthData } : undefined,
+  }));
+
+  const horizonMetaHS = resolveHorizonMeta({ params, horizonDays });
+  const calDaysHS = horizonMetaHS.calendarYearDays;
+  const annualDaysHS = Number(horizonDays) || horizonMetaHS.effectiveHorizonDays;
+  const pYearsNum = Number(Pyears) || 20;
+  const lngCtx = resolveEngineLngContext(params?.lngProperties?.[terminal] || params?.lngProperties, params, terminal);
+  const annualMmbtu = totCluster * 1000.0 * annualDaysHS;
+
+  // E06: Pastikan Terminal/Hub Origin CAPEX & OPEX dihitung 1x di sistem (cegah duplikasi biaya Origin/Hub pada Feeder)
+  const feederDupTermCapex = feederCombo.reduce((s, f) => s + Number(f['Terminal CAPEX (USD)'] ?? f.terminal_capex ?? 0), 0);
+  const feederDupTermOpex = feederCombo.reduce((s, f) => s + Number(f['Terminal OPEX (USD/year)'] ?? f.terminal_opex ?? 0), 0);
+  const originTermCapex = Number(rm['Terminal CAPEX (USD)'] ?? rm.terminal_capex ?? 0);
+  const originTermOpex = Number(rm['Terminal OPEX (USD/year)'] ?? rm.terminal_opex ?? 0);
+
+  let c_usd = Number(rm['Total CAPEX (USD)'] || 0);
+  let o_usd_year = Number(rm['Total OPEX (USD/year)'] || 0);
+  for (const f of feederCombo) {
+    c_usd += Number(f['Total CAPEX (USD)'] || 0);
+    o_usd_year += Number(f['Total OPEX (USD/year)'] || 0);
+  }
+  c_usd = Math.max(0, c_usd - feederDupTermCapex);
+  o_usd_year = Math.max(0, o_usd_year - feederDupTermOpex);
+
+  const fSummaryNames = feederCombo.map((f, idx) => f['Nama Kapal'] ? `${f['Nama Kapal']} (F${idx + 1})` : `Feeder ${idx + 1}`).join(' + ');
+  const combinedVessel = `${rm['Nama Kapal'] || 'Mother'} (M) + ${fSummaryNames}`;
+  const combinedRute = `[M] ${rm['Rute'] || (terminal + ' ➔ ' + hub)} | [F] ${feederCombo.map((f, idx) => f['Rute'] || `${hub} ➔ ${partition[idx].join(', ')}`).join(' ; ')}`;
+
+  const hubStorageM3 = Number(rm['selected_storage Total'] || rm.selected_storage || rm['selected_storage'] || 0);
+  const combinedStoragePerLoc = {
+    [hub]: hubStorageM3,
+  };
+  for (const f of feederCombo) {
+    const fStoreLoc = f.storage_per_location || f.storage_per_loc || f.storagePerLoc;
+    if (fStoreLoc && typeof fStoreLoc === 'object') {
+      Object.assign(combinedStoragePerLoc, fStoreLoc);
+    }
+  }
+
+  let totalRent = (Number(rm['rent_cost']) || 0);
+  let totalRelief = (Number(rm['relief_charter_cost']) || 0);
+  let totalPort = (Number(rm['port_cost']) || 0);
+  let totalFuel = (Number(rm['total_fuel_cost'] || rm['lng_fuel_cost'] || rm['cost_lng']) || 0);
+  for (const f of feederCombo) {
+    totalRent += (Number(f['rent_cost']) || 0);
+    totalRelief += (Number(f['relief_charter_cost']) || 0);
+    totalPort += (Number(f['port_cost']) || 0);
+    totalFuel += (Number(f['total_fuel_cost'] || f['lng_fuel_cost'] || f['cost_lng']) || 0);
+  }
+  const hsReliefMeta = aggregateReliefCharterSummary(
+    [
+      { ...rm, reliefRoleLabel: `Mother (${hub})` },
+      ...feederCombo.map((f, idx) => ({ ...f, reliefRoleLabel: `Feeder ${idx + 1}` })),
+    ],
+    params
+  );
+
+  let sysCapexA = rm.strategyComparison?.strategyA?.capex_usd || rm['Total CAPEX (USD)'];
+  let sysOpexA = rm.strategyComparison?.strategyA?.opex_usd || rm['Total OPEX (USD/year)'];
+  let sysFuelA = rm.strategyComparison?.strategyA?.total_fuel_cost || (Number(rm['total_fuel_cost'] || rm['lng_fuel_cost']) || 0);
+  let sysStorageA = (rm.strategyComparison?.strategyA?.storage_total_m3 || hubStorageM3);
+
+  let sysCapexC = rm.strategyComparison?.strategyC?.capex_usd || sysCapexA;
+  let sysOpexC = rm.strategyComparison?.strategyC?.opex_usd || sysOpexA;
+  let sysFuelC = rm.strategyComparison?.strategyC?.total_fuel_cost || sysFuelA;
+  let sysStorageC = (rm.strategyComparison?.strategyC?.storage_total_m3 || sysStorageA);
+
+  for (const f of feederCombo) {
+    sysCapexA += (f.strategyComparison?.strategyA?.capex_usd || f['Total CAPEX (USD)']);
+    sysOpexA += (f.strategyComparison?.strategyA?.opex_usd || f['Total OPEX (USD/year)']);
+    sysFuelA += (f.strategyComparison?.strategyA?.total_fuel_cost || (Number(f['total_fuel_cost'] || f['lng_fuel_cost']) || 0));
+    sysStorageA += Number(f.strategyComparison?.strategyA?.storage_total_m3 || f['selected_storage Total'] || 0);
+
+    sysCapexC += (f.strategyComparison?.strategyC?.capex_usd || f.strategyComparison?.strategyA?.capex_usd || f['Total CAPEX (USD)']);
+    sysOpexC += (f.strategyComparison?.strategyC?.opex_usd || f.strategyComparison?.strategyA?.opex_usd || f['Total OPEX (USD/year)']);
+    sysFuelC += (f.strategyComparison?.strategyC?.total_fuel_cost || f.strategyComparison?.strategyA?.total_fuel_cost || (Number(f['total_fuel_cost'] || f['lng_fuel_cost']) || 0));
+    sysStorageC += Number(f.strategyComparison?.strategyC?.storage_total_m3 || f.strategyComparison?.strategyA?.storage_total_m3 || f['selected_storage Total'] || 0);
+  }
+  sysCapexA = Math.max(0, sysCapexA - feederDupTermCapex);
+  sysCapexC = Math.max(0, sysCapexC - feederDupTermCapex);
+  sysOpexA = Math.max(0, sysOpexA - feederDupTermOpex);
+  sysOpexC = Math.max(0, sysOpexC - feederDupTermOpex);
+
+  // O07: Per-vessel strategi terbaik independen untuk Mother dan setiap Feeder
+  const rmBestKey = rm.selectedStrategy === 'C' ? 'C' : 'A';
+  const rmBestObj = rmBestKey === 'C' ? (rm.strategyComparison?.strategyC || rm.strategyComparison?.strategyA || {}) : (rm.strategyComparison?.strategyA || {});
+  let sysCapexMix = Number(rmBestObj.capex_usd ?? rm['Total CAPEX (USD)'] ?? 0);
+  let sysOpexMix = Number(rmBestObj.opex_usd ?? rm['Total OPEX (USD/year)'] ?? 0);
+  let sysFuelMix = Number(rmBestObj.total_fuel_cost ?? rm['total_fuel_cost'] ?? 0);
+  const hsStratChoices = [{ role: 'Mother', vessel: rm['Nama Kapal'], selectedStrategy: rmBestKey }];
+  for (let fi = 0; fi < feederCombo.length; fi++) {
+    const f = feederCombo[fi];
+    const fKey = f.selectedStrategy === 'C' ? 'C' : 'A';
+    const fObj = fKey === 'C' ? (f.strategyComparison?.strategyC || f.strategyComparison?.strategyA || {}) : (f.strategyComparison?.strategyA || {});
+    sysCapexMix += Number(fObj.capex_usd ?? f['Total CAPEX (USD)'] ?? 0);
+    sysOpexMix += Number(fObj.opex_usd ?? f['Total OPEX (USD/year)'] ?? 0);
+    sysFuelMix += Number(fObj.total_fuel_cost ?? f['total_fuel_cost'] ?? 0);
+    hsStratChoices.push({ role: `Feeder ${fi + 1}`, vessel: f['Nama Kapal'], selectedStrategy: fKey });
+  }
+  sysCapexMix = Math.max(0, sysCapexMix - feederDupTermCapex);
+  sysOpexMix = Math.max(0, sysOpexMix - feederDupTermOpex);
+
+  // D05 & Q06: Prorata CAPEX Garis Lurus (1/Pyears) * (horizonDays/calDaysHS) dengan penyebut seragam annualMmbtu
+  const capexPeriodHS_A = (sysCapexA / pYearsNum) * (annualDaysHS / calDaysHS);
+  const capexPeriodHS_C = (sysCapexC / pYearsNum) * (annualDaysHS / calDaysHS);
+  const capexPeriodHS_Mix = (sysCapexMix / pYearsNum) * (annualDaysHS / calDaysHS);
+  const sysCostA = annualMmbtu > 0 ? ((capexPeriodHS_A + sysOpexA) / annualMmbtu) : 0;
+  const sysCostC = annualMmbtu > 0 ? ((capexPeriodHS_C + sysOpexC) / annualMmbtu) : 0;
+  const sysCostMix = annualMmbtu > 0 ? ((capexPeriodHS_Mix + sysOpexMix) / annualMmbtu) : 0;
+
+  let winningKey = 'A';
+  let winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
+  let recommendationReason = '';
+
+  const hsHasMixedStrat = hsStratChoices.some(s => s.selectedStrategy !== hsStratChoices[0]?.selectedStrategy);
+  if (hsHasMixedStrat && sysCostMix < Math.min(sysCostA, sysCostC) - 0.00001) {
+    winningKey = 'OPTIMAL_MIX';
+    winnerName = 'Kombinasi Strategi Terbaik Per Kapal H&S (O07)';
+    recommendationReason = `Mother & setiap Feeder memilih strategi optimalnya (${hsStratChoices.map(s => `${s.role}:${s.selectedStrategy}`).join(', ')}) dengan unit cost terhemat ($${sysCostMix.toFixed(4)}/MMBTU).`;
+  } else if (sysCostC < sysCostA - 0.00001) {
+    winningKey = 'C';
+    winnerName = 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)';
+    recommendationReason = `Strategi 2 terpilih untuk sistem Hub & Spoke: Muatan Mother & Feeder dioptimalkan hingga batas aman tangki eksisting tanpa belanja CAPEX baru. Frekuensi pelayaran berkurang, memangkas biaya pelabuhan & BBM dengan unit cost terhemat ($${sysCostC.toFixed(4)}/MMBTU).`;
+  } else {
+    winningKey = 'A';
+    winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
+    recommendationReason = `Strategi 1 terpilih untuk sistem Hub & Spoke: Sizing tangki pas-pasan siklus RTD memberikan kombinasi CAPEX tangki modular dan biaya operasional paling hemat ($${sysCostA.toFixed(4)}/MMBTU).`;
+  }
+
+  const minSysCost = winningKey === 'OPTIMAL_MIX' ? sysCostMix : (winningKey === 'C' ? sysCostC : sysCostA);
+  const activeSysCapex = winningKey === 'OPTIMAL_MIX' ? sysCapexMix : (winningKey === 'C' ? sysCapexC : sysCapexA);
+  const activeSysOpex = winningKey === 'OPTIMAL_MIX' ? sysOpexMix : (winningKey === 'C' ? sysOpexC : sysOpexA);
+  const activeHsFuelAnnual = winningKey === 'OPTIMAL_MIX' ? sysFuelMix : (winningKey === 'C' ? sysFuelC : sysFuelA);
+
+  const motherVoyagesA = Number(rm.strategyComparison?.strategyA?.voyages || rm['voyages_year'] || 12);
+  const motherVoyagesC = Number(rm.strategyComparison?.strategyC?.voyages || motherVoyagesA);
+  const motherFuelA = rm.strategyComparison?.strategyA?.total_fuel_cost || (Number(rm['total_fuel_cost'] || rm['lng_fuel_cost']) || 0);
+  const motherFuelC = rm.strategyComparison?.strategyC?.total_fuel_cost || motherFuelA;
+
+  let feederVoyagesA = 0;
+  let feederVoyagesC = 0;
+  let feederFuelA = 0;
+  let feederFuelC = 0;
+  for (const f of feederCombo) {
+    feederVoyagesA += Number(f.strategyComparison?.strategyA?.voyages || f['voyages_year'] || 0);
+    feederVoyagesC += Number(f.strategyComparison?.strategyC?.voyages || f.strategyComparison?.strategyA?.voyages || f['voyages_year'] || 0);
+    feederFuelA += Number(f.strategyComparison?.strategyA?.total_fuel_cost || f['total_fuel_cost'] || f['lng_fuel_cost'] || 0);
+    feederFuelC += Number(f.strategyComparison?.strategyC?.total_fuel_cost || f.strategyComparison?.strategyA?.total_fuel_cost || f['total_fuel_cost'] || f['lng_fuel_cost'] || 0);
+  }
+
+  // I01: Hapus placeholder 0.65 / 4 / 5, gunakan angka aktual Mother & Feeder
+  const rmCargoA = Number(rm.strategyComparison?.strategyA?.cargo_per_trip_m3 ?? rm.workingVolumeM3 ?? 0);
+  const rmCargoC = Number(rm.strategyComparison?.strategyC?.cargo_per_trip_m3 ?? rmCargoA);
+  const hsCapexUnitA = annualMmbtu > 0 ? (capexPeriodHS_A / annualMmbtu) : 0;
+  const hsOpexUnitA = annualMmbtu > 0 ? (sysOpexA / annualMmbtu) : 0;
+  const hsCapexUnitC = annualMmbtu > 0 ? (capexPeriodHS_C / annualMmbtu) : 0;
+  const hsOpexUnitC = annualMmbtu > 0 ? (sysOpexC / annualMmbtu) : 0;
+  const hsTotalVoyA = Math.max(1, motherVoyagesA + feederVoyagesA);
+  const hsTotalVoyC = Math.max(1, motherVoyagesC + feederVoyagesC);
+  const systemStrategyComparison = {
+    strategyA: {
+      name: 'Strategi 1 (Lean RTD - Capex Saver)',
+      cargo_per_trip_m3: rmCargoA,
+      storage_total_m3: sysStorageA,
+      days_delivered: feederCombo[0]?.strategyComparison?.strategyA?.days_delivered ?? feederCombo[0]?.days_stock ?? 0,
+      voyages: motherVoyagesA + feederVoyagesA,
+      mother_voyages: motherVoyagesA,
+      feeder_voyages: feederVoyagesA,
+      mother_fuel_cost: motherFuelA,
+      feeder_fuel_cost: feederFuelA,
+      fuel_cost_trip: sysFuelA / hsTotalVoyA,
+      total_fuel_cost: sysFuelA,
+      capex_usd: sysCapexA,
+      opex_usd: sysOpexA,
+      capex_usd_mmbtu: hsCapexUnitA,
+      opex_usd_mmbtu: hsOpexUnitA,
+      capexUsdMmbtu: hsCapexUnitA,
+      opexUsdMmbtu: hsOpexUnitA,
+      total_cost_usd_mmbtu: sysCostA,
+      unitCostUsdMmbtu: sysCostA,
+    },
+    strategyC: {
+      name: 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)',
+      cargo_per_trip_m3: rmCargoC,
+      storage_total_m3: sysStorageC,
+      days_delivered: feederCombo[0]?.strategyComparison?.strategyC?.days_delivered ?? feederCombo[0]?.days_stock ?? 0,
+      voyages: motherVoyagesC + feederVoyagesC,
+      mother_voyages: motherVoyagesC,
+      feeder_voyages: feederVoyagesC,
+      mother_fuel_cost: motherFuelC,
+      feeder_fuel_cost: feederFuelC,
+      fuel_cost_trip: sysFuelC / hsTotalVoyC,
+      total_fuel_cost: sysFuelC,
+      capex_usd: sysCapexC,
+      opex_usd: sysOpexC,
+      capex_usd_mmbtu: hsCapexUnitC,
+      opex_usd_mmbtu: hsOpexUnitC,
+      capexUsdMmbtu: hsCapexUnitC,
+      opexUsdMmbtu: hsOpexUnitC,
+      total_cost_usd_mmbtu: sysCostC,
+      unitCostUsdMmbtu: sysCostC,
+    },
+    selected: winningKey,
+    winnerKey: winningKey,
+    winningStrategy: winningKey,
+    selectedName: winnerName,
+    winnerName: winnerName,
+    vesselStrategies: hsStratChoices,
+    costDiffMmbtu: Math.abs(sysCostA - minSysCost),
+    savingsAnnualUSD: Math.abs(sysOpexA - activeSysOpex),
+    reason: recommendationReason,
+    recommendationReason: recommendationReason,
+    motherStrategy: rm.strategyComparison,
+    feederStrategy: feederCombo[0]?.strategyComparison,
+  };
+  systemStrategyComparison.strategy1 = systemStrategyComparison.strategyA;
+  systemStrategyComparison.strategy2 = systemStrategyComparison.strategyC;
+
+  const discRate = params.discount_rate != null ? Number(params.discount_rate) : 0.10;
+  const crfVal = calculateCRF(discRate, pYearsNum);
+  const annualCapexCRF = activeSysCapex * crfVal;
+  const crfLogisticsCost = annualMmbtu > 0 ? (((annualCapexCRF * (annualDaysHS / calDaysHS)) + activeSysOpex) / annualMmbtu) : minSysCost;
+  const sysLogisticsCost = minSysCost;
+  const rawHargaLng = (params.harga_lng != null && Number(params.harga_lng) > 0) ? Number(params.harga_lng) : LAYER1_DEFAULT_PRICES.lngUsdPerTon;
+  const hargaLngUnit = params.harga_lng_unit || params.hargaLngUnit || LAYER1_DEFAULT_PRICES.lngPriceUnit;
+  const normPriceHS = normalizeLngPrice({ value: rawHargaLng, unit: hargaLngUnit, terminalOrProps: lngCtx.energyFactors });
+  const hargaLngUsdTon = normPriceHS.priceUsdPerTon;
+  const hargaLngUsdMmbtu = normPriceHS.priceUsdPerMmbtu;
+
+  // I06, E03 & Q05: Pisahkan Trunk Transfer (Mother -> Hub) vs End-User Delivered (Feeder -> Spokes + Hub Local)
+  // dan pastikan neraca molekul: Origin Purchase = EndUser + MotherLoss + FeederLoss
+  const motherTripsPeriod = Number(rm.fuelAnalysis?.effectiveTripsPeriod ?? rm.fuelAnalysis?.tripsPeriod ?? rm['voyages_year'] ?? 0);
+  const motherDeliveredTonPeriod = motherTripsPeriod * Number(rm['Delivered LNG (ton/trip)'] ?? rm.fuelAnalysis?.cargoPerTrip?.deliveredLngTon ?? 0);
+  const motherLossTonPeriod = motherTripsPeriod * Number(rm['Cargo Loss (ton/trip)'] ?? rm.fuelAnalysis?.fuelPerTrip?.cargoLossTon ?? 0);
+  const feederTripsPeriod = feederCombo.reduce((acc, f) => acc + Number(f.fuelAnalysis?.effectiveTripsPeriod ?? f.fuelAnalysis?.tripsPeriod ?? f['voyages_year'] ?? 0), 0);
+  const feederDeliveredTonPeriod = feederCombo.reduce((acc, f) => {
+    const fTrips = Number(f.fuelAnalysis?.effectiveTripsPeriod ?? f.fuelAnalysis?.tripsPeriod ?? f['voyages_year'] ?? 0);
+    return acc + (fTrips * Number(f['Delivered LNG (ton/trip)'] ?? f.fuelAnalysis?.cargoPerTrip?.deliveredLngTon ?? 0));
+  }, 0);
+  const feederLossTonPeriod = feederCombo.reduce((acc, f) => {
+    const fTrips = Number(f.fuelAnalysis?.effectiveTripsPeriod ?? f.fuelAnalysis?.tripsPeriod ?? f['voyages_year'] ?? 0);
+    return acc + (fTrips * Number(f['Cargo Loss (ton/trip)'] ?? f.fuelAnalysis?.fuelPerTrip?.cargoLossTon ?? 0));
+  }, 0);
+  const endUserDeliveredTonPeriod = lngCtx.mmbtuPerTon > 0 ? (annualMmbtu / lngCtx.mmbtuPerTon) : 0;
+  const requiredOriginPurchaseTonPeriod = endUserDeliveredTonPeriod + motherLossTonPeriod + feederLossTonPeriod;
+
+  const feederTargetMmbtuHS = feederCombo.reduce((s, f) => s + Number(f.total_target_energy_mmbtu ?? f.tankSimSummary?.totalTargetMmbtu ?? 0), 0);
+  const feederServedMmbtuHS = feederCombo.reduce((s, f) => s + Number(f.total_served_energy_mmbtu ?? f.tankSimSummary?.totalServedMmbtu ?? f.total_target_energy_mmbtu ?? 0), 0);
+  const feederSlRatioHS = feederTargetMmbtuHS > 0 ? Math.min(1, Math.max(0, feederServedMmbtuHS / feederTargetMmbtuHS)) : 1;
+  const hsTacPeriodUsd = ((activeSysCapex / pYearsNum) * (annualDaysHS / calDaysHS)) + activeSysOpex;
+  const hsTankRecs = [rm, ...feederCombo].map(v => v?.tankSimSummary?.reconciliation).filter(Boolean);
+  const hsTankSimSummary = {
+    isShipSynced: true,
+    clusterServiceLevelPct: feederSlRatioHS * 100,
+    totalTargetMmbtu: annualMmbtu,
+    totalServedMmbtu: annualMmbtu * feederSlRatioHS,
+    reconciliation: hsTankRecs.length > 0 ? {
+      isShipSynced: true,
+      clusterStopCount: hsTankRecs.reduce((s, r) => s + Number(r.clusterStopCount || 0), 0),
+      backendVoyages: Number(hsTankRecs.reduce((s, r) => s + Number(r.backendVoyages || 0), 0).toFixed(2)),
+      scheduledVoyages: hsTankRecs.reduce((s, r) => s + Number(r.scheduledVoyages || 0), 0),
+      executedVoyages: hsTankRecs.reduce((s, r) => s + Number(r.executedVoyages || 0), 0),
+      regularExecutedVoyages: hsTankRecs.reduce((s, r) => s + Number(r.regularExecutedVoyages || 0), 0),
+      reliefVoyages: hsTankRecs.reduce((s, r) => s + Number(r.reliefVoyages || 0), 0),
+      cancelledMaintVoyages: hsTankRecs.reduce((s, r) => s + Number(r.cancelledMaintVoyages || 0), 0),
+      totalDeliveredM3: Math.round(hsTankRecs.reduce((s, r) => s + Number(r.totalDeliveredM3 || 0), 0) * 100) / 100,
+      voyageReconciliationOk: hsTankRecs.every(r => r.voyageReconciliationOk !== false),
+      massConservationOk: hsTankRecs.every(r => r.massConservationOk !== false),
+    } : null,
+  };
+  const hsDeliveredMetrics = buildDeliveredMetricsSummary({
+    periodMmbtu: annualMmbtu,
+    tacPeriodUsd: hsTacPeriodUsd,
+    tankSimSummary: hsTankSimSummary,
+  });
+
+  const hsCapexItems = [
+    { category: 'Origin Terminal Facility (1x System)', amountUsd: Math.round(originTermCapex), crfApplied: true },
+    { category: 'Hub Receiving & Mother Berth Facility', amountUsd: Math.round(Number(rm['Location CAPEX (USD)'] || 0)), crfApplied: true },
+    { category: 'Spoke Receiving, Tanks & Feeder Jetties', amountUsd: Math.round(feederCombo.reduce((s, f) => s + Number(f['Location CAPEX (USD)'] ?? (Number(f['Total CAPEX (USD)'] || 0) - Number(f['Terminal CAPEX (USD)'] || 0))), 0)), crfApplied: true },
+  ];
+  const crfSummaryHS = buildCrfComparativeSummary({
+    capexItems: hsCapexItems,
+    totalCapexUsd: activeSysCapex,
+    totalOpexPeriodUsd: activeSysOpex,
+    periodMmbtu: annualMmbtu,
+    horizonDays: annualDaysHS,
+    calendarYearDays: calDaysHS,
+    discountRate: discRate,
+    projectLifeYears: pYearsNum,
+  });
+
+  const trunkTransfer = {
+    role: 'Mother -> Hub (Trunk Transfer)',
+    tripsPeriod: parseFloat(motherTripsPeriod.toFixed(2)),
+    deliveredTonPeriod: parseFloat(motherDeliveredTonPeriod.toFixed(2)),
+    deliveredTonPerDay: parseFloat((motherDeliveredTonPeriod / annualDaysHS).toFixed(2)),
+    cargoLossTonPeriod: parseFloat(motherLossTonPeriod.toFixed(2)),
+  };
+  const endUserDelivered = {
+    role: 'Hub Local + Feeder -> Spokes (End-User Delivered)',
+    tripsPeriod: parseFloat(feederTripsPeriod.toFixed(2)),
+    deliveredTonPeriod: parseFloat(endUserDeliveredTonPeriod.toFixed(2)),
+    deliveredTonPerDay: parseFloat((endUserDeliveredTonPeriod / annualDaysHS).toFixed(2)),
+    deliveredMmbtuPeriod: parseFloat(annualMmbtu.toFixed(1)),
+    feederCargoLossTonPeriod: parseFloat(feederLossTonPeriod.toFixed(2)),
+    feederTripSumTonPeriod: parseFloat(feederDeliveredTonPeriod.toFixed(2)),
+  };
+  const moleculeBalance = {
+    endUserDeliveredTonPeriod: endUserDelivered.deliveredTonPeriod,
+    motherLossTonPeriod: trunkTransfer.cargoLossTonPeriod,
+    feederLossTonPeriod: endUserDelivered.feederCargoLossTonPeriod,
+    requiredOriginPurchaseTonPeriod: parseFloat(requiredOriginPurchaseTonPeriod.toFixed(2)),
+  };
+  const isAllFeedersSame = feederCombo.length > 0 && feederCombo.every(f => f['Nama Kapal'] === feederCombo[0]['Nama Kapal']);
+  const isMotherAndFeedersSame = isAllFeedersSame && (feederCombo.length === 0 || feederCombo[0]['Nama Kapal'] === rm['Nama Kapal']);
+
+  const allHsVessels = [rm, ...feederCombo];
+  const totLoadedLngTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v.fuelAnalysis?.loadedLngTon || 0), 0);
+  const totDeliveredLngTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Delivered LNG (ton/trip)'] || 0), 0);
+  const totDeliveredMmbtuTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Delivered MMBTU (trip)'] || 0), 0);
+  const totCargoLossTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Cargo Loss (ton/trip)'] || 0), 0);
+  const totMdoEqTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v.fuelAnalysis?.fuelPerTrip?.fuelNeedTotalTon ?? v.fuelAnalysis?.fuelPerTrip?.mdoEqDemandTon ?? 0), 0);
+  const totUsefulGJTrip = allHsVessels.reduce((acc, v) => acc + Number(v.fuelAnalysis?.fuelPerTrip?.usefulEnergyGJ || 0), 0);
+  const totNbogGenTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v.fuelAnalysis?.fuelPerTrip?.naturalBogGenTon || 0), 0);
+  const totDefLngTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Defisit LNG (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.defLngTon ?? 0), 0);
+  const totSurplusBogTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Surplus BOG (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.surplusBogTon ?? 0), 0);
+  const totPilotMdoTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Pilot MDO (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.pilotMdoTon ?? 0), 0);
+  const totBogToEngineTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['BOG to Engine (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.bogToEngineTon ?? 0), 0);
+  const totForcedLngTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Forced LNG (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.forcedLngTon ?? 0), 0);
+  const totOilBackupTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Backup MDO (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.oilBackupTon ?? 0), 0);
+  const totMdoCashTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['MDO Cash (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.mdoCashTon ?? 0), 0);
+  const totFleetReq = allHsVessels.reduce((acc, v) => acc + Number(v['Fleet Required (Integer)'] || v.fuelAnalysis?.fleetRequired || 1), 0);
+
+  const resolveHsTripCash = (v) => {
+    const raw = v?.fuelAnalysis?.fuelPerTrip?.fuelCashUsd ?? v?.['Fuel Cash (USD/trip)'];
+    return (raw != null && Number.isFinite(Number(raw))) ? Number(raw) : 0;
+  };
+  const resolveHsTripGas = (v) => {
+    const raw = v?.fuelAnalysis?.fuelPerTrip?.gasEnergyUsd ?? v?.['Gas Energy Cost (USD/trip)'];
+    return (raw != null && Number.isFinite(Number(raw))) ? Number(raw) : 0;
+  };
+  const motherTripFuelCash = resolveHsTripCash(rm);
+  const feederTripFuelCash = feederCombo.reduce((acc, f) => acc + resolveHsTripCash(f), 0);
+  const sysFuelCashPerTrip = motherTripFuelCash + feederTripFuelCash;
+  const sysGasEnergyPerTrip = resolveHsTripGas(rm) + feederCombo.reduce((acc, f) => acc + resolveHsTripGas(f), 0);
+  const isHsAllOil = allHsVessels.every(v => Boolean(v['is_pure_bbm'] || v.fuelAnalysis?.engineMode === 'OIL'));
+  const hsAllowForcedFlag = allHsVessels.some(v => v.fuelAnalysis?.allowForcedLng !== false);
+
+  const sysFuelAnalysis = {
+    engineVersion: 'V2',
+    allowForcedLng: hsAllowForcedFlag,
+    engineMode: `${rm.fuelAnalysis?.engineTypeV2 || rm.fuelAnalysis?.engineMode || 'Non-LNG'} (Mother) + ${feederCombo.map(f => f.fuelAnalysis?.engineTypeV2 || f.fuelAnalysis?.engineMode || 'Non-LNG').join(', ')} (Feeders)`,
+    description: `Hub & Spoke: 1 Mother LNGC + ${numFeeders} Feeder LNGC (BBM Engine V2)`,
+    isDualFuel: !isHsAllOil && allHsVessels.some(v => v.fuelAnalysis?.isDualFuel),
+    loadedLngTon: totLoadedLngTonTrip,
+    financialSummary: {
+      crf: crfVal,
+      annualCapexUsd: annualCapexCRF,
+      annualOpexUsd: activeSysOpex,
+      totalAnnualCostUsd: annualCapexCRF + activeSysOpex,
+      annualDeliveredMmbtu: annualMmbtu,
+      logisticsCostUsdMmbtu: sysLogisticsCost,
+      crfLogisticsCostUsdMmbtu: crfSummaryHS.crfLogisticsCostUsdMmbtu,
+      annualFuelCashUsd: activeHsFuelAnnual,
+      fuelCashPeriodUsd: activeHsFuelAnnual,
+      charterCostPeriodUsd: totalRent,
+      reliefCharterCostUsd: totalRelief,
+      portCostPeriodUsd: totalPort,
+    },
+    cargoPerTrip: {
+      loadedLngTon: totLoadedLngTonTrip,
+      deliveredLngTon: totDeliveredLngTonTrip,
+      deliveredMmbruHhv: totDeliveredMmbtuTrip,
+    },
+    fuelPerTrip: {
+      fuelNeedTotalTon: totMdoEqTonTrip,
+      mdoEqDemandTon: totMdoEqTonTrip,
+      usefulEnergyGJ: totUsefulGJTrip,
+      naturalBogGenTon: totNbogGenTonTrip,
+      pilotMdoTon: totPilotMdoTonTrip,
+      bogToEngineTon: totBogToEngineTonTrip,
+      defLngTon: totDefLngTonTrip,
+      surplusBogTon: totSurplusBogTonTrip,
+      forcedLngTon: totForcedLngTonTrip,
+      oilBackupTon: totOilBackupTonTrip,
+      mdoCashTon: totMdoCashTonTrip,
+      unroutedBogTon: totSurplusBogTonTrip,
+      cargoLossTon: totCargoLossTonTrip,
+      fuelCashUsd: sysFuelCashPerTrip,
+      gasEnergyUsd: sysGasEnergyPerTrip,
+    },
+    phaseResults: aggregatePhaseResults(allHsVessels),
+    annualFuelCashUsd: activeHsFuelAnnual,
+    fleetMetrics: {
+      requiredFleetSize: totFleetReq,
+    },
+    fleetRequired: totFleetReq,
+    mother: rm.fuelAnalysis,
+    feeders: feederCombo.map((f, idx) => ({ feederIndex: idx + 1, ...f.fuelAnalysis })),
+  };
+
+  const avgHsUtil = allHsVessels.reduce((acc, v) => acc + Number(v['Utilitasi_Factor_LNGC'] || 0), 0) / Math.max(1, allHsVessels.length);
+  const minHsMaxUtil = Math.min(...allHsVessels.map(v => Number(v['Batas_Maksimum_Utilisasi_LNGC'] || 97.3)));
+
+  const hsClusterSizes = Array.isArray(partition) ? partition.map(p => (Array.isArray(p) ? p.length : 0)) : [];
+  const hsSingletonCount = hsClusterSizes.filter(sz => sz === 1).length;
+  const hsHasSingleton = hsSingletonCount > 0;
+  const hsPartitionTag = hsHasSingleton
+    ? `Hub & Spoke (${numFeeders} Feeder | ${hsSingletonCount} Spoke 1 Titik)`
+    : `Hub & Spoke (${numFeeders} Feeder | Multi-Titik)`;
+  const hsOptimizationPolicy = {
+    mode: 'Hub & Spoke (1 Mother + N Feeder)',
+    rankingMetric: `Logistics Cost Straight-Line (CAPEX / ${pYearsNum} thn + Total OPEX incl. BBM/BOG/GCU/Forced LNG) per MMBTU; CRF (${(discRate * 100).toFixed(1)}%, ${pYearsNum} thn) sebagai memo`,
+    hubSelectionRule: 'O01: Seluruh kandidat lokasi diuji sebagai Hub Mother LNGC; AI Smart Screening menguji U-curve jumlah feeder dan memilih total Logistics Cost sistem terendah.',
+    fleetRule: params?.enforceSameVessel === false ? 'Armada Feeder Bebas' : 'Armada Feeder Kembar',
+    partitionTag: hsPartitionTag,
+    searchSpacePolicy: SEARCH_SPACE_POLICY_LABEL,
+    strategySelectionRule: 'O07: Mother & tiap Feeder memakai strategi terbaiknya tanpa duplikasi CAPEX Origin Terminal.',
+  };
+
+  const row = {
+    'No. Skenario': globalScenarioId,
+    'Skenario Hub': hub,
+    'Probability': partition.map(p => p.length).join(':'),
+    numFeeders,
+    isAllFeedersSame,
+    isAllVesselsSame: isAllFeedersSame,
+    isMotherAndFeedersSame,
+    allVesselsSameLabel: isAllFeedersSame ? 'Ya' : 'Tidak',
+    'Semua Kapal Sama?': isAllFeedersSame ? 'Ya' : 'Tidak',
+    hasSingletonCluster: hsHasSingleton,
+    singletonClusterCount: hsSingletonCount,
+    mrPartitionTag: hsPartitionTag,
+    calendarYearDays: calDaysHS,
+    optimizationPolicy: hsOptimizationPolicy,
+    maintenanceSchedule: rm?.maintenanceSchedule || feederCombo[0]?.maintenanceSchedule || buildMaintenanceScheduleMeta({
+      horizonDays: annualDaysHS,
+      calendarYearDays: calDaysHS,
+      rawInputDays: horizonMetaHS.rawInputDays,
+      isSubAnnual: horizonMetaHS.isSubAnnual,
+      maintDays: params?.maintenance_days != null ? Number(params.maintenance_days) : 10,
+      rtdDays: Number(rm['RTD'] || 4),
+      startDate: horizonMetaHS.startDate,
+    }),
+    trunkTransfer,
+    endUserDelivered,
+    moleculeBalance,
+    'System CAPEX (USD)': activeSysCapex,
+    'System OPEX (USD/year)': activeSysOpex,
+    'System Cost (USD/MMBTU)': minSysCost,
+    'Total Cost (USD/MMBTU)': minSysCost,
+    'Total Cost USD/MMBTU': minSysCost,
+    'Total CAPEX (USD)': activeSysCapex,
+    'Total OPEX (USD/year)': activeSysOpex,
+    'Logistics Cost (USD/MMBTU)': sysLogisticsCost,
+    'CRF Logistics Cost (USD/MMBTU)': crfSummaryHS.crfLogisticsCostUsdMmbtu,
+    crfSummary: crfSummaryHS,
+    crfCapexItems: crfSummaryHS.crfCapexItems,
+    deliveredMetrics: hsDeliveredMetrics,
+    total_target_energy_mmbtu: hsDeliveredMetrics.total_target_energy_mmbtu,
+    total_served_energy_mmbtu: hsDeliveredMetrics.total_served_energy_mmbtu,
+    unserved_energy_mmbtu: hsDeliveredMetrics.unserved_energy_mmbtu,
+    service_level_volume_pct: hsDeliveredMetrics.service_level_volume_pct,
+    design_unit_cost_usd_mmbtu: hsDeliveredMetrics.design_unit_cost_usd_mmbtu,
+    actual_served_unit_cost_usd_mmbtu: hsDeliveredMetrics.actual_served_unit_cost_usd_mmbtu,
+    tankSimSummary: hsTankSimSummary,
+    initialInventoryConfig: feederCombo[0]?.initialInventoryConfig || normalizeInitialInventoryConfig({ params }),
+    'CRF': crfVal,
+    periodDeliveredTon: endUserDelivered.deliveredTonPeriod,
+    perDayDeliveredTon: endUserDelivered.deliveredTonPerDay,
+    'Delivered LNG (ton/trip)': totDeliveredLngTonTrip,
+    'Cargo Loss (ton/trip)': totCargoLossTonTrip,
+    'Fleet Required (Integer)': totFleetReq,
+    'Utilitasi_Factor_LNGC': parseFloat(avgHsUtil.toFixed(2)),
+    'Batas_Maksimum_Utilisasi_LNGC': minHsMaxUtil,
+    'horizonDays': annualDaysHS,
+    'Horizon (Hari)': annualDaysHS,
+    'is_pure_bbm': isHsAllOil,
+    fuelAnalysis: sysFuelAnalysis,
+    'Nama Kapal': combinedVessel,
+    'Rute': combinedRute,
+    'Draft (m)': Math.max(rm['Draft (m)'] || 0, ...feederCombo.map(f => f['Draft (m)'] || 0)),
+    'Kapasitas Kapal (m3)': rm['Kapasitas Kapal (m3)'] || 0,
+    'Total Jarak (NM)': (rm['Total Jarak (NM)'] || 0) + feederCombo.reduce((acc, f) => acc + (f['Total Jarak (NM)'] || 0), 0),
+    'storage_per_location': combinedStoragePerLoc,
+    'storage_per_loc': combinedStoragePerLoc,
+    'selected_storage': hubStorageM3,
+    'selected_storage Total': hubStorageM3,
+    'storageTotalM3': Object.values(combinedStoragePerLoc).reduce((a, b) => a + b, 0),
+    'rent_cost': totalRent,
+    'relief_charter_cost': totalRelief,
+    reliefCharterInfo: hsReliefMeta,
+    'port_cost': totalPort,
+    'lng_fuel_cost': totalFuel,
+    'total_fuel_cost': totalFuel,
+    'winningStrategy': winningKey,
+    'strategyName': winnerName,
+    'strategyComparison': systemStrategyComparison,
+    'method': 'hub-spoke',
+    'Terminal CAPEX (USD)': rm['Terminal CAPEX (USD)'] || 0,
+    'Terminal Jetty CAPEX (USD)': rm['Terminal Jetty CAPEX (USD)'] || 0,
+    'Terminal Trestle CAPEX (USD)': rm['Terminal Trestle CAPEX (USD)'] || 0,
+    'Jetty CAPEX (USD)': allHsVessels.reduce((acc, v) => acc + Number(v['Jetty CAPEX (USD)'] || 0), 0),
+    'Trestle CAPEX (USD)': allHsVessels.reduce((acc, v) => acc + Number(v['Trestle CAPEX (USD)'] || 0), 0),
+    capex_jetty_terminal: rm.capex_jetty_terminal || 0,
+    capex_trestle_terminal: rm.capex_trestle_terminal || 0,
+    isCustomTerminal: rm.isCustomTerminal,
+    terminalPolicy: rm.terminalPolicy,
+  };
+
+  for (const [k, v] of Object.entries(rm)) row[`M_${k}`] = v;
+  for (let fi = 0; fi < numFeeders; fi++) {
+    for (const [k, v] of Object.entries(feederCombo[fi])) row[`F${fi + 1}_${k}`] = v;
+    row[`F${fi + 1}_Spokes`] = partition[fi].join(', ');
+  }
+
+  if (Array.isArray(rm.routeLegs)) {
+    rm.routeLegs = rm.routeLegs.map(leg => {
+      if (!Array.isArray(leg.waypoints) || leg.waypoints.length === 0) return leg;
+      const newWps = [...leg.waypoints];
+      const oBerth = rm.berthData?.[leg.origin];
+      const dBerth = rm.berthData?.[leg.dest];
+      if (oBerth && (oBerth.berthLat != null || oBerth.lat != null)) {
+        newWps[0] = [oBerth.berthLat ?? oBerth.lat, oBerth.berthLon ?? oBerth.lon];
+      }
+      if (dBerth && (dBerth.berthLat != null || dBerth.lat != null)) {
+        newWps[newWps.length - 1] = [dBerth.berthLat ?? dBerth.lat, dBerth.berthLon ?? dBerth.lon];
+      }
+      return { ...leg, waypoints: newWps };
+    });
+  }
+  row['M_routeLegs'] = rm.routeLegs || [];
+  for (let fi = 0; fi < numFeeders; fi++) {
+    row[`F${fi + 1}_routeLegs`] = feederCombo[fi].routeLegs || [];
+  }
+
+  const hubLoc = hub;
+  const motherHubBerth = rm.berthData?.[hubLoc];
+  const unifiedBerthData = {};
+  if (rm.berthData) {
+    for (const [k, v] of Object.entries(rm.berthData)) {
+      unifiedBerthData[k] = { ...v };
+    }
+  }
+
+  for (let fi = 0; fi < numFeeders; fi++) {
+    const fRow = feederCombo[fi];
+    if (motherHubBerth) {
+      if (!fRow.berthData) fRow.berthData = {};
+      fRow.berthData[hubLoc] = { ...motherHubBerth };
+
+      const hubPt = [motherHubBerth.berthLat, motherHubBerth.berthLon];
+      if (Array.isArray(fRow.waypoints) && fRow.waypoints.length > 0) {
+        fRow.waypoints = [...fRow.waypoints];
+        fRow.waypoints[0] = hubPt;
+        if (fRow.waypoints.length > 1) {
+          const lastPt = fRow.waypoints[fRow.waypoints.length - 1];
+          const distLastToHub = Math.hypot(lastPt[0] - hubPt[0], lastPt[1] - hubPt[1]);
+          if (distLastToHub < 0.2) {
+            fRow.waypoints[fRow.waypoints.length - 1] = hubPt;
+          }
+        }
+      }
+
+      if (Array.isArray(fRow.routeLegs)) {
+        fRow.routeLegs = fRow.routeLegs.map(leg => {
+          if (!Array.isArray(leg.waypoints) || leg.waypoints.length === 0) return leg;
+          const newWps = [...leg.waypoints];
+          const oBerth = (leg.origin === hubLoc) ? motherHubBerth : fRow.berthData?.[leg.origin];
+          const dBerth = (leg.dest === hubLoc) ? motherHubBerth : fRow.berthData?.[leg.dest];
+          if (oBerth && (oBerth.berthLat != null || oBerth.lat != null)) {
+            newWps[0] = [oBerth.berthLat ?? oBerth.lat, oBerth.berthLon ?? oBerth.lon];
+          }
+          if (dBerth && (dBerth.berthLat != null || dBerth.lat != null)) {
+            newWps[newWps.length - 1] = [dBerth.berthLat ?? dBerth.lat, dBerth.berthLon ?? dBerth.lon];
+          }
+          return { ...leg, waypoints: newWps };
+        });
+      }
+    }
+
+    if (fRow.berthData) {
+      for (const [locName, bData] of Object.entries(fRow.berthData)) {
+        if (locName !== hubLoc && !unifiedBerthData[locName]) {
+          unifiedBerthData[locName] = { ...bData };
+        }
+      }
+    }
+
+    row[`F${fi + 1}_berthData`] = fRow.berthData;
+    row[`F${fi + 1}_waypoints`] = fRow.waypoints;
+    row[`F${fi + 1}_routeLegs`] = fRow.routeLegs;
+  }
+
+  if (motherHubBerth) {
+    unifiedBerthData[hubLoc] = { ...motherHubBerth };
+  }
+  row['berthData'] = unifiedBerthData;
+  row['M_berthData'] = rm.berthData;
+
+  const totPortH = parseFloat(((rm.portStaySummary?.totalPortStayHours || 0) + feederCombo.reduce((acc, f) => acc + (f.portStaySummary?.totalPortStayHours || 0), 0)).toFixed(3));
+  const totSailH = parseFloat(((rm.portStaySummary?.sailingHours || 0) + feederCombo.reduce((acc, f) => acc + (f.portStaySummary?.sailingHours || 0), 0)).toFixed(3));
+  const totRotH = parseFloat((totPortH + totSailH).toFixed(3));
+  const totRtdD = parseFloat((totRotH / 24).toFixed(3));
+
+  row.portStaySummary = {
+    totalPortStayHours: totPortH,
+    sailingHours: totSailH,
+    totalRotationHours: totRotH,
+    rtdDays: totRtdD,
+    vesselSizeClass: rm.portStaySummary?.vesselSizeClass || 'kecil',
+    mother: rm.portStaySummary,
+    feeders: feederCombo.map((f, idx) => ({ feederIndex: idx + 1, ...f.portStaySummary })),
+  };
+  row.portCallsBreakdown = [
+    ...(rm.portCallsBreakdown || []).map(p => ({ ...p, roleDetail: 'Mother Vessel' })),
+    ...feederCombo.flatMap((f, idx) => (f.portCallsBreakdown || []).map(p => ({ ...p, roleDetail: `Feeder Vessel ${idx + 1}` }))),
+  ];
+  row.portCostBreakdown = [
+    ...(rm.portCostBreakdown ? [{ role: `Mother (${rm['Nama Kapal']})`, ...rm.portCostBreakdown }] : []),
+    ...feederCombo.map((f, idx) => (f.portCostBreakdown ? { role: `Feeder ${idx + 1} (${f['Nama Kapal']})`, ...f.portCostBreakdown } : null)).filter(Boolean),
+  ];
+  row.facilityCostBreakdown = {
+    capexDarat: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.capexDarat || 0), 0),
+    capexLautSpoke: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.capexLautSpoke || 0), 0),
+    capexTerminal: Number(rm.facilityCostBreakdown?.capexTerminal || 0),
+    opexDarat3Pct: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.opexDarat3Pct || 0), 0),
+    opexLaut5Pct: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.opexLaut5Pct || 0), 0),
+    opexTerminal5Pct: Number(rm.facilityCostBreakdown?.opexTerminal5Pct || 0),
+    opexAnnualized365: Math.round(activeSysOpex * (calDaysHS / Math.max(1, annualDaysHS))),
+  };
+  row.totalPortStayHours = totPortH;
+  row.sailingHours = totSailH;
+  row.totalRotationHours = totRotH;
+  row.rtdDays = totRtdD;
+  row.RTD = totRtdD;
+  row['RTD (Hari)'] = totRtdD;
+
+  return { row, rm, feederCombo };
 }
 
 /**
@@ -5175,6 +7345,7 @@ async function runHubSpokeNVesselModelRisk(input) {
   let sinceCheckpoint = 0;
   let lastYieldMs = Date.now();
   let lastProgressMs = 0;
+  let lastConsoleProgressMs = 0;
   let lastCheckpointMs = Date.now();
 
   const calcHsPct = () => {
@@ -5189,6 +7360,11 @@ async function runHubSpokeNVesselModelRisk(input) {
     const spk_all = locs.filter(x => x !== hub);
     if (numFeeders > spk_all.length) continue;
 
+    console.log(`[Engine Hub-Spoke] Hub ${hubIdx + 1}/${locs.length}: ${hub} (${numFeeders} feeder, ${perHubPartitionsBig.toString()} partisi/hub)...`);
+
+    const sharedHsMotherJettyMem = new Map();
+    const sharedHsMotherDeadDrafts = new Map();
+
     // Kalkulasi Kapal Induk (Mother Vessel)
     const motherRows = await runSupplyChainModelRisk({
       vessels, routes, oru, terminal,
@@ -5196,12 +7372,16 @@ async function runHubSpokeNVesselModelRisk(input) {
       params, inflationFactor, riskDB, geoMap,
       spatialDistances, weatherCacheByZone, spatialWaypointsMap,
       numVessels: 1, isFeeder: false, maxJettyM,
-      lookAheadTarget: 4, lookAheadMaxGap: 10,
+      jettyMemCache: sharedHsMotherJettyMem,
+      deadJettyDrafts: sharedHsMotherDeadDrafts,
+      lookAheadTarget: 6, lookAheadMaxGap: 12,
+      silentConsole: true,
     });
     mergeHsEvals(motherRows?.vesselEvaluations, `Mother -> ${hub}`);
     mergeHsLogs(motherRows?.engineTerminalLogs, `Mother ${hub}`);
-    
-    if (!motherRows.length) {
+    const motherSlimRows = stripHeavyWeatherForSubsetCache(motherRows);
+
+    if (!motherSlimRows.length) {
       if (hubIdx > resumeHubIdx) {
         processedGlobalBig += perHubPartitionsBig;
       } else {
@@ -5215,9 +7395,8 @@ async function runHubSpokeNVesselModelRisk(input) {
     const feederSubsetCache = new BoundedLruCache(800);
     const sharedHsJettyMemCache = new Map();
     const sharedHsDeadJettyDrafts = new Map();
-    const feederLookAheadOpts = enforceSameVessel
-      ? { lookAheadTarget: Math.max(6, numFeeders * 2), lookAheadMaxGap: 12 }
-      : { lookAheadTarget: 4, lookAheadMaxGap: 10 };
+    // Samakan search space Feeder Kembar & Bebas (O01 / O04): 2-3 feeder = 6, N feeder = max(6, N*2)
+    const feederLookAheadOpts = { lookAheadTarget: Math.max(6, numFeeders * 2), lookAheadMaxGap: 12 };
     const topFeederN = numFeeders <= 3 ? 20 : 10;
 
     let hubProcessedBig = hubIdx === resumeHubIdx ? resumeHubOffsetBig : 0n;
@@ -5228,14 +7407,20 @@ async function runHubSpokeNVesselModelRisk(input) {
       sinceYield += 1;
       sinceCheckpoint += 1;
 
-      if (Date.now() - lastProgressMs >= 500 || processedGlobalBig === totalPartitionsAllHubsBig) {
-        lastProgressMs = Date.now();
+      const nowHsMs = Date.now();
+      if (nowHsMs - lastProgressMs >= 500 || processedGlobalBig === totalPartitionsAllHubsBig) {
+        lastProgressMs = nowHsMs;
         updateJobProgress({
           stage: 'optimizing_hub_spoke',
           percent: calcHsPct(),
           message: `Evaluasi Hub & Spoke (${hub} [${hubIdx + 1}/${locs.length}], ${numFeeders} feeder)...`,
           detail: `Partisi ${processedGlobalBig.toString()}/${totalPartitionsAllHubsBig.toString()} • Cache feeder ${feederSubsetCache.size}/800 • ${enforceSameVessel ? 'Wajib Kembar ON' : 'Beam Optimizer ON'}`,
         });
+      }
+      if (nowHsMs - lastConsoleProgressMs >= 10000 || processedGlobalBig === totalPartitionsAllHubsBig) {
+        lastConsoleProgressMs = nowHsMs;
+        const bestHsCost = total.length > 0 ? `$${Number(total[0]?.row?.['System Cost (USD/MMBTU)'] || 0).toFixed(4)}/MMBTU` : 'menunggu kandidat';
+        console.log(`[Engine Hub-Spoke] Hub ${hubIdx + 1}/${locs.length} (${hub}) • Partisi ${processedGlobalBig.toString()}/${totalPartitionsAllHubsBig.toString()} (${calcHsPct()}%) • Cache feeder: ${feederSubsetCache.size}/800 • Best: ${bestHsCost}`);
       }
 
       if (!partition.some(subset => subset.length === 0)) {
@@ -5248,17 +7433,19 @@ async function runHubSpokeNVesselModelRisk(input) {
           let df = feederSubsetCache.get(subsetKey);
           if (!df) {
             const subsetDemand = Object.fromEntries(subset.map(k => [k, demandBBTUD[k]]));
+            const feederParams = params?.originTerminal ? params : { ...params, originTerminal: terminal };
             // Kalkulasi Kapal Feeder (berangkat dari HUB)
             const rawDf = await runSupplyChainModelRisk({
-              vessels, routes, oru, terminal: hub, 
+              vessels, routes, oru, terminal: hub,
               selectedLocations: subset, demandBBTUD: subsetDemand,
-              params, inflationFactor, riskDB, geoMap,
+              params: feederParams, inflationFactor, riskDB, geoMap,
               spatialDistances, spatialWaypointsMap, weatherCacheByZone,
               numVessels: numFeeders, isFeeder: true,
               maxJettyM,
               resultLimit: topFeederN,
               jettyMemCache: sharedHsJettyMemCache,
               deadJettyDrafts: sharedHsDeadJettyDrafts,
+              silentConsole: true,
               ...feederLookAheadOpts,
             });
             mergeHsEvals(rawDf?.vesselEvaluations, `Feeder ${i + 1} (${hub})`);
@@ -5278,6 +7465,7 @@ async function runHubSpokeNVesselModelRisk(input) {
             beamWidth: 45,
             perSlotCap: numFeeders >= 5 ? 4 : 6,
             horizonDays,
+            calendarYearDays: resolveCalendarYearDays(input),
             pYears: Pyears,
           });
 
@@ -5288,7 +7476,7 @@ async function runHubSpokeNVesselModelRisk(input) {
           }
           let allFeederCombos = [];
           if (filteredFeederSub) {
-            if (enforceSameVessel) {
+            const buildTwinFeederCombos = () => {
               const fMaps = filteredFeederSub.map(arr => {
                 const m = new Map();
                 for (const item of arr) {
@@ -5298,467 +7486,53 @@ async function runHubSpokeNVesselModelRisk(input) {
                 }
                 return m;
               });
+              const combos = [];
               for (const vKey of fMaps[0].keys()) {
                 if (fMaps.every(m => m.has(vKey))) {
-                  allFeederCombos.push(...crossJoin(fMaps.map(m => m.get(vKey))));
+                  combos.push(...crossJoin(fMaps.map(m => m.get(vKey))));
                 }
               }
+              return combos;
+            };
+            if (enforceSameVessel) {
+              allFeederCombos = buildTwinFeederCombos();
             } else {
-              allFeederCombos = crossJoin(filteredFeederSub.map(arr => arr.slice(0, Math.min(6, arr.length))));
+              const bebasFeeders = crossJoin(filteredFeederSub.map(arr => arr.slice(0, Math.min(8, arr.length))));
+              const twinFeederSeeds = buildTwinFeederCombos();
+              const seenHS = new Set();
+              for (const fc of [...bebasFeeders, ...twinFeederSeeds]) {
+                const sig = fc.map(c => `${c['Nama Kapal']}|${c['Rute']}|${c['selectedStrategy'] || 'A'}`).join('||');
+                if (seenHS.has(sig)) continue;
+                seenHS.add(sig);
+                allFeederCombos.push(fc);
+              }
             }
           }
 
           for (const feederCombo of allFeederCombos) {
-
-        for (const rm of motherRows) {
-          globalScenarioId += 1;
-
-          let c_usd = rm['Total CAPEX (USD)'];
-          let o_usd_year = rm['Total OPEX (USD/year)'];
-          for (const f of feederCombo) {
-            c_usd += f['Total CAPEX (USD)'];
-            o_usd_year += f['Total OPEX (USD/year)'];
-          }
-
-          const annualDaysHS = Number(horizonDays) || 365.0;
-          const contractMmbtuHS = totCluster * 1000.0 * 365.0 * Pyears;
-          const annualMmbtu = totCluster * 1000.0 * annualDaysHS;
-          const sys_cost = (contractMmbtuHS > 0 ? (c_usd / contractMmbtuHS) : 0) + (annualMmbtu > 0 ? (o_usd_year / annualMmbtu) : 0);
-
-          const fSummaryNames = feederCombo.map((f, idx) => f['Nama Kapal'] ? `${f['Nama Kapal']} (F${idx+1})` : `Feeder ${idx+1}`).join(' + ');
-          const combinedVessel = `${rm['Nama Kapal'] || 'Mother'} (M) + ${fSummaryNames}`;
-          const combinedRute = `[M] ${rm['Rute'] || (input.terminal + ' ➔ ' + hub)} | [F] ${feederCombo.map((f, idx) => f['Rute'] || `${hub} ➔ ${partition[idx].join(', ')}`).join(' ; ')}`;
-
-          // Agregasi kapasitas tangki per lokasi (Hub + Spokes)
-          const hubStorageM3 = Number(rm['selected_storage Total'] || rm.selected_storage || rm['selected_storage'] || 5500);
-          const combinedStoragePerLoc = {
-            [hub]: hubStorageM3,
-          };
-          for (const f of feederCombo) {
-            const fStoreLoc = f.storage_per_location || f.storage_per_loc || f.storagePerLoc;
-            if (fStoreLoc && typeof fStoreLoc === 'object') {
-              Object.assign(combinedStoragePerLoc, fStoreLoc);
-            }
-          }
-
-          // Agregasi Biaya Logistik Maritim Armada (Mother LNGC + Seluruh Feeder LNGC)
-          let totalRent = (Number(rm['rent_cost']) || 0);
-          let totalPort = (Number(rm['port_cost']) || 0);
-          let totalFuel = (Number(rm['total_fuel_cost'] || rm['lng_fuel_cost'] || rm['cost_lng']) || 0);
-          for (const f of feederCombo) {
-            totalRent += (Number(f['rent_cost']) || 0);
-            totalPort += (Number(f['port_cost']) || 0);
-            totalFuel += (Number(f['total_fuel_cost'] || f['lng_fuel_cost'] || f['cost_lng']) || 0);
-          }
-
-          // Agregasi Strategi 1 dan Strategi 2 untuk Sistem Gabungan
-          let sysCapexA = rm.strategyComparison?.strategyA?.capex_usd || rm['Total CAPEX (USD)'];
-          let sysOpexA = rm.strategyComparison?.strategyA?.opex_usd || rm['Total OPEX (USD/year)'];
-          let sysFuelA = rm.strategyComparison?.strategyA?.total_fuel_cost || (Number(rm['total_fuel_cost'] || rm['lng_fuel_cost']) || 0);
-          let sysStorageA = (rm.strategyComparison?.strategyA?.storage_total_m3 || hubStorageM3);
-
-          let sysCapexC = rm.strategyComparison?.strategyC?.capex_usd || sysCapexA;
-          let sysOpexC = rm.strategyComparison?.strategyC?.opex_usd || sysOpexA;
-          let sysFuelC = rm.strategyComparison?.strategyC?.total_fuel_cost || sysFuelA;
-          let sysStorageC = (rm.strategyComparison?.strategyC?.storage_total_m3 || sysStorageA);
-
-          for (const f of feederCombo) {
-            sysCapexA += (f.strategyComparison?.strategyA?.capex_usd || f['Total CAPEX (USD)']);
-            sysOpexA += (f.strategyComparison?.strategyA?.opex_usd || f['Total OPEX (USD/year)']);
-            sysFuelA += (f.strategyComparison?.strategyA?.total_fuel_cost || (Number(f['total_fuel_cost'] || f['lng_fuel_cost']) || 0));
-            sysStorageA += (f.strategyComparison?.strategyA?.storage_total_m3 || 2000);
-
-            sysCapexC += (f.strategyComparison?.strategyC?.capex_usd || f.strategyComparison?.strategyA?.capex_usd || f['Total CAPEX (USD)']);
-            sysOpexC += (f.strategyComparison?.strategyC?.opex_usd || f.strategyComparison?.strategyA?.opex_usd || f['Total OPEX (USD/year)']);
-            sysFuelC += (f.strategyComparison?.strategyC?.total_fuel_cost || f.strategyComparison?.strategyA?.total_fuel_cost || (Number(f['total_fuel_cost'] || f['lng_fuel_cost']) || 0));
-            sysStorageC += (f.strategyComparison?.strategyC?.storage_total_m3 || f.strategyComparison?.strategyA?.storage_total_m3 || 2000);
-          }
-
-          const sysCostA = (contractMmbtuHS > 0 ? (sysCapexA / contractMmbtuHS) : 0) + (annualMmbtu > 0 ? (sysOpexA / annualMmbtu) : 0);
-          const sysCostC = (contractMmbtuHS > 0 ? (sysCapexC / contractMmbtuHS) : 0) + (annualMmbtu > 0 ? (sysOpexC / annualMmbtu) : 0);
-
-          let winningKey = 'A';
-          let winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
-          let recommendationReason = '';
-
-          if (sysCostC < sysCostA - 0.00001) {
-            winningKey = 'C';
-            winnerName = 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)';
-            recommendationReason = `Strategi 2 terpilih untuk sistem Hub & Spoke: Muatan Mother & Feeder dioptimalkan hingga batas aman tangki eksisting tanpa belanja CAPEX baru. Frekuensi pelayaran berkurang, memangkas biaya pelabuhan & BBM dengan unit cost terhemat ($${sysCostC.toFixed(4)}/MMBTU).`;
-          } else {
-            winningKey = 'A';
-            winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
-            recommendationReason = `Strategi 1 terpilih untuk sistem Hub & Spoke: Sizing tangki pas-pasan siklus RTD memberikan kombinasi CAPEX tangki modular dan biaya operasional paling hemat ($${sysCostA.toFixed(4)}/MMBTU).`;
-          }
-
-          const minSysCost = winningKey === 'C' ? sysCostC : sysCostA;
-          const activeSysCapex = winningKey === 'C' ? sysCapexC : sysCapexA;
-          const activeSysOpex = winningKey === 'C' ? sysOpexC : sysOpexA;
-          const activeHsFuelAnnual = winningKey === 'C' ? sysFuelC : sysFuelA;
-
-          const motherVoyagesA = Number(rm.strategyComparison?.strategyA?.voyages || rm['voyages_year'] || 12);
-          const motherVoyagesC = Number(rm.strategyComparison?.strategyC?.voyages || motherVoyagesA);
-          const motherFuelA = rm.strategyComparison?.strategyA?.total_fuel_cost || (Number(rm['total_fuel_cost'] || rm['lng_fuel_cost']) || 0);
-          const motherFuelC = rm.strategyComparison?.strategyC?.total_fuel_cost || motherFuelA;
-
-          let feederVoyagesA = 0;
-          let feederVoyagesC = 0;
-          let feederFuelA = 0;
-          let feederFuelC = 0;
-          for (const f of feederCombo) {
-            feederVoyagesA += Number(f.strategyComparison?.strategyA?.voyages || f['voyages_year'] || 0);
-            feederVoyagesC += Number(f.strategyComparison?.strategyC?.voyages || f.strategyComparison?.strategyA?.voyages || f['voyages_year'] || 0);
-            feederFuelA += Number(f.strategyComparison?.strategyA?.total_fuel_cost || f['total_fuel_cost'] || f['lng_fuel_cost'] || 0);
-            feederFuelC += Number(f.strategyComparison?.strategyC?.total_fuel_cost || f.strategyComparison?.strategyA?.total_fuel_cost || f['total_fuel_cost'] || f['lng_fuel_cost'] || 0);
-          }
-
-          const systemStrategyComparison = {
-            strategyA: {
-              name: 'Strategi 1 (Lean RTD - Capex Saver)',
-              cargo_per_trip_m3: (rm['Kapasitas Kapal (m3)'] || 0) * 0.65,
-              storage_total_m3: sysStorageA,
-              days_delivered: feederCombo[0]?.days_stock || feederCombo[0]?.['RTD (day)'] || 4,
-              voyages: motherVoyagesA + feederVoyagesA,
-              mother_voyages: motherVoyagesA,
-              feeder_voyages: feederVoyagesA,
-              mother_fuel_cost: motherFuelA,
-              feeder_fuel_cost: feederFuelA,
-              total_fuel_cost: sysFuelA,
-              capex_usd: sysCapexA,
-              opex_usd: sysOpexA,
-              total_cost_usd_mmbtu: sysCostA,
-            },
-            strategyC: {
-              name: 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)',
-              cargo_per_trip_m3: Math.min((rm['Kapasitas Kapal (m3)'] || 0) * (params.filling_pct || 0.98), sysStorageA * 0.9),
-              storage_total_m3: sysStorageC,
-              days_delivered: feederCombo[0]?.days_stock || 5,
-              voyages: motherVoyagesC + feederVoyagesC,
-              mother_voyages: motherVoyagesC,
-              feeder_voyages: feederVoyagesC,
-              mother_fuel_cost: motherFuelC,
-              feeder_fuel_cost: feederFuelC,
-              total_fuel_cost: sysFuelC,
-              capex_usd: sysCapexC,
-              opex_usd: sysOpexC,
-              total_cost_usd_mmbtu: sysCostC,
-            },
-            selected: winningKey,
-            winnerKey: winningKey,
-            winningStrategy: winningKey,
-            selectedName: winnerName,
-            winnerName: winnerName,
-            costDiffMmbtu: Math.abs(sysCostA - minSysCost),
-            savingsAnnualUSD: Math.abs(sysOpexA - (winningKey === 'C' ? sysOpexC : sysOpexA)),
-            reason: recommendationReason,
-            recommendationReason: recommendationReason,
-            motherStrategy: rm.strategyComparison,
-            feederStrategy: feederCombo[0]?.strategyComparison,
-          };
-          systemStrategyComparison.strategy1 = systemStrategyComparison.strategyA;
-          systemStrategyComparison.strategy2 = systemStrategyComparison.strategyC;
-
-          const discRate = params.discount_rate != null ? Number(params.discount_rate) : 0.10;
-          const crfVal = calculateCRF(discRate, Pyears);
-          const annualCapexCRF = activeSysCapex * crfVal;
-          const sysLogisticsCost = minSysCost;
-          const mmbtuPerTonLng = (54.0 * 1000) / 1055.056;
-          const rawHargaLng = Number(params.harga_lng) || 350.0;
-          const hargaLngUsdTon = rawHargaLng > 50 ? rawHargaLng : (rawHargaLng * mmbtuPerTonLng);
-          const hargaLngUsdMmbtu = rawHargaLng > 50 ? (rawHargaLng / mmbtuPerTonLng) : rawHargaLng;
-
-          // Hulu pembelian LNG oleh Mother sudah menanggung kebutuhan cluster + loss Mother;
-          // tambahkan kompensasi susut kargo Feeder tanpa double-count kargo dasar.
-          const motherPurchasePeriodUsd = Number(rm.fuelAnalysis?.financialSummary?.loadedLngPurchasePeriodUsd || 0);
-          const feederLossPeriodUsd = feederCombo.reduce((acc, f) => {
-            const fLoss = Number(f['Cargo Loss (ton/trip)'] ?? f.fuelAnalysis?.fuelPerTrip?.cargoLossTon ?? 0);
-            const fTrips = Number(f.fuelAnalysis?.tripsPeriod ?? f['voyages_year'] ?? 0);
-            return acc + (fLoss * fTrips * hargaLngUsdTon);
-          }, 0);
-          const effectiveHsMolPrice = (motherPurchasePeriodUsd > 0 && annualMmbtu > 0)
-            ? ((motherPurchasePeriodUsd + feederLossPeriodUsd) / annualMmbtu)
-            : hargaLngUsdMmbtu;
-          const sysDeliveredCost = sysLogisticsCost + effectiveHsMolPrice;
-
-          const allHsVessels = [rm, ...feederCombo];
-          const totLoadedLngTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v.fuelAnalysis?.loadedLngTon || 0), 0);
-          const totDeliveredLngTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Delivered LNG (ton/trip)'] || 0), 0);
-          const totDeliveredMmbtuTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Delivered MMBTU (trip)'] || 0), 0);
-          const totCargoLossTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Cargo Loss (ton/trip)'] || 0), 0);
-          const totMdoEqTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v.fuelAnalysis?.fuelPerTrip?.fuelNeedTotalTon ?? v.fuelAnalysis?.fuelPerTrip?.mdoEqDemandTon ?? 0), 0);
-          const totUsefulGJTrip = allHsVessels.reduce((acc, v) => acc + Number(v.fuelAnalysis?.fuelPerTrip?.usefulEnergyGJ || 0), 0);
-          const totNbogGenTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v.fuelAnalysis?.fuelPerTrip?.naturalBogGenTon || 0), 0);
-          const totDefLngTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Defisit LNG (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.defLngTon ?? 0), 0);
-          const totSurplusBogTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Surplus BOG (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.surplusBogTon ?? 0), 0);
-          const totPilotMdoTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Pilot MDO (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.pilotMdoTon ?? 0), 0);
-          const totBogToEngineTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['BOG to Engine (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.bogToEngineTon ?? 0), 0);
-          const totForcedLngTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Forced LNG (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.forcedLngTon ?? 0), 0);
-          const totOilBackupTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['Backup MDO (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.oilBackupTon ?? 0), 0);
-          const totMdoCashTonTrip = allHsVessels.reduce((acc, v) => acc + Number(v['MDO Cash (ton/trip)'] ?? v.fuelAnalysis?.fuelPerTrip?.mdoCashTon ?? 0), 0);
-          const totFleetReq = allHsVessels.reduce((acc, v) => acc + Number(v['Fleet Required (Integer)'] || v.fuelAnalysis?.fleetRequired || 1), 0);
-
-          const motherTripFuelCash = Number(rm.fuelAnalysis?.fuelPerTrip?.fuelCashUsd) || (Number(rm['total_fuel_cost'] || rm['lng_fuel_cost']) / Math.max(1, Number(rm['voyages_year'] || 12)));
-          const feederTripFuelCash = feederCombo.reduce((acc, f) => acc + (Number(f.fuelAnalysis?.fuelPerTrip?.fuelCashUsd) || (Number(f['total_fuel_cost'] || f['lng_fuel_cost']) / Math.max(1, Number(f['voyages_year'] || 30)))), 0);
-          const sysFuelCashPerTrip = motherTripFuelCash + feederTripFuelCash;
-          const isHsAllOil = allHsVessels.every(v => Boolean(v['is_pure_bbm'] || v.fuelAnalysis?.engineMode === 'OIL'));
-          const hsAllowForcedFlag = allHsVessels.some(v => v.fuelAnalysis?.allowForcedLng !== false);
-
-          const sysFuelAnalysis = {
-            engineVersion: 'V2',
-            allowForcedLng: hsAllowForcedFlag,
-            engineMode: `${rm.fuelAnalysis?.engineTypeV2 || rm.fuelAnalysis?.engineMode || 'Non-LNG'} (Mother) + ${feederCombo.map(f => f.fuelAnalysis?.engineTypeV2 || f.fuelAnalysis?.engineMode || 'Non-LNG').join(', ')} (Feeders)`,
-            description: `Hub & Spoke: 1 Mother LNGC + ${numFeeders} Feeder LNGC (BBM Engine V2)`,
-            isDualFuel: !isHsAllOil && allHsVessels.some(v => v.fuelAnalysis?.isDualFuel),
-            loadedLngTon: totLoadedLngTonTrip,
-            financialSummary: {
-              crf: crfVal,
-              annualCapexUsd: annualCapexCRF,
-              annualOpexUsd: activeSysOpex,
-              totalAnnualCostUsd: annualCapexCRF + activeSysOpex,
-              annualDeliveredMmbtu: annualMmbtu,
-              logisticsCostUsdMmbtu: sysLogisticsCost,
-              deliveredCostUsdMmbtu: sysDeliveredCost,
-              annualFuelCashUsd: activeHsFuelAnnual,
-              fuelCashPeriodUsd: activeHsFuelAnnual,
-            },
-            cargoPerTrip: {
-              loadedLngTon: totLoadedLngTonTrip,
-              deliveredLngTon: totDeliveredLngTonTrip,
-              deliveredMmbruHhv: totDeliveredMmbtuTrip,
-            },
-            fuelPerTrip: {
-              fuelNeedTotalTon: totMdoEqTonTrip,
-              mdoEqDemandTon: totMdoEqTonTrip,
-              usefulEnergyGJ: totUsefulGJTrip,
-              naturalBogGenTon: totNbogGenTonTrip,
-              pilotMdoTon: totPilotMdoTonTrip,
-              bogToEngineTon: totBogToEngineTonTrip,
-              defLngTon: totDefLngTonTrip,
-              surplusBogTon: totSurplusBogTonTrip,
-              forcedLngTon: totForcedLngTonTrip,
-              oilBackupTon: totOilBackupTonTrip,
-              mdoCashTon: totMdoCashTonTrip,
-              unroutedBogTon: totSurplusBogTonTrip,
-              cargoLossTon: totCargoLossTonTrip,
-              fuelCashUsd: sysFuelCashPerTrip,
-            },
-            phaseResults: aggregatePhaseResults(allHsVessels),
-            annualFuelCashUsd: activeHsFuelAnnual,
-            fleetMetrics: {
-              requiredFleetSize: totFleetReq,
-            },
-            fleetRequired: totFleetReq,
-            mother: rm.fuelAnalysis,
-            feeders: feederCombo.map(f => f.fuelAnalysis),
-          };
-
-          const avgHsUtil = allHsVessels.reduce((acc, v) => acc + Number(v['Utilitasi_Factor_LNGC'] || 0), 0) / Math.max(1, allHsVessels.length);
-          const minHsMaxUtil = Math.min(...allHsVessels.map(v => Number(v['Batas_Maksimum_Utilisasi_LNGC'] || 97.3)));
-
-          const row = {
-            'No. Skenario': globalScenarioId,
-            'Skenario Hub': hub,
-            'Probability': partition.map(p => p.length).join(':'),
-            'System CAPEX (USD)': activeSysCapex,
-            'System OPEX (USD/year)': activeSysOpex,
-            'System Cost (USD/MMBTU)': minSysCost,
-            // Universal fallback aliases for seamless UI/Export compatibility
-            'Total Cost (USD/MMBTU)': minSysCost,
-            'Total Cost USD/MMBTU': minSysCost,
-            'Total CAPEX (USD)': activeSysCapex,
-            'Total OPEX (USD/year)': activeSysOpex,
-            'Logistics Cost (USD/MMBTU)': sysLogisticsCost,
-            'Delivered Cost (USD/MMBTU)': sysDeliveredCost,
-            'Delivered LNG (ton/trip)': totDeliveredLngTonTrip,
-            'Cargo Loss (ton/trip)': totCargoLossTonTrip,
-            'Fleet Required (Integer)': totFleetReq,
-            'Utilitasi_Factor_LNGC': parseFloat(avgHsUtil.toFixed(2)),
-            'Batas_Maksimum_Utilisasi_LNGC': minHsMaxUtil,
-            'horizonDays': annualDaysHS,
-            'Horizon (Hari)': annualDaysHS,
-            'is_pure_bbm': isHsAllOil,
-            fuelAnalysis: sysFuelAnalysis,
-            'Nama Kapal': combinedVessel,
-            'Rute': combinedRute,
-            'Draft (m)': Math.max(rm['Draft (m)'] || 0, ...feederCombo.map(f => f['Draft (m)'] || 0)),
-            'Kapasitas Kapal (m3)': rm['Kapasitas Kapal (m3)'] || 0,
-            'Total Jarak (NM)': (rm['Total Jarak (NM)'] || 0) + feederCombo.reduce((acc, f) => acc + (f['Total Jarak (NM)'] || 0), 0),
-            'storage_per_location': combinedStoragePerLoc,
-            'storage_per_loc': combinedStoragePerLoc,
-            'selected_storage': hubStorageM3,
-            'selected_storage Total': hubStorageM3,
-            'storageTotalM3': Object.values(combinedStoragePerLoc).reduce((a, b) => a + b, 0),
-            'rent_cost': totalRent,
-            'port_cost': totalPort,
-            'lng_fuel_cost': totalFuel,
-            'total_fuel_cost': totalFuel,
-            'winningStrategy': winningKey,
-            'strategyName': winnerName,
-            'strategyComparison': systemStrategyComparison,
-            'method': 'hub-spoke',
-            'Terminal CAPEX (USD)': rm['Terminal CAPEX (USD)'] || 0,
-            'Terminal Jetty CAPEX (USD)': rm['Terminal Jetty CAPEX (USD)'] || 0,
-            'Terminal Trestle CAPEX (USD)': rm['Terminal Trestle CAPEX (USD)'] || 0,
-            'Jetty CAPEX (USD)': allHsVessels.reduce((acc, v) => acc + Number(v['Jetty CAPEX (USD)'] || 0), 0),
-            'Trestle CAPEX (USD)': allHsVessels.reduce((acc, v) => acc + Number(v['Trestle CAPEX (USD)'] || 0), 0),
-            capex_jetty_terminal: rm.capex_jetty_terminal || 0,
-            capex_trestle_terminal: rm.capex_trestle_terminal || 0,
-            isCustomTerminal: rm.isCustomTerminal,
-            terminalPolicy: rm.terminalPolicy,
-          };
-
-          for (const [k, v] of Object.entries(rm)) row[`M_${k}`] = v;
-          for (let fi = 0; fi < numFeeders; fi++) {
-            for (const [k, v] of Object.entries(feederCombo[fi])) row[`F${fi + 1}_${k}`] = v;
-            row[`F${fi + 1}_Spokes`] = partition[fi].join(', ');
-          }
-
-          if (Array.isArray(rm.routeLegs)) {
-            rm.routeLegs = rm.routeLegs.map(leg => {
-              if (!Array.isArray(leg.waypoints) || leg.waypoints.length === 0) return leg;
-              const newWps = [...leg.waypoints];
-              const oBerth = rm.berthData?.[leg.origin];
-              const dBerth = rm.berthData?.[leg.dest];
-              if (oBerth && (oBerth.berthLat != null || oBerth.lat != null)) {
-                newWps[0] = [oBerth.berthLat ?? oBerth.lat, oBerth.berthLon ?? oBerth.lon];
-              }
-              if (dBerth && (dBerth.berthLat != null || dBerth.lat != null)) {
-                newWps[newWps.length - 1] = [dBerth.berthLat ?? dBerth.lat, dBerth.berthLon ?? dBerth.lon];
-              }
-              return { ...leg, waypoints: newWps };
-            });
-          }
-          row['M_routeLegs'] = rm.routeLegs || [];
-          for (let fi = 0; fi < numFeeders; fi++) {
-            row[`F${fi + 1}_routeLegs`] = feederCombo[fi].routeLegs || [];
-          }
-
-          // ── KONSOLIDASI TITIK SANDAR (BERTH & JETTY) TUNGGAL DI HUB ──
-          // Hub jetty mengikuti kapal dengan draft terbesar (Mother Vessel)
-          const hubLoc = hub;
-          const motherHubBerth = rm.berthData?.[hubLoc];
-
-          // Buat wadah berthData gabungan
-          const unifiedBerthData = {};
-          if (rm.berthData) {
-            for (const [k, v] of Object.entries(rm.berthData)) {
-              unifiedBerthData[k] = { ...v };
-            }
-          }
-
-          // Sinkronisasi Feeder agar menggunakan titik jetty Hub milik Mother (draft terbesar)
-          for (let fi = 0; fi < numFeeders; fi++) {
-            const fRow = feederCombo[fi];
-            if (motherHubBerth) {
-              if (!fRow.berthData) fRow.berthData = {};
-              fRow.berthData[hubLoc] = { ...motherHubBerth };
-
-              // Sesuaikan waypoints rute Feeder agar titik awal/akhir di Hub persis di titik Mother
-              const hubPt = [motherHubBerth.berthLat, motherHubBerth.berthLon];
-              if (Array.isArray(fRow.waypoints) && fRow.waypoints.length > 0) {
-                fRow.waypoints = [...fRow.waypoints];
-                fRow.waypoints[0] = hubPt;
-                if (fRow.waypoints.length > 1) {
-                  const lastPt = fRow.waypoints[fRow.waypoints.length - 1];
-                  const distLastToHub = Math.hypot(lastPt[0] - hubPt[0], lastPt[1] - hubPt[1]);
-                  if (distLastToHub < 0.2) {
-                    fRow.waypoints[fRow.waypoints.length - 1] = hubPt;
-                  }
-                }
-              }
-
-              if (Array.isArray(fRow.routeLegs)) {
-                fRow.routeLegs = fRow.routeLegs.map(leg => {
-                  if (!Array.isArray(leg.waypoints) || leg.waypoints.length === 0) return leg;
-                  const newWps = [...leg.waypoints];
-                  const oBerth = (leg.origin === hubLoc) ? motherHubBerth : fRow.berthData?.[leg.origin];
-                  const dBerth = (leg.dest === hubLoc) ? motherHubBerth : fRow.berthData?.[leg.dest];
-                  if (oBerth && (oBerth.berthLat != null || oBerth.lat != null)) {
-                    newWps[0] = [oBerth.berthLat ?? oBerth.lat, oBerth.berthLon ?? oBerth.lon];
-                  }
-                  if (dBerth && (dBerth.berthLat != null || dBerth.lat != null)) {
-                    newWps[newWps.length - 1] = [dBerth.berthLat ?? dBerth.lat, dBerth.berthLon ?? dBerth.lon];
-                  }
-                  return { ...leg, waypoints: newWps };
-                });
+            for (const rm of motherSlimRows) {
+              globalScenarioId += 1;
+              const builtCombo = buildHubSpokeComboRow({
+                rm,
+                feederCombo,
+                partition,
+                hub,
+                terminal,
+                numFeeders,
+                totCluster,
+                horizonDays,
+                Pyears,
+                params,
+                globalScenarioId,
+              });
+              total.push({ ...builtCombo, partition, hub });
+              recordFleetChampion(hsFleetChampionMap, builtCombo.row, { isHubSpoke: true });
+              if (total.length >= 60) {
+                total.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
+                total.length = 25;
               }
             }
-
-            // Masukkan berth Spoke dari Feeder ke unifiedBerthData
-            if (fRow.berthData) {
-              for (const [locName, bData] of Object.entries(fRow.berthData)) {
-                if (locName !== hubLoc && !unifiedBerthData[locName]) {
-                  unifiedBerthData[locName] = { ...bData };
-                }
-              }
-            }
-
-            row[`F${fi + 1}_berthData`] = fRow.berthData;
-            row[`F${fi + 1}_waypoints`] = fRow.waypoints;
-            row[`F${fi + 1}_routeLegs`] = fRow.routeLegs;
           }
-
-          if (motherHubBerth) {
-            unifiedBerthData[hubLoc] = { ...motherHubBerth };
-          }
-          row['berthData'] = unifiedBerthData;
-          row['M_berthData'] = rm.berthData;
-
-          // Agregasi Port Stay Summary untuk Sistem Hub & Spoke
-          const totPortH = parseFloat(((rm.portStaySummary?.totalPortStayHours || 0) + feederCombo.reduce((acc, f) => acc + (f.portStaySummary?.totalPortStayHours || 0), 0)).toFixed(3));
-          const totSailH = parseFloat(((rm.portStaySummary?.sailingHours || 0) + feederCombo.reduce((acc, f) => acc + (f.portStaySummary?.sailingHours || 0), 0)).toFixed(3));
-          const totRotH = parseFloat((totPortH + totSailH).toFixed(3));
-          const totRtdD = parseFloat((totRotH / 24).toFixed(3));
-
-          row.portStaySummary = {
-            totalPortStayHours: totPortH,
-            sailingHours: totSailH,
-            totalRotationHours: totRotH,
-            rtdDays: totRtdD,
-            vesselSizeClass: rm.portStaySummary?.vesselSizeClass || 'kecil',
-            mother: rm.portStaySummary,
-            feeders: feederCombo.map((f, idx) => ({ feederIndex: idx + 1, ...f.portStaySummary })),
-          };
-          row.portCallsBreakdown = [
-            ...(rm.portCallsBreakdown || []).map(p => ({ ...p, roleDetail: 'Mother Vessel' })),
-            ...feederCombo.flatMap((f, idx) => (f.portCallsBreakdown || []).map(p => ({ ...p, roleDetail: `Feeder Vessel ${idx + 1}` }))),
-          ];
-          row.portCostBreakdown = [
-            ...(rm.portCostBreakdown ? [{ role: `Mother (${rm['Nama Kapal']})`, ...rm.portCostBreakdown }] : []),
-            ...feederCombo.map((f, idx) => (f.portCostBreakdown ? { role: `Feeder ${idx + 1} (${f['Nama Kapal']})`, ...f.portCostBreakdown } : null)).filter(Boolean),
-          ];
-          row.facilityCostBreakdown = {
-            capexDarat: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.capexDarat || 0), 0),
-            capexLautSpoke: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.capexLautSpoke || 0), 0),
-            capexTerminal: Number(rm.facilityCostBreakdown?.capexTerminal || 0),
-            opexDarat3Pct: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.opexDarat3Pct || 0), 0),
-            opexLaut5Pct: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.opexLaut5Pct || 0), 0),
-            opexTerminal5Pct: Number(rm.facilityCostBreakdown?.opexTerminal5Pct || 0),
-            opexAnnualized365: Math.round(activeSysOpex * (365 / Math.max(1, horizonDays))),
-          };
-          row.totalPortStayHours = totPortH;
-          row.sailingHours = totSailH;
-          row.totalRotationHours = totRotH;
-          row.rtdDays = totRtdD;
-          row.RTD = totRtdD;
-          row['RTD (Hari)'] = totRtdD;
-
-          // Agregasi Fuel Analysis & Dual Unit Cost untuk Sistem Hub & Spoke
-          sysFuelAnalysis.mother = rm.fuelAnalysis;
-          sysFuelAnalysis.feeders = feederCombo.map((f, idx) => ({ feederIndex: idx + 1, ...f.fuelAnalysis }));
-          row.fuelAnalysis = sysFuelAnalysis;
-          row['Logistics Cost (USD/MMBTU)'] = sysLogisticsCost;
-          row['Delivered Cost (USD/MMBTU)'] = sysDeliveredCost;
-          row['Fleet Required (Integer)'] = totFleetReq;
-
-          total.push({ row, feederCombo, rm, partition });
-          recordFleetChampion(hsFleetChampionMap, row, { isHubSpoke: true });
-          if (total.length >= 60) {
-            total.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
-            total.length = 25;
-          }
-        }
-      }
         }
       }
 
@@ -5799,6 +7573,89 @@ async function runHubSpokeNVesselModelRisk(input) {
   total.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
   const top20 = total.slice(0, 20);
 
+  // Re-hydrate detail spasial (waypoints, corridor, berthData) & auditTrail HANYA untuk Top 20 pemenang
+  if (top20.length > 0) {
+    updateJobProgress({
+      stage: 'finalizing_winners',
+      percent: 85,
+      message: `Menyusun detail audit & jalur laut Top ${top20.length} pemenang Hub & Spoke...`,
+      detail: 'Memuat ulang geometri & audit trail khusus kandidat teratas',
+    });
+    const vesselByName = new Map((vessels || []).map(v => [v.name, v]));
+    const rehydrateCache = new Map();
+    const sharedRehydrateJettyMem = new Map();
+    const sharedRehydrateDeadDrafts = new Map();
+    const rehydrateParams = params?.originTerminal ? params : { ...params, originTerminal: terminal };
+    const baseRehydrateInput = {
+      routes, oru, params: rehydrateParams, inflationFactor, riskDB, geoMap,
+      spatialDistances, spatialWaypointsMap, weatherCacheByZone, maxJettyM,
+    };
+    const rehydrateFeederLookAhead = { lookAheadTarget: Math.max(6, numFeeders * 2), lookAheadMaxGap: 12 };
+
+    for (let idx = 0; idx < top20.length; idx++) {
+      const item = top20[idx];
+      const itemHub = item.hub || item.row?.['Skenario Hub'];
+      const hydratedRm = await rehydrateSubsetRowForWinner({
+        slimRow: item.rm,
+        subset: itemHub ? [itemHub] : [],
+        terminalLoc: terminal,
+        demandBBTUD: itemHub ? { [itemHub]: totCluster } : {},
+        vesselByName,
+        runnerFn: runSupplyChainModelRisk,
+        baseInput: baseRehydrateInput,
+        numVessels: 1,
+        isFeeder: false,
+        method: 'milk-run',
+        jettyMemCache: sharedRehydrateJettyMem,
+        deadJettyDrafts: sharedRehydrateDeadDrafts,
+        lookAheadOpts: { lookAheadTarget: 6, lookAheadMaxGap: 12 },
+        rehydrateCache,
+      });
+
+      const hydratedFeeders = [];
+      for (let fi = 0; fi < numFeeders; fi++) {
+        const f = item.feederCombo[fi];
+        const subset = (Array.isArray(item.partition?.[fi]) && item.partition[fi].length > 0)
+          ? item.partition[fi]
+          : String(item.row?.[`F${fi + 1}_Spokes`] || f?.['Spokes'] || '').split(',').map(s => s.trim()).filter(Boolean);
+        hydratedFeeders.push(await rehydrateSubsetRowForWinner({
+          slimRow: f,
+          subset,
+          terminalLoc: itemHub,
+          demandBBTUD,
+          vesselByName,
+          runnerFn: runSupplyChainModelRisk,
+          baseInput: baseRehydrateInput,
+          numVessels: numFeeders,
+          isFeeder: true,
+          method: 'milk-run',
+          jettyMemCache: sharedRehydrateJettyMem,
+          deadJettyDrafts: sharedRehydrateDeadDrafts,
+          lookAheadOpts: rehydrateFeederLookAhead,
+          rehydrateCache,
+        }));
+      }
+
+      const rebuilt = buildHubSpokeComboRow({
+        rm: hydratedRm,
+        feederCombo: hydratedFeeders,
+        partition: item.partition,
+        hub: itemHub,
+        terminal,
+        numFeeders,
+        totCluster,
+        horizonDays,
+        Pyears,
+        params,
+        globalScenarioId: idx + 1,
+      });
+      item.rm = rebuilt.rm;
+      item.feederCombo = rebuilt.feederCombo;
+      item.row = rebuilt.row;
+      item.row['No. Skenario'] = idx + 1;
+    }
+  }
+
   // Re-number scenarios sequentially
   top20.forEach((t, idx) => { t.row['No. Skenario'] = idx + 1; });
 
@@ -5808,7 +7665,7 @@ async function runHubSpokeNVesselModelRisk(input) {
   for (const { row, feederCombo, rm } of top20) {
     result.rankings.push(row); // PENTING: Untuk dibaca oleh sidebar UI Frontend!
     result.system.push(row);
-    
+
     const mRow = { 'No. Skenario': row['No. Skenario'], 'Skenario Hub': row['Skenario Hub'] };
     for (const [k, v] of Object.entries(rm)) mRow[k] = v;
     result.mother.push(mRow);
@@ -5881,13 +7738,25 @@ async function runSensitivityAnalysis(baseInput, testVars, variations) {
 }
 
 module.exports = {
-  solveExactOptimalRoutesForVessel,
   runSupplyChainModel,
   runTwoVesselProbabilityModel,
   normalizeRiskSelections,
+  filterRiskSelectionsForWeather,
   buildRiskDB,
   buildRiskSelectionSummary,
   RISK_SECTION_DETAILS,
+  resolveHorizonDays,
+  resolveRawHorizonDays,
+  resolveCalendarYearDays,
+  resolveHorizonMeta,
+  isLeapYear,
+  resolveShoreTankGrossRatio,
+  resolveEngineLngContext,
+  computeVesselCargoEnvelope,
+  evaluateVesselReliefCharter,
+  evaluateStrategyCAndWinner,
+  buildMaintenanceScheduleMeta,
+  buildCrfComparativeSummary,
   runSupplyChainModelRisk,
   runTwoVesselProbabilityModelRisk,
   runHubSpokeSingleModel,

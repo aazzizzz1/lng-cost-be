@@ -104,7 +104,9 @@ async function runLayer3(ctx) {
   const CRF = crf(A.finance.rate, A.finance.years);
   const { layer1, layer2, stops, vessels, profiler, params = {}, withPlayback = true } = ctx;
   const fuelPrice = params.fuelUsdPerTon ?? A.fuelUsdPerTon;
-  const annualM3 = stops.reduce((s, x) => s + (x.demandBbtud * 1000 * 365) / A.lngEnergyMmbtuPerM3, 0);
+  // Basis energi per-terminal (GIIGNL, sama dengan engine Layer 1); fallback ke ASSUMPTIONS bila terminal tak dikenal.
+  const mmbtuPerM3 = Number(ctx.lngEnergyMmbtuPerM3) > 0 ? Number(ctx.lngEnergyMmbtuPerM3) : A.lngEnergyMmbtuPerM3;
+  const annualM3 = stops.reduce((s, x) => s + (x.demandBbtud * 1000 * 365) / mmbtuPerM3, 0);
   const energy = stops.reduce((s, x) => s + x.demandBbtud * 1000 * 365, 0);
   const env = { annualM3, energy, fuelPrice, vessels };
 

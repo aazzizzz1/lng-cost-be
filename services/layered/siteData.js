@@ -2,6 +2,7 @@
 // Akses konfigurasi model layered. Semua nilai berasal dari PostgreSQL (dirakit configStore.getConfigSnapshot dari tabel Prisma)
 // dan dipasang per-permintaan lewat withConfig (AsyncLocalStorage); tidak ada nilai bawaan/JSON di kode.
 const { AsyncLocalStorage } = require('async_hooks');
+const { mmbtuPerM3For } = require('../../utils/lngEnergyHelper');
 const configContext = new AsyncLocalStorage();
 
 const currentConfig = () => {
@@ -23,6 +24,8 @@ module.exports = {
   get ONSHORE_PIPE_CURVE() { return currentConfig().ONSHORE_PIPE_CURVE; },
   get REGAS_PUMP_CAPEX() { return currentConfig().REGAS_PUMP_CAPEX; },
   get ASSUMPTIONS() { return currentConfig().ASSUMPTIONS; },
+  // Energy density per-terminal (GIIGNL, basis SAMA dengan engine Layer 1); fallback ke ASSUMPTIONS bila terminal tak dikenal.
+  lngEnergyMmbtuPerM3For(terminalOrName) { return mmbtuPerM3For(terminalOrName, currentConfig().ASSUMPTIONS.lngEnergyMmbtuPerM3); },
   get TOM_LIMITS() { return currentConfig().TOM_LIMITS; },
   get EMISSION() { return currentConfig().EMISSION; },
   get CLASSIFICATION() { return currentConfig().CLASSIFICATION; },

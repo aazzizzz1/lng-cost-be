@@ -1,4 +1,46 @@
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+// Provenance Layer 1 (selaras Code Layer 1 Rev.9.2.x). Dimasukkan ke runKey agar
+// hasil lama di SupplyChainRun tidak dipakai ulang saat versi engine/DB berubah.
+const SUPPLYCHAIN_LAYER1_ENGINE_VERSION = 'layer1-rev9.2.1-20261215';
+const SUPPLYCHAIN_FUEL_ENGINE_VERSION = 'BBM Engine V2';
+const SUPPLYCHAIN_SEARCH_SPACE_POLICY = 'Best-Found Feasible Solution (Beam Search + Exact Held-Karp TSP)';
+
+// Checksum master-DB disesuaikan dengan layout lng-cost-be: sumber kebenaran Layer 1
+// ada di prisma/seedData/layer1/*.json (di-seed ke PostgreSQL) + utils/lngEnergyHelper.js.
+// Nilai ini TIDAK akan sama dengan checksum Code Layer 1 (path/berkas berbeda) — murni jejak provenance,
+// tidak mempengaruhi hasil komputasi Layer 1.
+function computeMasterDbChecksum() {
+  const backendRoot = path.resolve(__dirname, '..');
+  const seedDir = path.join(backendRoot, 'prisma', 'seedData', 'layer1');
+  const targetFiles = [];
+  if (fs.existsSync(seedDir)) {
+    const seedFiles = fs.readdirSync(seedDir)
+      .filter((name) => name.endsWith('.json'))
+      .sort();
+    for (const name of seedFiles) {
+      targetFiles.push(path.join(seedDir, name));
+    }
+  }
+  const helperFile = path.join(backendRoot, 'utils', 'lngEnergyHelper.js');
+  if (fs.existsSync(helperFile)) {
+    targetFiles.push(helperFile);
+  }
+  const hash = crypto.createHash('sha256');
+  hash.update(`files:${targetFiles.length}|`);
+  for (const filePath of targetFiles) {
+    const rel = path.relative(backendRoot, filePath).replace(/\\/g, '/');
+    hash.update(rel);
+    hash.update('\0');
+    hash.update(fs.readFileSync(filePath));
+    hash.update('\0');
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
+const MASTER_DB_CHECKSUM = computeMasterDbChecksum();
 
 function stableStringify(obj) {
   if (obj === null || typeof obj !== 'object') return JSON.stringify(obj);
@@ -265,8 +307,10 @@ function validateSupplyChainInput(req, res, next) {
   const rawMaxJetty = b.maxJettyM ?? b.params?.maxJettyM;
   const rawBathy = b.bathyEngine || b.params?.bathyEngine;
 
-  // canonical body for hashing
+  // canonical body for hashing (sertakan engineVersion + dbChecksum untuk provenance Layer 1)
   const canonical = stableStringify({
+    engineVersion: SUPPLYCHAIN_LAYER1_ENGINE_VERSION,
+    dbChecksum: MASTER_DB_CHECKSUM,
     terminals: [...terminals].sort(),
     terminal_primary: primaryTerminal,
     locations: [...normLocations].sort(),
@@ -350,4 +394,11 @@ function validateSupplyChainInput(req, res, next) {
   next();
 }
 
-module.exports = { validateSupplyChainInput };
+module.exports = {
+  validateSupplyChainInput,
+  SUPPLYCHAIN_LAYER1_ENGINE_VERSION,
+  SUPPLYCHAIN_FUEL_ENGINE_VERSION,
+  SUPPLYCHAIN_SEARCH_SPACE_POLICY,
+  MASTER_DB_CHECKSUM,
+  computeMasterDbChecksum,
+};

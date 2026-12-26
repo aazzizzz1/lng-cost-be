@@ -18,6 +18,8 @@ async function runLayer1(ctx) {
   const CRF = crf(A.finance.rate, A.finance.years);
   const MAX_INTERVAL_DAYS = S.OPERATIONS.maxDeliveryIntervalDays;
   const { source, stops, vessels, allVessels = vessels, profiler, fc, topK = 5, orfCapexByStop = {}, orfDetailByStop = {}, overrides = {}, topologyMode = 'hybrid' } = ctx;
+  // Basis energi per-terminal (GIIGNL, sama dengan engine Layer 1); fallback ke ASSUMPTIONS bila terminal tak dikenal.
+  const mmbtuPerM3 = Number(ctx.lngEnergyMmbtuPerM3) > 0 ? Number(ctx.lngEnergyMmbtuPerM3) : A.lngEnergyMmbtuPerM3;
   const p = shipParams(ctx.params || {});
   const n = stops.length;
   if (!n || n > 10) throw new Error('Layer 1 supports 1..10 demand points');
@@ -35,7 +37,7 @@ async function runLayer1(ctx) {
   const dm = pts.map((a) => pts.map((b) => (a === b ? 0 : haversineNm(a.latitude, a.longitude, b.latitude, b.longitude) * A.circuity)));
   profiler.set('odPairs', pts.length * (pts.length - 1) / 2);
 
-  const dailyM3 = stops.map((s) => bbtudToDailyM3(s.demandBbtud));
+  const dailyM3 = stops.map((s) => (s.demandBbtud * 1000) / mmbtuPerM3);
   const annualM3 = dailyM3.map((d) => d * 365);
   const mmscfd = stops.map((s) => bbtudToMmscfd(s.demandBbtud, ctx.heatingValue));
 
@@ -220,7 +222,7 @@ async function runLayer1(ctx) {
     const terminals = res.parts.flatMap((pt) => pt.info.terminals);
     const capex = terminals.reduce((s, t) => s + t.capexUsd, 0) + res.parts.reduce((s, pt) => s + (pt.info.ship.capexUsd || 0) + (pt.info.feederShip ? pt.info.feederShip.capexUsd : 0), 0);
     const annual = res.cost;
-    const energy = annualM3.reduce((a, b) => a + b, 0) * A.lngEnergyMmbtuPerM3;
+    const energy = annualM3.reduce((a, b) => a + b, 0) * mmbtuPerM3;
     return {
       label, annualUsd: annual, capexUsd: capex, opexUsdYr: annual - capex * CRF, lcosUsdPerMmbtu: annual / energy,
       clusters: res.parts.map((pt) => ({

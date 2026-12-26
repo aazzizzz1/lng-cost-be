@@ -81,8 +81,10 @@ async function prepare(body, profiler) {
     ownership: params.ownership, fuelUsdPerTon: params.fuelUsdPerTon ?? undefined,
     analysisYear: params.analysisYear, inflationRate: params.inflationRate,
   };
+  // Energy density per-terminal (GIIGNL) — basis energi tunggal untuk semua layer, sama dengan engine Layer 1.
+  const lngEnergyMmbtuPerM3 = S.lngEnergyMmbtuPerM3For(ctx.source?.name);
   return { params, ctx: {
-    ...ctx, fc, profiler, params: shipOver, topK: params.topK, topologyMode: params.topologyMode, overrides: params.overrides, rasterStride: params.rasterStride, pool: getPool(),
+    ...ctx, fc, profiler, params: shipOver, topK: params.topK, topologyMode: params.topologyMode, overrides: params.overrides, rasterStride: params.rasterStride, pool: getPool(), lngEnergyMmbtuPerM3,
     // Layer 2: target service level (bawaan 90 %), panjang time horizon (hari) dan opsi TOM Rev.03.1 → runLayer2
     serviceLevelTarget: params.serviceLevelTarget, horizonDays: params.horizonDays, tomOptions: params.tomOptions, pairCompatibility: params.pairCompatibility,
     vwrmPolicy: params.vwrmPolicy, l1Params: params.l1Params, layer2InitialFillPct: params.layer2InitialFillPct,

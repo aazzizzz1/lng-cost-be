@@ -274,7 +274,7 @@ async function layer1Inner(body, snap) {
     const siteCosts = new Map();
     for (const { loc, site, history, historyNote, forecast } of detections) {
       const bbtud = demandOf(loc.name);
-      const dailyM3 = (bbtud * 1000) / S.ASSUMPTIONS.lngEnergyMmbtuPerM3;
+      const dailyM3 = (bbtud * 1000) / S.lngEnergyMmbtuPerM3For(scope.terminal?.name);
       const mmscfd = (bbtud * 1000) / hv;
       const analysisYear = ctxYear.analysisYear ?? new Date().getFullYear();
       const orf = refCurves.oruOrfCapexUsd(ref, mmscfd, { idrPerUsd: fx, analysisYear, inflation: ctxYear.inflationRate ?? 0.03 });

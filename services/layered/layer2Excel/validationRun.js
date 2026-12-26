@@ -48,8 +48,10 @@ function buildConfig(inp, weather) {
   }));
   const legNm = (inp.leg_nm || []).map((x) => num(x, 0));
   const terminal = { name: locs[0].name, lat: locs[0].lat, lon: locs[0].lon, siteLevel: locs[0].siteLevel, siteCurrentMs: locs[0].currentMs, qShoreM3h: locs[0].qShore || undefined };
+  // Basis energi per-terminal yang dipakai saat snapshot dibuat (GIIGNL, sama dengan engine); fallback 24,04.
+  const m3PerBbtud = num(inp.lng_mmbtu_per_m3, 0) > 0 ? 1000 / num(inp.lng_mmbtu_per_m3, 24.04) : LNG_M3_PER_BBTUD_DAY;
   const stops = locs.slice(1, K + 1).map((l, k) => {
-    const demandM3Day = l.demandBbtud * LNG_M3_PER_BBTUD_DAY;
+    const demandM3Day = l.demandBbtud * m3PerBbtud;
     return { name: l.name, lat: l.lat, lon: l.lon, demandM3Day, tankCapM3: l.tankCapM3, heelM3: l.tankCapM3 * params.unpumpable_pct, initialM3: l.tankCapM3 * l.initPct, siteLevel: l.siteLevel, siteCurrentMs: l.currentMs, rc: l.rc, qShoreM3h: l.qShore || undefined, _idx: k + 1 };
   });
   const order = [locs[0], ...locs.slice(1, K + 1), locs[0]];

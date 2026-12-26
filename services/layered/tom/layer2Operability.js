@@ -5,6 +5,7 @@
  * menambah kelayakan operasional sepanjang time horizon pengguna dan tabel komparasi L1 → L2.
  */
 const { simulateHorizon, resolveHorizon, LNG_M3_PER_BBTUD_DAY } = require('./horizonSimulator');
+const { mmbtuPerM3For } = require('../../../utils/lngEnergyHelper');
 const { createWeatherProvider, buildStressStorms } = require('./weatherProvider');
 const { loadVwrmLimits, nmBetween } = require('./vwrmEngine');
 const { buildComparison } = require('./layerComparison');
@@ -176,6 +177,9 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
   if (!terminalLoc || !stopLocs.length || [terminalLoc, ...stopLocs].some((l) => !Number.isFinite(l.latitude) || !Number.isFinite(l.longitude))) {
     throw Object.assign(new Error('Layer 2 operability memerlukan koordinat terminal dan seluruh lokasi penerima'), { statusCode: 422 });
   }
+  // Basis energi per-terminal (GIIGNL, SAMA dengan engine Layer 1). Fallback ke 1000/LNG_M3_PER_BBTUD_DAY (24,04)
+  // hanya bila terminal tak terdaftar di peta properti LNG (perilaku lama dipertahankan untuk terminal tak dikenal).
+  const runMmbtuPerM3 = mmbtuPerM3For(terminalLoc.name, 1000 / LNG_M3_PER_BBTUD_DAY);
   const cp2 = l1.criticalPoints?.cp2_site?.sites || [];
   const plan = new Map((l1.infraPlan || []).map((x) => [x.name, x]));
   const vwrmLimits = await loadVwrmLimits(prisma);
@@ -250,7 +254,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       const pl = plan.get(l.name) || {};
       const site = cp2.find((s) => s.name === l.name);
       const rcRow = site?.levels?.find((x) => x.level === pl.level)?.rcs?.find((x) => x.rc === pl.rc);
-      const demandM3Day = (Number(base.demand?.[l.name]) || 0) * LNG_M3_PER_BBTUD_DAY;
+      const demandM3Day = (Number(base.demand?.[l.name]) || 0) * 1000 / runMmbtuPerM3;
       const cover = topology === 'point-to-point' ? nominalCycleDays * stopLocs.length / Math.max(1, Number(base.numVessels) || 1) : nominalCycleDays;
       const userTank = Number(opts.tankCapacityM3ByLoc[l.name]);
       const tankCapM3 = userTank > 0 ? userTank : (rcRow?.storageM3 > 0 ? rcRow.storageM3 : Math.max(3 * demandM3Day, demandM3Day * cover * (Number(p.gross_storage_pct) || 1.1)) + demandM3Day);
@@ -318,7 +322,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       const why = [];
       for (const pt of parts) {
         try {
-          const snap = require('../layer2Excel/snapshot').buildSnapshot({ vName, vessel, fleetSize: pt.fleet, topology, common: pt.common, out, opts, horizon, p2p: pt.p2p,
+          const snap = require('../layer2Excel/snapshot').buildSnapshot({ vName, vessel, fleetSize: pt.fleet, topology, common: pt.common, out, opts, horizon, p2p: pt.p2p, mmbtuPerM3: runMmbtuPerM3,
             wxFactory: () => createWeatherProvider({ startDate: horizon.startDate, seed: `${runKey}`, window, series, monthlyHs }) });
           if (snap.unsupported) why.push(snap.unsupported); else { log.attachExcel(pt.key, snap); out.excelKeys.push(pt.key); }
         } catch (e) { why.push(`snapshot gagal: ${e.message}`); log.warn(`snapshot Excel ${pt.key} gagal: ${e.message}`); }
@@ -331,7 +335,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     if (onProgress) onProgress({ index: i + 1, total: shortlist.length, vessel: vName, pass: out.sim?.pass });
   }
 
-  const comparison = buildComparison(candidates, opts.serviceLevelTarget, require('./layer2Cost').ratesFromParams(p));
+  const comparison = buildComparison(candidates, opts.serviceLevelTarget, require('./layer2Cost').ratesFromParams(p), runMmbtuPerM3);
   // L2-16: peringkat memakai biaya AKTUAL; seri dipecah oleh skor disrupsi (kandidat paling sedikit gangguan diunggulkan).
   const passing = comparison.filter((r) => r.l2.status === 'LOLOS L2').sort((a, b) =>
     ((a.l2.costUsdMmbtuActual ?? a.l2.costUsdMmbtuIndicative ?? Infinity) - (b.l2.costUsdMmbtuActual ?? b.l2.costUsdMmbtuIndicative ?? Infinity))

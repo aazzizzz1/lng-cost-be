@@ -7,6 +7,8 @@
  * 2. Objek data terstruktur (auditTrail) untuk dikirim ke frontend dan diekspor ke Excel (.xlsx).
  */
 
+const { getLngEnergyFactors } = require('../utils/lngEnergyHelper');
+
 function formatAuditBox(title, lines) {
   const width = 110;
   const border = '═'.repeat(width);
@@ -38,6 +40,7 @@ function recordAndPrintAuditTrail(ctx) {
     route,
     fullRoute,
     isP2P = false,
+    silentConsole = false,
     terminal,
     selectedLocations,
     demandBBTUD = {},
@@ -86,13 +89,15 @@ function recordAndPrintAuditTrail(ctx) {
     cost_pilot_mdo = 0,
     fuel_mdo_pure_ton = 0,
     cost_mdo_pure = 0,
-    hargaBBM = 543,
-    hargaLNG = 350,
+    hargaBBM = 1198,
+    hargaLNG = 656,
     scfFactor = 1.15,
     sailingDaysLaden = 0,
     sailingDaysBallast = 0,
     port_cost = 0,
     rent_cost = 0,
+    relief_charter_cost = 0,
+    reliefCharterInfo = null,
     op_locs = 0,
     op_term = 0,
     total_opex = 0,
@@ -109,9 +114,33 @@ function recordAndPrintAuditTrail(ctx) {
     terminalOpexSurchargePerTrip = 0,
     activeFuelRes = null,
     vesselLosses = null,
+    ghvBtuScf: passedGhvBtuScf = null,
+    mmbtuPerM3: passedMmbtuPerM3 = null,
   } = ctx;
 
-  const hv = Number(params.heating_value) || 1050;
+  let hv = (params.heating_value != null && Number(params.heating_value) > 0)
+    ? Number(params.heating_value)
+    : (Number(passedGhvBtuScf) > 0 ? Number(passedGhvBtuScf) : null);
+  let resolvedEdM3 = Number(passedMmbtuPerM3) > 0 ? Number(passedMmbtuPerM3) : null;
+  const hvCandidates = [
+    params?.lngProperties?.[terminal],
+    params?.lngProperties,
+    params?.originTerminal,
+    terminal,
+    termMaster?.terminalName,
+  ];
+  for (const cand of hvCandidates) {
+    if (!cand) continue;
+    try {
+      const ef = getLngEnergyFactors(cand);
+      if (!(hv > 0) && ef?.ghvBtuScf > 0) hv = ef.ghvBtuScf;
+      if (!(resolvedEdM3 > 0) && ef?.mmbtuPerM3 > 0) resolvedEdM3 = ef.mmbtuPerM3;
+      if (hv > 0 && resolvedEdM3 > 0) break;
+    } catch (_) { /* lanjut ke kandidat fallback */ }
+  }
+  const defaultFactors = getLngEnergyFactors('Badak NGL Bontang');
+  if (!(hv > 0)) hv = defaultFactors.ghvBtuScf;
+  if (!(resolvedEdM3 > 0)) resolvedEdM3 = defaultFactors.mmbtuPerM3;
   const fillingPct = Number(params.filling_pct) || 0.98;
   const grossStoragePct = Number(params.gross_storage_pct) || 1.10;
   const unpumpPct = Number(params.unpumpable_pct) || 0.05;
@@ -153,11 +182,11 @@ function recordAndPrintAuditTrail(ctx) {
     category: '1. Konversi Demand',
     parameter: 'Laju Kebutuhan Volume LNG Harian',
     formula: '(Demand_BBTUD × 1000) / Densitas_Energi_LNG',
-    substitution: `(${totDemandBBTUD.toFixed(3)} × 1000) / 24.04`,
+    substitution: `(${totDemandBBTUD.toFixed(3)} × 1000) / ${resolvedEdM3.toFixed(4)}`,
     result: demand_m3_day.toFixed(2),
     unit: 'm³/hari',
     status: 'Valid',
-    notes: 'Kandungan energi LNG standar = 24.04 MMBTU/m³'
+    notes: `Kandungan energi LNG dinamis terminal = ${resolvedEdM3.toFixed(4)} MMBTU/m³`
   });
 
   steps.push({
@@ -496,14 +525,34 @@ function recordAndPrintAuditTrail(ctx) {
   steps.push({
     stepNo: stepNo++,
     category: '8. Biaya (CAPEX/OPEX)',
-    parameter: 'Biaya Sewa Kapal Tahunan (Charter Hire)',
-    formula: 'Tarif_Sewa_Harian × 365 Hari × Inflasi',
-    substitution: `USD ${vessel.rentPerDayUSD || 0} × 365 × Faktor_Inflasi`,
+    parameter: `Biaya Sewa Kapal Tahunan (${periodLabel}) (Charter Hire)`,
+    formula: `Tarif_Sewa_Harian × ${horizonDays} Hari × Inflasi`,
+    substitution: `USD ${vessel.rentPerDayUSD || 0} × ${horizonDays} × Faktor_Inflasi`,
     result: rent_cost.toFixed(2),
-    unit: 'USD/tahun',
+    unit: periodUnit,
     status: 'Valid',
-    notes: 'Sewa kapal basis time-charter penuh 1 tahun'
+    notes: `Sewa kapal basis time-charter penuh ${horizonDays} hari`
   });
+
+  if (reliefCharterInfo && (relief_charter_cost > 0 || reliefCharterInfo.mode === 'relief_vessel')) {
+    steps.push({
+      stepNo: stepNo++,
+      category: '8. Biaya (CAPEX/OPEX)',
+      parameter: 'Biaya Sewa Kapal Pengganti (Relief Vessel / Spot Charter M11W2)',
+      formula: reliefCharterInfo.reliefApplied
+        ? `(Sewa_Periode / ${horizonDays}) × Maintenance_Days × Spot_Multiplier`
+        : 'Rp/USD 0 (Tangki cukup menahan batas heel 5% saat dry-dock)',
+      substitution: reliefCharterInfo.reliefApplied
+        ? `USD ${reliefCharterInfo.ratePerDayCOD?.toLocaleString()} × ${reliefCharterInfo.maintDays} hr × ${reliefCharterInfo.spotMultiplier}× (Trigger: ${reliefCharterInfo.triggerLocations?.join(', ') || '-'})`
+        : `Ketahanan aman terendah = ${reliefCharterInfo.minAutonomySafeDays ?? '-'} hr >= ${reliefCharterInfo.maintDays ?? 10} hr`,
+      result: Number(relief_charter_cost || 0).toFixed(2),
+      unit: periodUnit,
+      status: reliefCharterInfo.reliefApplied ? 'AKTIF (OPEX SPOT)' : 'TIDAK PERLU ($0)',
+      notes: reliefCharterInfo.reliefApplied
+        ? `Kapal pengganti setara/lebih besar menjaga stok di atas heel 5% selama M11W2 (masuk OPEX, bukan CAPEX)`
+        : 'Tangki darat eksisting sanggup menahan batas aman heel 5% selama maintenance'
+    });
+  }
 
   const faTrip = activeFuelRes?.fuelPerTrip || {};
   const fuelNeedTotalV2 = Number(faTrip.fuelNeedTotalTon ?? (fuel_voyage + fuel_ballast + fuel_berth));
@@ -604,7 +653,7 @@ function recordAndPrintAuditTrail(ctx) {
       unit: allowForcedV2 ? 'ton LNG/trip' : 'ton MDO/trip',
       status: 'Valid',
       notes: allowForcedV2
-        ? `Mode Forced LNG ON: kekurangan ${defLngV2.toFixed(2)} t dipasok kargo onboard (terefleksi pada Delivered Cost)`
+        ? `Mode Forced LNG ON: kekurangan ${defLngV2.toFixed(2)} t dipasok kargo onboard (terefleksi pada Logistics Cost)`
         : `Mode Forced LNG OFF: kekurangan ${defLngV2.toFixed(2)} t dipasok MDO eksternal (faktor SFC ${sfcFactorV2.toFixed(4)})`
     });
 
@@ -653,14 +702,18 @@ function recordAndPrintAuditTrail(ctx) {
     notes: 'Biaya tambat, labuh, dan jasa kepelabuhanan'
   });
 
-  const maintenanceFacilityCost = (op_locs + op_term) > 0 ? (op_locs + op_term) : Math.max(0, total_opex - (rent_cost + total_fuel_cost + port_cost));
+  const maintenanceFacilityCost = (op_locs + op_term) > 0 ? (op_locs + op_term) : Math.max(0, total_opex - (rent_cost + relief_charter_cost + total_fuel_cost + port_cost));
 
   steps.push({
     stepNo: stepNo++,
     category: '8. Biaya (CAPEX/OPEX)',
     parameter: `Total Biaya Operasional (${periodLabel}) (OPEX)`,
-    formula: 'Sewa_Kapal + Bahan_Bakar + Pelabuhan + Maintenance_Fasilitas',
-    substitution: `USD ${rent_cost.toLocaleString()} + USD ${total_fuel_cost.toLocaleString()} + USD ${port_cost.toLocaleString()} + USD ${maintenanceFacilityCost.toLocaleString()}`,
+    formula: relief_charter_cost > 0
+      ? 'Sewa_Kapal + Kapal_Pengganti + Bahan_Bakar + Pelabuhan + Maintenance_Fasilitas'
+      : 'Sewa_Kapal + Bahan_Bakar + Pelabuhan + Maintenance_Fasilitas',
+    substitution: relief_charter_cost > 0
+      ? `USD ${rent_cost.toLocaleString()} + USD ${relief_charter_cost.toLocaleString()} + USD ${total_fuel_cost.toLocaleString()} + USD ${port_cost.toLocaleString()} + USD ${maintenanceFacilityCost.toLocaleString()}`
+      : `USD ${rent_cost.toLocaleString()} + USD ${total_fuel_cost.toLocaleString()} + USD ${port_cost.toLocaleString()} + USD ${maintenanceFacilityCost.toLocaleString()}`,
     result: total_opex.toFixed(2),
     unit: periodUnit,
     status: 'Valid',
@@ -727,8 +780,8 @@ function recordAndPrintAuditTrail(ctx) {
     `RUTE LENGKAP    : ${fullRoute.join(' ➔ ')}`,
     '---',
     `1. KONVERSI DEMAND ENERGI & LNG:`,
-    `   • Total Gas     = ${totDemandMMSCFD.toFixed(2)} MMSCFD × (${hv}/1000) = ${totDemandBBTUD.toFixed(3)} BBTUD`,
-    `   • Volume Cair   = (${totDemandBBTUD.toFixed(3)} × 1000) / 24.04 = ${demand_m3_day.toFixed(2)} m³/hari (atau ${(demand_m3_day/8).toFixed(2)} m³/3-jam)`,
+    `   • Total Gas     = ${totDemandMMSCFD.toFixed(2)} MMSCFD × (${hv.toFixed(2)}/1000) = ${totDemandBBTUD.toFixed(3)} BBTUD`,
+    `   • Volume Cair   = (${totDemandBBTUD.toFixed(3)} × 1000) / ${resolvedEdM3.toFixed(4)} = ${demand_m3_day.toFixed(2)} m³/hari (atau ${(demand_m3_day/8).toFixed(2)} m³/3-jam)`,
     '---',
     `2. SPASIAL, CUACA & KECEPATAN:`,
     `   • Jarak Total   = ${totalDistance.toFixed(2)} NM (${legs.length} leg pelayaran)`,
@@ -788,7 +841,9 @@ function recordAndPrintAuditTrail(ctx) {
   );
 
   const terminalOutput = formatAuditBox(`DETAIL PERHITUNGAN AUDIT SUPPLY CHAIN: ${vessel.name}`, consoleLines);
-  console.log(terminalOutput);
+  if (!silentConsole) {
+    console.log(terminalOutput);
+  }
 
   return {
     steps,

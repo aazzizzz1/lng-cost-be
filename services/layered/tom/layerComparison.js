@@ -6,6 +6,9 @@
  */
 
 const { reconcileLayer2Cost } = require('./layer2Cost');
+const { LNG_M3_PER_BBTUD_DAY } = require('./horizonSimulator');
+// Fallback basis energi (dipakai hanya bila pemanggil tak memberi basis per-terminal): 1 m³ LNG ≡ ~24,04 MMBtu.
+const MMBTU_PER_M3_FALLBACK = 1000 / LNG_M3_PER_BBTUD_DAY;
 const pct = (v) => `${(v * 100).toFixed(1)}%`;
 
 /** L2-09: bila sim tidak lulus (keputusan tunggal) tapi diagnose tidak memuat FAIL (mis. compatibility HOLD), sintesis alasan FAIL untuk tampilan. */
@@ -66,7 +69,8 @@ function diagnose(sim, { engineDropped, engineReason, engineStatus, engineScenar
 /**
  * @param {Array} candidates  [{ vessel, l1: {rank, costUsdMmbtu, sc, topology, primary}, sim, engineDropped, engineReason }]
  */
-function buildComparison(candidates, target, costRates = {}) {
+function buildComparison(candidates, target, costRates = {}, mmbtuPerM3 = MMBTU_PER_M3_FALLBACK) {
+  const mmbtu = Number(mmbtuPerM3) > 0 ? Number(mmbtuPerM3) : MMBTU_PER_M3_FALLBACK;
   return candidates.map((c) => {
     const s = c.sim;
     const failures = s ? diagnose(s, { engineDropped: c.engineDropped, engineReason: c.engineReason, engineStatus: c.engineStatus, engineScenario: c.engineScenario, engineMethod: c.engineMethod, l1: c.l1, target }) : [{ code: 'L2-SIM-ERROR', layer: 'Simulasi', severity: 'FAIL', why: c.error || 'Simulasi gagal', how: 'Periksa data kapal/lokasi.' }];
@@ -94,7 +98,9 @@ function buildComparison(candidates, target, costRates = {}) {
         waitDepartureH: s.vwrm.delayDepartureH, contingencyH: s.vwrm.contingencyH || 0,
         copernicusPct: (() => { const b = s.weather?.stats?.bySource; if (!b) return null; const tot = Object.values(b).reduce((x, y) => x + y, 0) || 1; return +(Object.entries(b).filter(([k]) => k.startsWith('copernicus')).reduce((x, [, v]) => x + v, 0) / tot).toFixed(3); })(),
         // L2-16: rekonsiliasi biaya aktual (komponen + skor disrupsi). Indikatif tetap dipertahankan untuk kontinuitas.
-        ...(() => { const cst = reconcileLayer2Cost({ costL1UsdMmbtu: c.l1.costUsdMmbtu, fillRate: fill, sim: s, rates: costRates }); return { costUsdMmbtuIndicative: cst.costUsdMmbtuBase, costUsdMmbtuActual: cst.costUsdMmbtuActual, costBasis: cst.basis, costComponents: cst.components, disruptionScore: cst.disruptionScore }; })(),
+        // L2-16 fix: kirim energi tersalurkan (MMBtu, dari volume konsumsi sepanjang horizon) agar komponen biaya $
+        // (fuel/port/shortage) benar-benar masuk ke costUsdMmbtuActual bila tarif diisi; tanpa tarif, actual = base (no-op).
+        ...(() => { const energyServedMMBtu = (Number(s.energyBalanceM3?.consumed) || 0) * mmbtu; const cst = reconcileLayer2Cost({ costL1UsdMmbtu: c.l1.costUsdMmbtu, fillRate: fill, energyServedMMBtu, sim: s, rates: costRates }); return { costUsdMmbtuIndicative: cst.costUsdMmbtuBase, costUsdMmbtuActual: cst.costUsdMmbtuActual, costBasis: cst.basis, costComponents: cst.components, disruptionScore: cst.disruptionScore }; })(),
         // L2-15: resilience/recovery (dalam run + perbandingan nominal vs stress bila dijalankan)
         resilience: (() => { const bs = s.kpi, st = c.stress?.kpi; const base = { maxStockoutHours: s.resilience?.maxStockoutHours ?? bs.maxStockoutHours, recoveryHours: s.resilience?.recoveryHours ?? bs.recoveryHours }; if (!st) return base; return { ...base, stressServiceLevel: st.energyServiceLevel, resilienceLoss: +(bs.energyServiceLevel - st.energyServiceLevel).toFixed(4), resilienceIndex: bs.energyServiceLevel > 0 ? +(st.energyServiceLevel / bs.energyServiceLevel).toFixed(4) : null, deltaUnservedEnergyM3: Math.round((st.unservedEnergyM3 || 0) - (bs.unservedEnergyM3 || 0)), stressRecoveryHours: c.stress.resilience?.recoveryHours ?? null }; })(),
       } : { status: 'GAGAL L2', verdict: 'GAGAL', mainReason: failures[0] ? { code: failures[0].code, severity: 'FAIL', layer: failures[0].layer, why: failures[0].why } : null },

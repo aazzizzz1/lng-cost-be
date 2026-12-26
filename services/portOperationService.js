@@ -29,6 +29,8 @@
  * 8. Unmooring & Departure (Lepas tali tambat & manuver kapal keluar pelabuhan)
  */
 
+const { getLngEnergyFactors } = require('../utils/lngEnergyHelper');
+
 // Matriks Durasi Non-Cargo & Ramp Overhead per Ukuran Kapal dan Tipe RC (Jam)
 const PORT_DURATION_MATRIX = {
   kecil: {
@@ -390,6 +392,9 @@ function solveVoyageScheduleAndPortOperations({
   getRiskImpact = null,
 }) {
   const vesselCap = Number(vessel?.capacityM3) || 0;
+  const dynMmbtuPerM3 = Number(params?.mmbtuPerM3) > 0
+    ? Number(params.mmbtuPerM3)
+    : getLngEnergyFactors(terminal || 'Badak NGL Bontang', params?.lngPropsMap).mmbtuPerM3;
   const sizeClass = getVesselSizeClass(vesselCap);
   const qShip = getCappedVesselPumpRate(vessel);
 
@@ -434,7 +439,7 @@ function solveVoyageScheduleAndPortOperations({
     let K_cycle = 0;
 
     route.forEach((loc) => {
-      const demLocM3Day = ((demandBBTUD[loc] || 0) / 24.04) * 1000;
+      const demLocM3Day = ((demandBBTUD[loc] || 0) / dynMmbtuPerM3) * 1000;
       const qDest = destPumpRateMap[loc] || qShip;
       const qEffUnload = Math.min(qShip, qDest);
 
@@ -462,7 +467,7 @@ function solveVoyageScheduleAndPortOperations({
     let totalCargoTransportedM3 = 0;
 
     route.forEach((loc) => {
-      const demLocM3Day = ((demandBBTUD[loc] || 0) / 24.04) * 1000;
+      const demLocM3Day = ((demandBBTUD[loc] || 0) / dynMmbtuPerM3) * 1000;
       const cargoM3_k = demLocM3Day * RTD;
       totalCargoTransportedM3 += cargoM3_k;
 
@@ -535,7 +540,7 @@ function solveVoyageScheduleAndPortOperations({
     let totalDemandM3Day = 0;
 
     route.forEach((loc) => {
-      const demLocM3Day = ((demandBBTUD[loc] || 0) / 24.04) * 1000;
+      const demLocM3Day = ((demandBBTUD[loc] || 0) / dynMmbtuPerM3) * 1000;
       totalDemandM3Day += demLocM3Day;
 
       const qDest = destPumpRateMap[loc] || qShip;
@@ -575,7 +580,7 @@ function solveVoyageScheduleAndPortOperations({
     // 2. Port Call Unloading di tiap Spoke
     legs.forEach((leg) => {
       if (leg.dest !== terminal) {
-        const demLocM3Day = ((demandBBTUD[leg.dest] || 0) / 24.04) * 1000;
+        const demLocM3Day = ((demandBBTUD[leg.dest] || 0) / dynMmbtuPerM3) * 1000;
         const cargoM3_loc = demLocM3Day * RTD;
         const qDest = destPumpRateMap[leg.dest] || qShip;
         const spokeRcKey = normalizeRcKey(rcTypeMap[leg.dest] || defaultRcType);

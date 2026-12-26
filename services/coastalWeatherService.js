@@ -19,6 +19,33 @@
 // prisma/seedLayer1.js) and loaded in place by referenceData.ensureLoaded().
 const ref = require('./layer1/referenceData');
 
+// Batas cakupan dataset cuaca laut (Copernicus 39k). Dipakai engine untuk melewati
+// pemeriksaan batas cuaca pada rute yang seluruhnya di luar cakupan.
+const SEA_WEATHER_BOUNDS = {
+  minLat: -11.4,
+  maxLat: 28.0,
+  minLon: 88.0,
+  maxLon: 141.0,
+  maxNearestKm: 150,
+};
+
+function _normLon180(lon) {
+  const n = Number(lon);
+  if (!Number.isFinite(n)) return NaN;
+  const wrapped = ((n + 180) % 360 + 360) % 360 - 180;
+  return (wrapped === -180 && n > 0) ? 180 : wrapped;
+}
+
+function isWithinSeaWeatherBounds(lat, lon) {
+  const la = Number(lat);
+  const lo = _normLon180(lon);
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) return false;
+  return la >= (SEA_WEATHER_BOUNDS.minLat - 1.5) &&
+         la <= (SEA_WEATHER_BOUNDS.maxLat + 1.5) &&
+         lo >= (SEA_WEATHER_BOUNDS.minLon - 1.5) &&
+         lo <= (SEA_WEATHER_BOUNDS.maxLon + 1.5);
+}
+
 let _cached39kData = null;
 let _spatialIndex = null;
 let _forecastData = null;
@@ -373,4 +400,6 @@ module.exports = {
   haversineDistanceKm,
   getMonthsInRange,
   resolveCoastalWeatherSite,
+  SEA_WEATHER_BOUNDS,
+  isWithinSeaWeatherBounds,
 };

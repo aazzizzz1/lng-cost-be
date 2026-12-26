@@ -578,6 +578,8 @@ async function rerouteLegs({ plan, nodes, fc, router, p, ballastDraftFactor, cir
 
 async function runLayer2(ctx) {
   const A = S.ASSUMPTIONS, TOM = S.TOM_LIMITS;
+  // Basis energi per-terminal (GIIGNL, sama dengan engine Layer 1); fallback ke ASSUMPTIONS bila terminal tak dikenal.
+  const mmbtuPerM3 = Number(ctx.lngEnergyMmbtuPerM3) > 0 ? Number(ctx.lngEnergyMmbtuPerM3) : A.lngEnergyMmbtuPerM3;
   const BALLAST_DRAFT_FACTOR = S.OPERATIONS.ballastDraftFactor;
   const STOCKOUT_PENALTY_USD_PER_MMBTU = S.OPERATIONS.stockoutPenaltyUsdPerMmbtu;
   const { layer1, source, stops, vessels, fc, profiler, topK = 5, seed = 20260101 } = ctx;
@@ -648,7 +650,7 @@ async function runLayer2(ctx) {
     const clusters = cand.clusters.map((cl, cj) => {
       const lgs = plan[ci][cj];
       const clusterStops = cl.stopIds.map((id) => stopById.get(id));
-      const annualOf = (ids) => ids.reduce((s, id) => s + stopById.get(id).demandBbtud * 1000 * 365 / A.lngEnergyMmbtuPerM3, 0);
+      const annualOf = (ids) => ids.reduce((s, id) => s + stopById.get(id).demandBbtud * 1000 * 365 / mmbtuPerM3, 0);
       const legsOut = [];
       let shipUsd = 0, weatherIncrementUsd = 0;
       const tomRows = [], invRows = [];
@@ -751,7 +753,7 @@ async function runLayer2(ctx) {
         const lg = lgs.find((l) => l.leg.to.includes(t.stopId));
         const v = lg.vessel;
         const interval = lg._cycleDays / lg._ship.fleet;
-        const daily = stop.demandBbtud * 1000 / A.lngEnergyMmbtuPerM3;
+        const daily = stop.demandBbtud * 1000 / mmbtuPerM3;
         // Parameter tangki & muatan dari Layer 1: filling_pct, unpumpable_pct (kargo bersih = kapasitas × (fill − unpumpable))
         const lp = ctx.l1Params || {};
         const fillPct = Number(lp.filling_pct) > 0 && Number(lp.filling_pct) <= 1 ? Number(lp.filling_pct) : 0.98;
@@ -759,7 +761,7 @@ async function runLayer2(ctx) {
         const initialPct = Number(ctx.layer2InitialFillPct) > 0 ? Number(ctx.layer2InitialFillPct) : fillPct;
         invRows.push(simulateInventory({ stop, tank: t.storageM3, dailyM3: daily, cargoM3: Math.min(v.capacityM3 * (fillPct - heelPct), daily * interval), intervalDays: interval, delaysDays: deliveryDelaysByStop.get(stop.id) || [], rng, horizonDays, fillPct, heelPct, initialPct }));
       }
-      const penalty = invRows.reduce((s, r) => s + r.unmetM3 * A.lngEnergyMmbtuPerM3 * STOCKOUT_PENALTY_USD_PER_MMBTU, 0);
+      const penalty = invRows.reduce((s, r) => s + r.unmetM3 * mmbtuPerM3 * STOCKOUT_PENALTY_USD_PER_MMBTU, 0);
       const annual = cand.matrixSelection
         ? cl.engineNetAnnualUsd + cl.terminalUsd + transship + weatherIncrementUsd + penalty
         : shipUsd + cl.terminalUsd + transship + penalty;
@@ -781,7 +783,7 @@ async function runLayer2(ctx) {
   }));
   results.sort((a, b) => (b.feasible - a.feasible) || (a.annualUsd - b.annualUsd));
   results.slice(1).forEach((candidate) => candidate.clusters.forEach((cluster) => cluster.inventory.forEach((inventory) => { delete inventory.dailySeries; })));
-  results.forEach((r, i) => { r.rank = i + 1; r.outputs = layer2Outputs(r, A, { serviceLevelTarget }); });
+  results.forEach((r, i) => { r.rank = i + 1; r.outputs = layer2Outputs(r, { ...A, lngEnergyMmbtuPerM3: mmbtuPerM3 }, { serviceLevelTarget }); });
   // Routes stay server-side (non-enumerable) so Layer 3 reuses them and never routes again.
   const routeStore = new Map();
   cands.forEach((cand, ci) => plan[ci].forEach((cl, cj) => cl.forEach((lg, li) => lg.segs.forEach((sg, si) => routeStore.set(`${cand.primaryVessel}|${cj}|${li}|${si}`, sg.route)))));

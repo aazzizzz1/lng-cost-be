@@ -41,7 +41,10 @@ function codeConstants() {
  * @param {object} a { vName, vessel, fleetSize, topology, common, out, wxFactory, opts, horizon }
  * @returns snapshot | { unsupported }
  */
-function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFactory, opts, horizon, p2p = null }) {
+function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFactory, opts, horizon, p2p = null, mmbtuPerM3 = null }) {
+  // Basis energi per-terminal (GIIGNL, SAMA dengan engine Layer 1); fallback 24,04 untuk terminal tak dikenal.
+  // m³ LNG per BBTUD = 1000 / mmbtuPerM3. Dipakai untuk konversi demandM3Day ⇄ BBTUD agar parity Excel↔engine utuh.
+  const M3_PER_BBTUD = Number(mmbtuPerM3) > 0 ? 1000 / Number(mmbtuPerM3) : LNG_M3_PER_BBTUD_DAY;
   const stops = common.stops || [];
   if (!stops.length || stops.length > 3) return { unsupported: `Workbook Excel mendukung 1–3 lokasi penerima (run ini ${stops.length})` };
   if (topology === 'point-to-point' && stops.length > 1) return { unsupported: 'Topologi point-to-point dengan > 1 lokasi belum didukung workbook Excel (milk-run saja)' };
@@ -78,8 +81,9 @@ function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFact
     vw_scenario: pol.scenario || 'S2', vw_basis: pol.basis || 'LPP', vw_wind_avoid: pol.windAvoid || 'AVOID', ...require('../tom/exceedResponses').toInput(pol), vw_maneuver: pol.maneuverSpeedFactor ?? 0.5,
     tom_restart_stab: tom.restartStabilizationH ?? 1, tom_clearance: tom.restartClearanceH ?? 0.5, tom_maxwait: tom.maxWaitH ?? 504, tom_maxstop: tom.maxStopBeforeDisconnectH ?? 6, tom_lead: tom.forecastLeadH ?? 36,
     wx_hs_scale: 1, wx_wind_scale: 1, n_sites: K,
+    lng_mmbtu_per_m3: +Number(Number(mmbtuPerM3) > 0 ? Number(mmbtuPerM3) : 1000 / LNG_M3_PER_BBTUD_DAY).toFixed(4),
     loc_name: locs.map((l) => l.name), loc_lat: locs.map((l) => +Number(l.lat).toFixed(4)), loc_lon: locs.map((l) => +Number(l.lon).toFixed(4)),
-    loc_demand_bbtud: pad4([0, ...stops.map((s) => +(s.demandM3Day / LNG_M3_PER_BBTUD_DAY).toFixed(4))], 0),
+    loc_demand_bbtud: pad4([0, ...stops.map((s) => +(s.demandM3Day / M3_PER_BBTUD).toFixed(4))], 0),
     loc_tank_m3: pad4([0, ...stops.map((s) => Math.round(s.tankCapM3))], 0),
     loc_init_pct: pad4([Number(p.filling_pct) || 0.98, ...stops.map((s) => (s.tankCapM3 > 0 ? +(s.initialM3 / s.tankCapM3).toFixed(6) : Number(p.filling_pct) || 0.98))], Number(p.filling_pct) || 0.98),
     loc_profile: pad4([sim.terminalProfile?.profileId || 'FIX_D', ...stops.map((s, k) => siteProf(k))], 'FIX_D'),
