@@ -192,7 +192,10 @@ function simulateLegRev06(p) {
   //   MANEUVER — tanpa reroute/shelter: kurangi kecepatan & atur haluan ke ombak (heave-to), tetap bergerak (≠ 0 kn)
   // atau exceedActions = kumpulan respons yang dicentang pengguna; urutan pemilihan: lihat exceedResponses.js
   const rsp = require('./exceedResponses').responsesFor(pol);
-  pol.allowReroute = pol.allowReroute && rsp.reroute;
+  // preRouted (Opsi C): geometri leg sudah hasil A* penghindar-cuaca → jangan reroute/inflasi jarak lagi;
+  // kapal cukup berlayar di atasnya & menangani cuaca sisa (restricted/shelter/maneuver/contingency).
+  const preRouted = !!p.preRouted;
+  pol.allowReroute = pol.allowReroute && rsp.reroute && !preRouted;
   pol.allowShelter = pol.allowShelter && rsp.shelter;
   const prof = P.profileFor(vessel, { basis: pol.basis });
   const hm = require('./vesselHsMax').vesselHsMax(vessel);
@@ -245,7 +248,7 @@ function simulateLegRev06(p) {
 
   // ── Belum berangkat: DEPART | REROUTE | WAIT_DEPARTURE ──
   // Tanpa REROUTE & WAIT: kapal berangkat sesuai jadwal dan menerapkan respons pilihan saat bertemu batas di laut.
-  if (lim && (rsp.reroute || rsp.wait)) {
+  if (!preRouted && lim && (rsp.reroute || rsp.wait)) {
     const transitH = Math.min(48, distNm / V0);
     while (true) {
       const direct = aheadWorst(t, 0, V0, transitH, false);

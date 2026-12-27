@@ -128,7 +128,7 @@ function transferredWithinHorizon(pc, H) {
   return Math.min(full, v);
 }
 
-function simulateHorizon(cfg) {
+async function simulateHorizon(cfg) {
   // L2-01: topologi hub-spoke → jalankan model jaringan FISIK mother→hub→feeder (modul terpisah).
   // Bila gagal (mis. data hub tak memadai) → fallback ke jalur milk-run dengan guardrail hubSpokeModeled=false.
   if (cfg.topology === 'hub-spoke' && cfg.hubSpoke !== false && !cfg._warmupProbe) {
@@ -140,7 +140,7 @@ function simulateHorizon(cfg) {
   // menjadi inventori awal real-run. _warmupProbe mencegah rekursi.
   if (Number(cfg.warmupDays) > 0 && !cfg._warmupProbe) {
     try {
-      const probe = simulateHorizon({ ...cfg, horizonDays: Math.min(Number(cfg.warmupDays), cfg.horizonDays), warmupDays: 0, _warmupProbe: true, recordTrack: false });
+      const probe = await simulateHorizon({ ...cfg, horizonDays: Math.min(Number(cfg.warmupDays), cfg.horizonDays), warmupDays: 0, _warmupProbe: true, recordTrack: false });
       const endByName = Object.fromEntries((probe.sites || []).map((s) => [s.name, s.endInventoryM3]));
       cfg = { ...cfg, stops: cfg.stops.map((s) => (Number.isFinite(endByName[s.name]) ? { ...s, initialM3: endByName[s.name] } : s)) };
     } catch (_) { /* warm-up gagal → pakai inventori awal konfigurasi */ }
@@ -325,10 +325,37 @@ function simulateHorizon(cfg) {
     return pc;
   };
 
-  const sail = (v, to) => {
+  const sail = async (v, to) => {
     const leg = legOf(v.at, to);
+    const legWeather = (tH, lat, lon) => (wx.sampleLeg ? wx.sampleLeg(tH, leg.from, leg.to, lat, lon) : wx.sample(tH, lat, lon));
     // sampleLeg (opsional): cuaca per leg (validasi Excel); speedModel (opsional): model kecepatan eksplisit
-    const res = simulateLeg({ vessel: vesselSpec, leg, startH: v.t, weather: (tH, lat, lon) => (wx.sampleLeg ? wx.sampleLeg(tH, leg.from, leg.to, lat, lon) : wx.sample(tH, lat, lon)), limits: cfg.vwrmLimits, options: cfg.vwrmOptions, policy: cfg.vwrmPolicy, speedModel: cfg.speedModel });
+    let res = simulateLeg({ vessel: vesselSpec, leg, startH: v.t, weather: legWeather, limits: cfg.vwrmLimits, options: cfg.vwrmOptions, policy: cfg.vwrmPolicy, speedModel: cfg.speedModel });
+    // Opsi C (reroute penghindar-cuaca nyata): bila leg ini memicu reroute DAN tersedia router A* cuaca (cfg.weatherRouteFn),
+    // hitung rute batimetri yang benar-benar menghindari sel Hs tinggi, lalu ULANGI leg di atas geometri nyata itu
+    // (preRouted: tanpa penalti-jarak proxy). Satu lintasan maju → efek ke waktu/biaya/service level eksak.
+    let sailedWaypoints = null;
+    if (cfg.weatherRouteFn && res.stats && (res.stats.reroutes || 0) > 0 && Array.isArray(leg.waypoints) && leg.waypoints.length > 1) {
+      try {
+        const wr = await cfg.weatherRouteFn({ leg, vessel: vesselSpec, departTH: v.t, policy: res.policy, weather: legWeather });
+        if (wr && Array.isArray(wr.waypoints) && wr.waypoints.length > 1 && Number(wr.nm) > 0) {
+          const res2 = simulateLeg({ vessel: vesselSpec, leg: { ...leg, waypoints: wr.waypoints, nm: wr.nm }, startH: v.t, weather: legWeather, limits: cfg.vwrmLimits, options: cfg.vwrmOptions, policy: cfg.vwrmPolicy, speedModel: cfg.speedModel, preRouted: true });
+          // Detour nyata = jarak rute A* penghindar-cuaca − jarak rute langsung engine yang sama (baseline weatherAvoid=null,
+          // bukan leg.nm precomputed) → apel-ke-apel; hanya dianggap REROUTE bila kapal benar-benar memutar (> MIN_DETOUR_NM).
+          const baseNm = Number(wr.baselineNm) > 0 ? Number(wr.baselineNm) : Number(leg.nm || 0);
+          const detourNm = +(Number(wr.nm) - baseNm).toFixed(2);
+          const MIN_DETOUR_NM = 1; // di bawah ini: A* tak menemukan jalur hindar berarti (sel Hs tinggi tak terhindari / rute sama)
+          // Selalu pakai simulasi geometri nyata (res2). Hanya LABEL+hitung reroute bila detour benar-benar terjadi;
+          // bila tidak, respons cuaca jujur jatuh ke shelter/dibatasi (bukan "reroute +0 NM" yang menyesatkan).
+          if (detourNm > MIN_DETOUR_NM) {
+            res2.stats.reroutes = Math.max(1, res2.stats.reroutes || 0);
+            res2.stats.rerouteNm = Math.max(0, detourNm);
+            res2.weatherRerouted = true;
+            sailedWaypoints = wr.waypoints;
+          }
+          res = res2;
+        }
+      } catch (e) { /* fallback: pakai hasil reroute proxy (res) bila router gagal/badai mengepung */ }
+    }
     const a = agg.vwrm; a.legs++;
     a.shelterH += res.stats.shelterH; a.shelters += res.stats.shelters; a.restrictedH += res.stats.restrictedH; a.rerouteNm += res.stats.rerouteNm; a.reroutes += res.stats.reroutes; a.delayDepartureH += res.stats.delayDepartureH; a.weatherExtraH += res.weatherExtraH; a.maxHs = Math.max(a.maxHs, res.stats.maxHs);
     a.contingencyH += res.stats.contingencyH || 0; a.unknownH += res.stats.unknownH || 0; a.maxWindKt = Math.max(a.maxWindKt, res.stats.maxWindKt || 0);
@@ -341,7 +368,7 @@ function simulateHorizon(cfg) {
     v.budget.sailingH += res.durationH - stopH; v.budget.vwrmWeatherH += res.weatherExtraH;
     v.budget.vwrmStopH += stopH; v.budget.vwrmSlowH += Math.max(0, res.weatherExtraH - stopH);
     if (cfg.recordTrack !== false) keepRoute(leg);
-    v.segments.push({ type: 'SAIL', from: leg.from, to: leg.to, startH: res.startH, endH: res.endH, nm: res.sailedNm, nominalNm: res.nm, routeSource: leg.source, laden: v.cargo > heelOnboard + 1, track: cfg.recordTrack === false ? undefined : res.track, events: res.events.filter((e) => e.mode !== 'NORMAL') });
+    v.segments.push({ type: 'SAIL', from: leg.from, to: leg.to, startH: res.startH, endH: res.endH, nm: res.sailedNm, nominalNm: res.nm, routeSource: sailedWaypoints ? 'engine-A*(cuaca)' : leg.source, laden: v.cargo > heelOnboard + 1, track: cfg.recordTrack === false ? undefined : res.track, events: res.events.filter((e) => e.mode !== 'NORMAL'), weatherRerouted: !!sailedWaypoints, sailedWaypoints: (cfg.recordTrack === false || !sailedWaypoints) ? undefined : sailedWaypoints });
     a.maneuverH = (a.maneuverH || 0) + (res.stats.maneuverH || 0); a.maneuvers = (a.maneuvers || 0) + (res.stats.maneuvers || 0);
     if (vwrmLegs.length < MAX_DETAIL) {
       const st = res.stats;
@@ -421,7 +448,7 @@ function simulateHorizon(cfg) {
     } else order = sites;
     for (let k = 0; k < order.length; k++) {
       const s = order[k];
-      sail(v, s.name);
+      await sail(v, s.name);
       if (v.t >= H) break;
       advance(s, v.t);
       const remainingDem = order.slice(k).reduce((acc, x) => acc + x.demandM3h, 0) || 1;
@@ -439,7 +466,7 @@ function simulateHorizon(cfg) {
       if (v.t >= H) break;
     }
     if (v.t >= H) continue;
-    sail(v, terminal.name);
+    await sail(v, terminal.name);
     // L2-08: siklus kembali ke terminal = satu trip selesai; tandai disrupsi bila ada abort/stop/shelter/tunda.
     v.plannedTrips++; if (v._tripBad) v.disruptedTrips++;
     q.push({ t: v.t, v });

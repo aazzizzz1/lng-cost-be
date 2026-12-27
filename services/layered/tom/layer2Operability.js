@@ -5,6 +5,7 @@
  * menambah kelayakan operasional sepanjang time horizon pengguna dan tabel komparasi L1 → L2.
  */
 const { simulateHorizon, resolveHorizon, LNG_M3_PER_BBTUD_DAY } = require('./horizonSimulator');
+const { computeRoute } = require('../../spatialRouteService'); // Opsi C: router A* penghindar-cuaca (overlay weatherAvoid)
 const { mmbtuPerM3For } = require('../../../utils/lngEnergyHelper');
 const { createWeatherProvider, buildStressStorms } = require('./weatherProvider');
 const { loadVwrmLimits, nmBetween } = require('./vwrmEngine');
@@ -277,8 +278,51 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     const multi = rawNames.map((n) => n.match(/^\s*(\d+)x\s+(.+)$/)).find((m) => m && clean(m[2]) === vName);
     // Jumlah kapal mengikuti hasil Layer 1 kapal ini ("Nx Nama" dari seluruh run L1), bukan hanya daftar top-5
     const fleetSize = topology === 'point-to-point' ? stopLocs.length : Math.max(1, Number(sl.fleetCount) > 0 ? Number(sl.fleetCount) : multi ? Number(multi[1]) : (Number(base.numVessels) || 1));
+    // Opsi C: router A* penghindar-cuaca untuk reroute (dipakai horizonSimulator hanya saat leg memicu reroute).
+    // Memanggil computeRoute dgn overlay weatherAvoid (bypass cache Layer 1 → tak mengubah Layer 1). Gagal → null (fallback proxy).
+    // Memo per-kandidat (bucket waktu 3 hari) agar leg yang reroute berulang tidak memanggil A* ratusan kali.
+    const vesselDraft = Number(vessel.draft);
+    const wrMemo = new Map();
+    const weatherRouteFn = (opts.weatherAvoidRouting === false || !(vesselDraft > 0)) ? null : (async ({ leg, departTH, policy, weather }) => {
+      const fp = leg.fromPos || (leg.waypoints && leg.waypoints[0]);
+      const tp = leg.toPos || (leg.waypoints && leg.waypoints[leg.waypoints.length - 1]);
+      if (!fp || !tp) return null;
+      const memoKey = `${leg.from}|${leg.to}|${Math.round((Number(departTH) || 0) / 72)}`;
+      if (wrMemo.has(memoKey)) return wrMemo.get(memoKey);
+      let result = null;
+      try {
+        const lim = policy && policy.limits;
+        const hsAvoid = Number(lim?.hsAvoid) > 0 ? Number(lim.hsAvoid) : 3.5;
+        const hsWarn = Number(lim?.hsWarn) > 0 ? Number(lim.hsWarn) : hsAvoid * 0.7;
+        const rr = await computeRoute(
+          { name: leg.from, lat: fp[0], lon: fp[1] },
+          { name: leg.to, lat: tp[0], lon: tp[1] },
+          { draft: vesselDraft, vesselName: vessel.name, speedKts: speed, bathyEngine: base.bathyEngine || engine?.bathyEngine,
+            bottomTypeInner: p.bottomTypeInner, bottomTypeOuter: p.bottomTypeOuter,
+            weatherAvoid: {
+              sampleHs: (la, lo, tH) => { const w = weather(tH, la, lo); return w && Number.isFinite(Number(w.wave)) ? Number(w.wave) : 0; },
+              departTH: Number(departTH) || 0, speedKts: speed, hsAvoid, hsWarn,
+            } });
+        if (rr && Array.isArray(rr.waypoints) && rr.waypoints.length >= 2 && Number(rr.distanceNm) > 0) {
+          // Baseline apel-ke-apel: rute langsung engine YANG SAMA tanpa overlay cuaca (weatherAvoid=null → pakai cache Layer 1,
+          // murah). Detour nyata = rute-cuaca − baseline ini, bukan vs leg.nm precomputed (sumber/grid bisa beda).
+          let baselineNm = Number(leg.nm || 0);
+          try {
+            const br = await computeRoute(
+              { name: leg.from, lat: fp[0], lon: fp[1] },
+              { name: leg.to, lat: tp[0], lon: tp[1] },
+              { draft: vesselDraft, vesselName: vessel.name, speedKts: speed, bathyEngine: base.bathyEngine || engine?.bathyEngine,
+                bottomTypeInner: p.bottomTypeInner, bottomTypeOuter: p.bottomTypeOuter });
+            if (br && Number(br.distanceNm) > 0) baselineNm = Number(br.distanceNm);
+          } catch (e) { /* pakai leg.nm bila baseline gagal */ }
+          result = { waypoints: rr.waypoints.map((wp) => [wp[0], wp[1]]), nm: Number(rr.distanceNm), baselineNm };
+        }
+      } catch (e) { result = null; }
+      wrMemo.set(memoKey, result);
+      return result;
+    });
     const common = {
-      startDate: horizon.startDate, horizonDays: horizon.days, vessel, fleetSize, topology,
+      startDate: horizon.startDate, horizonDays: horizon.days, vessel, fleetSize, topology, weatherRouteFn,
       terminal: { name: terminalLoc.name, lat: terminalLoc.latitude, lon: terminalLoc.longitude, siteLevel: 'MS2' },
       stops, legs, params: p, serviceLevelTarget: opts.serviceLevelTarget, tomOptions: opts.tomOptions, vwrmLimits,
       vwrmPolicy: opts.vwrmPolicy.mode === 'REV06' ? opts.vwrmPolicy : null,
@@ -297,7 +341,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     try {
       if (opts.weatherScenario !== 'stress') {
         const wx = createWeatherProvider({ startDate: horizon.startDate, seed: `${runKey}`, window, series, monthlyHs });
-        out.sim = simulateHorizon({ ...common, weather: wx });
+        out.sim = await simulateHorizon({ ...common, weather: wx });
         out.sim.weather = { ...wx.describe(), stats: { ...wx.stats } };
       }
       if (opts.weatherScenario !== 'nominal') {
@@ -305,7 +349,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
           : stopLocs.map((s) => ({ nm: nmBetween([terminalLoc.latitude, terminalLoc.longitude], [s.latitude, s.longitude]), fromPos: [terminalLoc.latitude, terminalLoc.longitude], toPos: [s.latitude, s.longitude] }));
         const storms = buildStressStorms({ legs: legList, sites: stops, horizonH: horizon.days * 24 });
         const wxS = createWeatherProvider({ startDate: horizon.startDate, seed: `${runKey}`, window, series, monthlyHs, storms });
-        const stress = simulateHorizon({ ...common, weather: wxS });
+        const stress = await simulateHorizon({ ...common, weather: wxS });
         stress.weather = { ...wxS.describe(), stats: { ...wxS.stats } };
         if (opts.weatherScenario === 'stress') out.sim = stress; else out.stress = stress;
       }

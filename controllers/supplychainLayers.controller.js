@@ -272,7 +272,7 @@ exports.layer2Excel = async (req, res) => {
   try {
     const X = require('../services/layered/layer2Excel');
     if (req.query.list) return res.json(X.listLayer2Excel(req.params.runId));
-    const out = X.generateLayer2Excel(req.params.runId, req.query.vessel);
+    const out = await X.generateLayer2Excel(req.params.runId, req.query.vessel);
     if (!out) return res.status(404).json({ error: 'Data Excel Layer 2 tidak ditemukan untuk run ini — jalankan ulang Layer 2' });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);

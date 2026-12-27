@@ -101,10 +101,12 @@ function buildConfig(inp, weather) {
   };
 }
 
-function run(inp, weather) {
+async function run(inp, weather) {
   const { simulateHorizon } = require('../tom/horizonSimulator');
   const { meta, cfg } = buildConfig(inp, weather);
-  const sim = simulateHorizon(cfg);
+  // Rekonstruksi validasi Excel: tanpa weatherRouteFn (reroute proxy seperti semula) → tetap sinkron efektif,
+  // tetapi simulateHorizon kini async (Opsi C) sehingga wajib di-await.
+  const sim = await simulateHorizon(cfg);
   return { meta, sim };
 }
 

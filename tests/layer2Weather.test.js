@@ -62,7 +62,7 @@ test('TOM port call: cuaca buruk saat tiba → WAIT (tidak berthing), bukan STOP
   assert.strictEqual(pc.events[0].decision, 'WAIT'); assert.ok(pc.stats.waitBerthH >= 15); assert.strictEqual(pc.stats.stops, 0);
 });
 
-function scenario(horizonDays, storms = [], target = 0.9, vessel = SMALL) {
+async function scenario(horizonDays, storms = [], target = 0.9, vessel = SMALL) {
   const wx = createWeatherProvider({ startDate: '2028-01-01', seed: 'demo', storms });
   return simulateHorizon({
     startDate: '2028-01-01', horizonDays, vessel, fleetSize: 1, topology: 'milk-run',
@@ -75,8 +75,8 @@ function scenario(horizonDays, storms = [], target = 0.9, vessel = SMALL) {
   });
 }
 
-test('Horizon: simulasi mengikuti time horizon pengguna (90 vs 365 hari), bukan satu siklus', () => {
-  const a = scenario(90), b = scenario(365);
+test('Horizon: simulasi mengikuti time horizon pengguna (90 vs 365 hari), bukan satu siklus', async () => {
+  const a = await scenario(90), b = await scenario(365);
   const end = (s) => Math.max(...s.playback.vessels[0].segments.map((x) => x.endH));
   console.log(`  90 hari: trips ${a.trips}, SL ${a.serviceLevel}; 365 hari: trips ${b.trips}, SL ${b.serviceLevel}, avail ${b.vesselAvailability}`);
   assert.ok(end(a) >= 90 * 24 - 24 * 8 && end(a) <= 90 * 24 + 24 * 25);
@@ -85,21 +85,21 @@ test('Horizon: simulasi mengikuti time horizon pengguna (90 vs 365 hari), bukan 
   assert.strictEqual(b.sites[0].daily.length, 365);
 });
 
-test('Service level target: input pengguna menentukan lolos/gagal', () => {
-  const s = scenario(180);
-  const lo = scenario(180, [], Math.max(0.5, s.serviceLevel - 0.01));
-  const hi = scenario(180, [], Math.min(1, s.serviceLevel + 0.0001));
+test('Service level target: input pengguna menentukan lolos/gagal', async () => {
+  const s = await scenario(180);
+  const lo = await scenario(180, [], Math.max(0.5, s.serviceLevel - 0.01));
+  const hi = await scenario(180, [], Math.min(1, s.serviceLevel + 0.0001));
   assert.strictEqual(lo.pass, true);
   if (s.serviceLevel < 1) assert.strictEqual(hi.pass, false);
 });
 
-test('STRESS: cuaca buruk → shelter/reroute (VWRM) + wait/stop (TOM) + availability & service level turun + komparasi L1→L2', () => {
-  const nominal = scenario(365);
+test('STRESS: cuaca buruk → shelter/reroute (VWRM) + wait/stop (TOM) + availability & service level turun + komparasi L1→L2', async () => {
+  const nominal = await scenario(365);
   const legs = [{ nm: 560, fromPos: BADAK, toPos: JERANJANG, waypoints: [BADAK, [-4.3, 116.9], JERANJANG] }, { nm: 330, fromPos: JERANJANG, toPos: MAUMERE }];
   const storms = buildStressStorms({ legs, sites: [{ name: 'Jeranjang', lat: JERANJANG[0], lon: JERANJANG[1] }, { name: 'Maumere', lat: MAUMERE[0], lon: MAUMERE[1] }], horizonH: 365 * 24 });
   // badai panjang (stress berat) di lokasi Maumere untuk memaksa stockout
   storms.push({ name: 'Cuaca buruk panjang Maumere', center: MAUMERE, radiusKm: 80, peakHs: 3.5, peakWindKt: 36, startH: 24 * 150, durationH: 24 * 12 });
-  const stress = scenario(365, storms);
+  const stress = await scenario(365, storms);
   const fmt = (s) => `downtime ${s.weatherDowntimeH}h SL ${s.serviceLevel} fill ${s.fillRate} avail ${s.vesselAvailability} | VWRM shelter ${s.vwrm.shelters}×/${s.vwrm.shelterH}h reroute ${s.vwrm.reroutes}× | TOM waitBerth ${s.tom.waitBerthH}h stops ${s.tom.stops} restarts ${s.tom.restarts} aborts ${s.tom.aborted}`;
   console.log('  NOMINAL:', fmt(nominal));
   console.log('  STRESS :', fmt(stress));

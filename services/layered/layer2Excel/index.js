@@ -13,13 +13,13 @@ function resolveRun(runId) {
 }
 
 /** @returns {{ buffer, filename, vessel, nSim, codeServiceLevel, ms }} atau null bila run/kapal tidak ada */
-function generateLayer2Excel(runId, vesselName) {
+async function generateLayer2Excel(runId, vesselName) {
   const { id, snaps } = resolveRun(runId);
   if (!snaps || !Object.keys(snaps).length) return null;
   const vessel = vesselName && snaps[vesselName] ? vesselName : Object.keys(snaps)[0];
   const snap = snaps[vessel];
   const t0 = Date.now();
-  const { meta, sim } = run(snap.input, snap.weather);
+  const { meta, sim } = await run(snap.input, snap.weather);
   const { buffer, nSim } = buildWorkbook({
     input: snap.input, weather: snap.weather, codeRows: toRows(meta, sim), sim, app: snap.app, refs: codeConstants(),
     meta: {

@@ -1626,7 +1626,30 @@ function applyOrganicInterpolation(pathCoords) {
 // ==============================================================================
 // 5. CORE: A-STAR ROUTER (BATNAS & GEBCO) - 100% STRICT SAFE DEPTH
 // ==============================================================================
-async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v) {
+/**
+ * Faktor biaya cuaca untuk satu edge A* — Opsi C (reroute penghindar-cuaca), DIPAKAI LAYER 2 SAJA.
+ * `wa` null/absen → { mult:1, blocked:false } sehingga bobot edge TIDAK berubah (Layer 1 identik, paritas aman).
+ * wa = { sampleHs(lat,lon,tH)→Hs m, departTH jam, speedKts, hsAvoid, hsWarn, penaltyK? }.
+ * tEstimate = departTH + jarak lurus origin→midpoint / kecepatan (proxy "kapan kapal tiba di sel ini").
+ * Hs ≥ hsAvoid → blocked (dihindari total); hsWarn ≤ Hs < hsAvoid → penalti bobot (1 + k·frac); Hs < hsWarn → 1.
+ */
+function weatherEdgeFactor(ptA, ptB, wa, originPt) {
+  if (!wa || typeof wa.sampleHs !== 'function') return { mult: 1, blocked: false };
+  const midLat = (ptA[0] + ptB[0]) / 2, midLon = (ptA[1] + ptB[1]) / 2;
+  const spd = Math.max(1, Number(wa.speedKts) || 12);
+  const dFromOrig = originPt ? fast_nm_dist(originPt, [midLat, midLon]) : 0;
+  const tEst = (Number(wa.departTH) || 0) + dFromOrig / spd;
+  let hs = Number(wa.sampleHs(midLat, midLon, tEst));
+  if (!Number.isFinite(hs)) hs = 0;
+  const avoid = Number(wa.hsAvoid) > 0 ? Number(wa.hsAvoid) : 99;
+  const warn = Number(wa.hsWarn) > 0 ? Number(wa.hsWarn) : avoid;
+  if (hs >= avoid) return { mult: 1, blocked: true };
+  if (hs <= warn) return { mult: 1, blocked: false };
+  const k = Number(wa.penaltyK) > 0 ? Number(wa.penaltyK) : 6;
+  return { mult: 1 + k * ((hs - warn) / Math.max(1e-6, avoid - warn)), blocked: false };
+}
+
+async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v, weatherAvoid = null) {
   const dist_nm_total_log = geodesic_nm(cu, cv); 
   const lat_step_abs = Math.abs(win.latStep);
   const lon_step_abs = Math.abs(win.lonStep);
@@ -1900,6 +1923,8 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
       }
 
       const G_edges = new Map();
+      // Opsi C: faktor biaya cuaca per edge (Layer 2 saja). weatherAvoid null → identitas (×1, tak pernah blok).
+      const wxEdge = (pA, pB) => weatherEdgeFactor(pA, pB, weatherAvoid, cu);
       const tree_grid = new KDTree(valid_nodes.map(n => G_nodes[n.i]));
       const max_jump_deg = B_cells * Math.max(lat_step_abs, lon_step_abs) * 3.5;
 
@@ -1921,9 +1946,13 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
 
           // STRICT AUDIT: Hubungan Edge Wajib Lulus safeD (dynamic depth per-pixel)
           if (fast_safe_corridor_numpy(ptA, ptB, win, baseSafeD, 0, isBatnas, waveAdj)) {
-            G_edges.get(nA.i).push({ ni: nB.i, w: d_nm * penalty });
-            if (!G_edges.has(nB.i)) G_edges.set(nB.i, []);
-            G_edges.get(nB.i).push({ ni: nA.i, w: d_nm * penalty });
+            const wf = wxEdge(ptA, ptB); // Opsi C: null→{mult:1,blocked:false}
+            if (!wf.blocked) {
+              const w = weatherAvoid ? d_nm * penalty * wf.mult : d_nm * penalty;
+              G_edges.get(nA.i).push({ ni: nB.i, w });
+              if (!G_edges.has(nB.i)) G_edges.set(nB.i, []);
+              G_edges.get(nB.i).push({ ni: nA.i, w });
+            }
           }
         }
       }
@@ -1946,10 +1975,10 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
             let d_vi = 1.0;
             for(let k=0; k<valid_nodes.length; k++) if(valid_nodes[k].i === vi) { d_vi = valid_nodes[k].danger; break; }
             const penalty = Math.max(d_vi, nB.danger);
-
-            G_edges.get(vi).push({ ni: nB.i, w: w * penalty });
+            const ww = weatherAvoid ? w * penalty * wxEdge(pt_A, pt_B).mult : w * penalty;
+            G_edges.get(vi).push({ ni: nB.i, w: ww });
             if (!G_edges.has(nB.i)) G_edges.set(nB.i, []);
-            G_edges.get(nB.i).push({ ni: vi, w: w * penalty });
+            G_edges.get(nB.i).push({ ni: vi, w: ww });
             if (++conn >= 15) break;
           }
         }
@@ -1967,11 +1996,11 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v)
                    let d_vi = 1.0;
                    for(let k=0; k<valid_nodes.length; k++) if(valid_nodes[k].i === vi) { d_vi = valid_nodes[k].danger; break; }
                    const penalty = Math.max(d_vi, nB.danger);
-
-                   G_edges.get(vi).push({ ni: nB.i, w: w * penalty });
+                   const ww = weatherAvoid ? w * penalty * wxEdge(pt_A, pt_B).mult : w * penalty;
+                   G_edges.get(vi).push({ ni: nB.i, w: ww });
                    if (!G_edges.has(nB.i)) G_edges.set(nB.i, []);
-                   G_edges.get(nB.i).push({ ni: vi, w: w * penalty });
-                   if (++conn >= 3) break; 
+                   G_edges.get(nB.i).push({ ni: vi, w: ww });
+                   if (++conn >= 3) break;
                }
             }
           }
@@ -2129,9 +2158,11 @@ async function computeRoute(origin, destination, options = {}) {
   const legacyKey = !wxSuffix && options.vesselName ? makeLegacyRouteKey(origName, destName, vesselDraft, options.vesselName, keyExtra) : null;
   const revLegacyKey = !wxSuffix && options.vesselName ? makeLegacyRouteKey(destName, origName, vesselDraft, options.vesselName, keyExtra) : null;
   const routeMemKey = makeRouteMemoryCacheKey(key, origName, destName, vesselDraft, options);
+  // Opsi C (Layer 2): rute penghindar-cuaca bergantung waktu & tak boleh mengotori cache rute Layer 1 → isolasi penuh.
+  const bypassCache = !!options.weatherAvoid;
 
   // Cek apakah rute sudah ada di in-memory bounded LRU cache
-  if (!options.forceRecompute) {
+  if (!options.forceRecompute && !bypassCache) {
     const memHit = getRouteMemCache(routeMemKey);
     if (memHit) {
       return { ...memHit, fromCache: true };
@@ -2139,8 +2170,8 @@ async function computeRoute(origin, destination, options = {}) {
   }
 
   // Cek apakah rute sedang diproses atau sudah diketahui buntu untuk draft <= draft ini
-  if (!options.forceRecompute && _pendingRoutes.has(key)) return _pendingRoutes.get(key);
-  if (!options.forceRecompute && !wxSuffix) {
+  if (!options.forceRecompute && !bypassCache && _pendingRoutes.has(key)) return _pendingRoutes.get(key);
+  if (!options.forceRecompute && !bypassCache && !wxSuffix) {
     const knownDead = isKnownDeadRoute(origName, destName, vesselDraft, speedBand, keyExtra);
     if (knownDead) {
       console.log(`      ⏭️ [Skip Rute Buntu] ${origName} ↔ ${destName} (Draft ${vesselDraft}m ≥ ${knownDead.draft}m yang sudah buntu total).`);
@@ -2198,7 +2229,7 @@ async function computeRoute(origin, destination, options = {}) {
   };
 
   // ⚡ MEMBACA CACHE DARI DATABASE POSTGRESQL (Shared Draft+SpeedBand -> Fallback Legacy VesselName) ⚡
-  if (!options.forceRecompute) {
+  if (!options.forceRecompute && !bypassCache) {
     try {
       const candidateKeys = [key, revKey, legacyKey, revLegacyKey].filter(Boolean);
       const hits = await prisma.spatialRouteCache.findMany({
@@ -2229,7 +2260,7 @@ async function computeRoute(origin, destination, options = {}) {
   // ⚡ [AKHIR BLOK TAMBAHAN] ⚡
   let _res, _rej; const _def = new Promise((r, j) => { _res = r; _rej = j; });
   _def.catch(() => {}); // Prevent unhandled promise rejection crash
-  if (!options.forceRecompute) _pendingRoutes.set(key, _def);
+  if (!options.forceRecompute && !bypassCache) _pendingRoutes.set(key, _def);
   try {
     const vesselSpeed = options.speedKts || options.speed || 12;
     const maxWave = extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0;
@@ -2393,7 +2424,7 @@ async function computeRoute(origin, destination, options = {}) {
         : [bDest.berthLat, bDest.berthLon];
 
       console.log(`\n   🗺️ MEMULAI KALKULASI RUTE (SMART A-STAR ENGINE)...\n`);
-      routeResult = await run_spatial_core(startPt, endPt, baseSafeD, waveAdj, win, options.bathyEngine === 'batnas', origin.name || 'Origin', destination.name || 'Dest');
+      routeResult = await run_spatial_core(startPt, endPt, baseSafeD, waveAdj, win, options.bathyEngine === 'batnas', origin.name || 'Origin', destination.name || 'Dest', options.weatherAvoid || null);
 
       if (routeResult && routeResult.waypoints.length >= 2) {
           // Hubungkan segmen hasil scanning dinamis dari dermaga ke titik awal rute laut lepas
@@ -2420,7 +2451,7 @@ async function computeRoute(origin, destination, options = {}) {
         console.log(`      ⚠️ RUTE ALAMI BUNTU TOTAL: Tidak ada jalur murni air hingga batas pad=${maxPad}.`);
         console.log(`      ⚠️ Mengirimkan data kosong agar rute dicoret dari sistem.`);
         routeResult = { waypoints: [], distanceNm: -1.0 };
-        if (!wxSuffix) recordDeadRoute(origName, destName, vesselDraft, speedBand, keyExtra);
+        if (!wxSuffix && !bypassCache) recordDeadRoute(origName, destName, vesselDraft, speedBand, keyExtra);
     }
 
     let mn = Infinity, mx = -Infinity;
@@ -2457,11 +2488,11 @@ async function computeRoute(origin, destination, options = {}) {
       berthDest: bDest ? { ...bDest, pianc: berthPianc } : null
     };
 
-    try { 
-      await prisma.spatialRouteCache.upsert({ where: { routeKey: key }, update: dbRecord, create: dbRecord }); 
-      
+    try {
+      if (!bypassCache) await prisma.spatialRouteCache.upsert({ where: { routeKey: key }, update: dbRecord, create: dbRecord });
+
       // ⚡ SIMPAN KE JETTY BERTH REPORT DENGAN STANDARDIZED makeJettyKey (Item 7) ⚡
-      if (bOrig) {
+      if (!bypassCache && bOrig) {
         const jOrigKey = makeJettyKey({
           name: origin.name,
           lat: origin.lat,
@@ -2484,7 +2515,7 @@ async function computeRoute(origin, destination, options = {}) {
         };
         await prisma.jettyBerthReport.upsert({ where: { cacheKey: jOrigKey }, update: jOrig, create: jOrig });
       }
-      if (bDest) {
+      if (!bypassCache && bDest) {
         const jDestKey = makeJettyKey({
           name: destination.name,
           lat: destination.lat,
@@ -2523,12 +2554,12 @@ async function computeRoute(origin, destination, options = {}) {
       routeMaxDepth: mx
     });
     const res = { ...dbRecord, status, pianc: finalPianc, weatherCorridor: corridorAnalysis.corridor, governingSegment: corridorAnalysis.governing, fullWeatherCells: corridorAnalysis.fullWeatherCells, totalRealSegments: corridorAnalysis.totalRealSegments, fromCache: false };
-    setRouteMemCache(routeMemKey, { ...res, fromCache: true });
+    if (!bypassCache) setRouteMemCache(routeMemKey, { ...res, fromCache: true });
     if (_res) _res(res); return res;
   } catch (e) {
     if (_rej) _rej(e); throw e;
   } finally {
-    if (!options.forceRecompute) _pendingRoutes.delete(key);
+    if (!options.forceRecompute && !bypassCache) _pendingRoutes.delete(key);
   }
 }
 
