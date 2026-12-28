@@ -2,13 +2,24 @@
 // Shipping cost core shared by Layer 1 (screening distances) and Layer 2 (A* distances + weather speeds).
 const S = require('./siteData');
 const { crf } = require('./geo');
+// Audit zero-deviation item 12: pisahkan tarif LNG vs MDO (bukan 1 harga tunggal) via BBM Engine V2 Rev.9.2.2.
+const { resolveVesselEngineInfo, computeEngineV2CycleCore } = require('../marineFuelEngineService');
+const { LAYER1_DEFAULT_PRICES } = require('../../utils/lngEnergyHelper');
 function params(over = {}) {
   const A = S.ASSUMPTIONS;
+  // Audit zero-deviation item 6: kapasitas kargo efektif = envelope computeVesselCargoEnvelope Rev.9.2.2
+  // (filling_pct − unpumpable_pct; default 0.98 − 0.05 = 0.93), BUKAN loadFactor 0.90 lama dari DB.
+  // Dapat diganti per-skenario lewat params.filling_pct / params.unpumpable_pct, atau over.loadFactor eksplisit.
+  const fill = Number(over.filling_pct) > 0 && Number(over.filling_pct) <= 1 ? Number(over.filling_pct) : 0.98;
+  const heel = Number(over.unpumpable_pct) >= 0 && Number(over.unpumpable_pct) < 1 ? Number(over.unpumpable_pct) : 0.05;
+  const envelopeLoadFactor = +(fill - heel).toFixed(6);
   return {
-    fuelUsdPerTon: over.fuelUsdPerTon ?? A.fuelUsdPerTon,
+    fuelUsdPerTon: over.fuelUsdPerTon ?? A.fuelUsdPerTon, // tarif MDO/MGO (cash fuel)
+    lngUsdPerTon: Number(over.lngUsdPerTon) > 0 ? Number(over.lngUsdPerTon) : (Number(A.lngUsdPerTon) > 0 ? Number(A.lngUsdPerTon) : LAYER1_DEFAULT_PRICES.lngUsdPerTon), // tarif kargo LNG (opportunity)
+    allowForcedLng: over.allowForcedLng ?? over.allow_forced_lng ?? true,
     portCallUsd: over.portCallUsd ?? A.portCallUsd,
     portDaysPerCall: over.portDaysPerCall ?? A.portDaysPerCall,
-    loadFactor: over.loadFactor ?? A.loadFactor,
+    loadFactor: over.loadFactor ?? (Number.isFinite(envelopeLoadFactor) && envelopeLoadFactor > 0 ? envelopeLoadFactor : A.loadFactor),
     operatingDays: over.operatingDays ?? A.finance.daysOperating,
     ownership: over.ownership || 'charter',
     rate: over.rate ?? A.finance.rate,
@@ -41,8 +52,34 @@ function shipCostCore({ vessel, totalM3, cycleSeaDays, seaDaysByPhase = null, ca
   const ballastFuel = seaDaysByPhase ? seaDaysByPhase.ballast * vessel.ballastTonPerDay * seaFuelFactor : null;
   const berthFuel = portDays * vessel.berthTonPerDay;
   const seaFuel = seaDaysByPhase ? ladenFuel + ballastFuel : cycleSeaDays * (vessel.voyageTonPerDay + vessel.ballastTonPerDay) / 2 * seaFuelFactor;
-  const fuelT = cycles * (seaFuel + berthFuel);
-  const fuelUsd = fuelT * p.fuelUsdPerTon;
+  const fuelT = cycles * (seaFuel + berthFuel); // kebutuhan mesin MDO-equivalent (tak berubah dari sebelumnya)
+  // Audit item 12: harga BBM dipisah LNG vs MDO sesuai tipe mesin kapal (BBM Engine V2 Rev.9.2.2), bukan 1 harga tunggal.
+  // fuelT di atas tetap sama; yang berubah hanya PENETAPAN HARGA: pilot/backup MDO dibayar tunai ($/t MDO),
+  // kargo LNG (BOG + Forced LNG + GCU) dihargai sebagai opportunity cost ($/t LNG). Fallback ke harga tunggal bila engine gagal.
+  const ladenDays = seaDaysByPhase ? seaDaysByPhase.laden : cycleSeaDays / 2;
+  const ballastDays = seaDaysByPhase ? seaDaysByPhase.ballast : cycleSeaDays / 2;
+  let fuelUsd, fuelSplit = null;
+  try {
+    const vFuel = seaFuelFactor !== 1
+      ? { ...vessel, voyageTonPerDay: vessel.voyageTonPerDay * seaFuelFactor, ballastTonPerDay: vessel.ballastTonPerDay * seaFuelFactor }
+      : vessel;
+    const fc = computeEngineV2CycleCore({
+      vessel: vFuel, hoursLaden: ladenDays * 24, hoursBallast: ballastDays * 24, hoursBerth: portDays * 24,
+      config: { allow_forced_lng: p.allowForcedLng },
+    });
+    const mdoCashTonCycle = Math.max(0, Number(fc.mdoCashTon) || 0);                                   // pilot + backup (dual-fuel) atau 100% kebutuhan (Non-LNG)
+    const lngCargoTonCycle = Math.max(0, (Number(fc.bogUsedMachineTon) || 0) + (Number(fc.forcedLngTon) || 0) + (Number(fc.gcuTon) || 0)); // kargo LNG terpakai/tersusut
+    const mdoUsdCycle = mdoCashTonCycle * p.fuelUsdPerTon;
+    const lngUsdCycle = lngCargoTonCycle * p.lngUsdPerTon;
+    fuelUsd = cycles * (mdoUsdCycle + lngUsdCycle);
+    fuelSplit = {
+      engineTypeV2: fc.engineTypeV2, isNonLng: fc.isNonLng, mdoCashTonPerCycle: mdoCashTonCycle, lngCargoTonPerCycle: lngCargoTonCycle,
+      mdoUsdPerTon: p.fuelUsdPerTon, lngUsdPerTon: p.lngUsdPerTon,
+      mdoUsdPerYear: cycles * mdoUsdCycle, lngUsdPerYear: cycles * lngUsdCycle,
+    };
+  } catch {
+    fuelUsd = fuelT * p.fuelUsdPerTon; // fallback: harga tunggal seperti sebelum item 12 bila data mesin kapal tidak lengkap
+  }
   const portUsd = cycles * calls * p.portCallUsd;
   let capexUsd = 0, fixedUsd;
   if (p.ownership === 'own') {
@@ -53,8 +90,10 @@ function shipCostCore({ vessel, totalM3, cycleSeaDays, seaDaysByPhase = null, ca
   }
   return {
     fleet, cycles, cycleDays, cycleSeaDays, vesselDays, fuelT, fuelUsd, portUsd, capexUsd, fixedUsd,
+    fuelSplit, // item 12: rincian harga LNG vs MDO (null bila jatuh ke fallback harga tunggal)
     fuelBreakdown: seaDaysByPhase ? {
-      source: 'Vessel', pricing: 'single assumed fuel price', priceUsdPerTon: p.fuelUsdPerTon, cyclesPerYear: cycles, weatherFuelFactor: seaFuelFactor,
+      source: 'Vessel', pricing: fuelSplit ? 'LNG/MDO split (BBM Engine V2)' : 'single assumed fuel price',
+      mdoUsdPerTon: p.fuelUsdPerTon, lngUsdPerTon: fuelSplit ? p.lngUsdPerTon : null, priceUsdPerTon: p.fuelUsdPerTon, cyclesPerYear: cycles, weatherFuelFactor: seaFuelFactor,
       laden: { daysPerCycle: seaDaysByPhase.laden, rateTonPerDay: vessel.voyageTonPerDay * seaFuelFactor, tonPerCycle: ladenFuel, tonPerYear: ladenFuel * cycles },
       ballast: { daysPerCycle: seaDaysByPhase.ballast, rateTonPerDay: vessel.ballastTonPerDay * seaFuelFactor, tonPerCycle: ballastFuel, tonPerYear: ballastFuel * cycles },
       berth: { daysPerCycle: portDays, rateTonPerDay: vessel.berthTonPerDay, tonPerCycle: berthFuel, tonPerYear: berthFuel * cycles },

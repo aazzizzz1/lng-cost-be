@@ -1,0 +1,46 @@
+'use strict';
+/**
+ * Dashboard sensitivitas gaya Layer 1 di atas hasil sweep Layer 2 — per PAKET (v1/v2).
+ * 1) salin logs/benchmark/results_l2_<ver>.jsonl → "Sensitivitas Layer 1/data/results_l2<ver>.jsonl"
+ * 2) jalankan generator Python L1 apa adanya: 04_analyze_results.py lalu 05_build_charts_and_dashboard.py (--version l2<ver>)
+ *
+ * Output: "Sensitivitas Layer 1/output/Dashboard_Sensitivitas_Interaktif_l2<ver>.html" + charts_png_l2<ver>/ dst.
+ * Pemakaian: node scripts/sensitivitasDashboard.js --version=v1   (atau v2)
+ * Prasyarat: Python 3 + lib (pandas numpy matplotlib scipy scikit-learn openpyxl pillow).
+ */
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const arg = (n, d) => { const a = process.argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : d; };
+const VER = (arg('version', 'v2') || 'v2').toLowerCase();
+const TAG = `l2${VER}`; // tag versi untuk generator Python L1 (hindari tabrakan dgn v1/v2 asli L1)
+
+const OUT = path.join(__dirname, '..', 'logs', 'benchmark');
+const SRC_JSONL = path.join(OUT, `results_l2_${VER}.jsonl`);
+const SENS_DIR = path.resolve(__dirname, '..', '..', 'Sensitivitas Layer 1');
+const DST_JSONL = path.join(SENS_DIR, 'data', `results_${TAG}.jsonl`);
+const PY = process.env.PYTHON || 'python';
+
+function die(msg) { console.error(`\n[sensitivitasDashboard] ${msg}`); process.exit(1); }
+
+if (!fs.existsSync(SRC_JSONL)) die(`Belum ada ${SRC_JSONL}. Jalankan 'node scripts/benchmarkSweep.js --version=${VER}' dulu.`);
+if (!fs.existsSync(SENS_DIR)) die(`Folder tidak ditemukan: ${SENS_DIR}`);
+const n = fs.readFileSync(SRC_JSONL, 'utf8').split('\n').filter((l) => l.trim()).length;
+if (!n) die(`${SRC_JSONL} kosong (0 baris). Sweep belum menghasilkan kandidat.`);
+
+fs.mkdirSync(path.dirname(DST_JSONL), { recursive: true });
+fs.copyFileSync(SRC_JSONL, DST_JSONL);
+console.log(`[1/3] Paket ${VER.toUpperCase()}: disalin ${n} baris → ${DST_JSONL}`);
+
+function runPy(script, label) {
+  console.log(`\n[${label}] ${PY} scripts/${script} --version ${TAG}`);
+  const r = spawnSync(PY, [path.join('scripts', script), '--version', TAG], { cwd: SENS_DIR, stdio: 'inherit' });
+  if (r.error) die(`Gagal menjalankan Python (${r.error.message}). Set env PYTHON ke interpreter yang benar, atau jalankan manual.`);
+  if (r.status !== 0) die(`${script} keluar dengan kode ${r.status}.`);
+}
+
+runPy('04_analyze_results.py', '2/3');
+runPy('05_build_charts_and_dashboard.py', '3/3');
+
+console.log(`\nSELESAI (${VER.toUpperCase()}). Dashboard: ${path.join(SENS_DIR, 'output', `Dashboard_Sensitivitas_Interaktif_${TAG}.html`)}`);

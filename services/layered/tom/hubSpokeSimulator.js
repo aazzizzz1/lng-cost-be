@@ -5,7 +5,9 @@
  * Node:  terminal (sumber tak terbatas) → HUB (storage finit, co-located di satu lokasi penerima) → SATELIT (spoke).
  *  - Mother vessel  : terminal ⇄ hub, mengisi storage hub.
  *  - Hub storage    : melayani demand lokal hub + memasok feeder (batas muat feeder = max(0, inv − heel), audit §3.3).
- *  - Feeder vessel  : hub ⇄ satelit (masing-masing feeder dedicated ke satu satelit secara bawaan).
+ *  - Feeder vessel  : hub ⇄ satelit sebagai MILK-LOOP (hub → sat_a → sat_b → … → hub), satu feeder melayani
+ *                     subset satelit (zero-deviation audit H&S; cocok dgn L1 HS_1F = 1 feeder melingkari semua satelit).
+ *                     feederCount = jumlah satelit → kembali ke perilaku dedicated (rute 1-satelit per feeder).
  *
  * Kopling yang membedakan H&S dari milk-run:
  *  - Gangguan mother tidak langsung menstarve satelit selama inventori hub masih ada (resilience H&S).
@@ -46,6 +48,20 @@ function resolveHubContract(cfg) {
   return { hubStop, satellites, storageM3, heelFrac, fillPct, initialFrac, feederVessel, feederCount, motherCount };
 }
 
+/**
+ * Bagi satelit menjadi rute milk-loop per feeder (round-robin seimbang, mempertahankan urutan satelit).
+ * feederCount=1 → 1 rute berisi SEMUA satelit (milk-loop penuh, = L1 HS_1F).
+ * feederCount>=jumlah satelit → tiap rute 1 satelit (= perilaku shuttle dedicated lama).
+ */
+function assignFeederRoutes(sats, feederCount) {
+  const n = sats.length;
+  if (!n) return [[]];
+  const F = Math.max(1, Math.min(Math.floor(feederCount) || 1, n));
+  const routes = Array.from({ length: F }, () => []);
+  sats.forEach((s, i) => routes[i % F].push(s)); // round-robin → setiap rute tetap dalam urutan array satelit
+  return routes;
+}
+
 const DEMAND_SHAPES = { baseload: [1, 1, 1, 1], follower: [0.5, 1, 1, 1.5], peaker: [0, 0, 1, 3] };
 function demandRateAt(baseM3h, profile, tH) {
   const shape = profile && DEMAND_SHAPES[profile];
@@ -58,7 +74,7 @@ function simulateHubSpoke(cfg) {
   const { hubInventoryStep, transferredWithinHorizon, evaluatePass, recoveryHours } = require('./horizonSimulator');
   const H = cfg.horizonDays * 24;
   const p = { filling_pct: 0.98, unpumpable_pct: 0.05, maintenance_days: 10, ...(cfg.params || {}) };
-  const target = Number.isFinite(cfg.serviceLevelTarget) ? cfg.serviceLevelTarget : 0.9;
+  const target = Number.isFinite(cfg.serviceLevelTarget) ? cfg.serviceLevelTarget : 0.97; // L2-04: default 0.97 (bukan 0.90)
   const tomOpt = cfg.tomOptions || {};
   const wx = cfg.weather;
   const storageBorFrac = Math.max(0, Number(p.storage_bor_pct_day ?? 0.04)) / 100;
@@ -199,14 +215,17 @@ function simulateHubSpoke(cfg) {
   const motherProfHub = hub.profile;
   const feederProfHub = resolveProfile(hc.feederVessel, { rc: hub.name ? (hc.hubStop.rc || 'RC1') : 'RC1', unknownPolicy: tomOpt.unknownPolicy });
   const mothers = Array.from({ length: hc.motherCount }, (_, i) => mkVessel(cfg.vessel, i + 1, 'mother', terminal.name));
-  const feeders = Array.from({ length: hc.feederCount }, (_, i) => { const v = mkVessel(hc.feederVessel, i + 1, 'feeder', hub.name); v.assignedSat = sats.length ? sats[i % sats.length] : null; return v; });
+  // Feeder milk-loop: tiap feeder dapat RUTE (subset satelit). feederCount=1 → 1 feeder melingkari semua satelit (L1 HS_1F).
+  const feederRoutes = assignFeederRoutes(sats, hc.feederCount);
+  const feeders = feederRoutes.map((route, i) => { const v = mkVessel(hc.feederVessel, i + 1, 'feeder', hub.name); v.route = route; v.assignedSat = route[0] || null; return v; });
+  const actualFeederCount = feeders.length;
   const vessels = [...mothers, ...feeders];
 
   const q = new MinQ();
   const motherCycleNm = (legOf(terminal.name, hub.name).nm) * 2;
   const motherCycleH = motherCycleNm / (Number(cfg.vessel.speedKnot) || 14) + 24 + mothers[0].loadM3 / getCappedVesselPumpRate(cfg.vessel) * 2;
   mothers.forEach((v, i) => { v.t = (i * motherCycleH) / hc.motherCount; v.budget.idleH += v.t; q.push({ t: v.t, v }); });
-  feeders.forEach((v, i) => { v.t = (i % Math.max(1, sats.length)) * 6; v.budget.idleH += v.t; q.push({ t: v.t, v }); });
+  feeders.forEach((v, i) => { v.t = i * 6; v.budget.idleH += v.t; q.push({ t: v.t, v }); });
 
   const allNodes = [hub, ...sats];
   let guard = 0;
@@ -235,12 +254,15 @@ function simulateHubSpoke(cfg) {
       v.plannedTrips++; if (v._tripBad) v.disruptedTrips++;
       q.push({ t: v.t, v });
     } else {
-      // feeder: hub → satelit → hub
-      const sat = v.assignedSat || sats[0];
-      if (!sat) continue;
+      // feeder MILK-LOOP: hub → sat_a → sat_b → … → hub (satu feeder melayani subset/semua satelit; L1 HS_1F)
+      const route = (v.route && v.route.length) ? v.route : (v.assignedSat ? [v.assignedSat] : (sats.length ? [sats[0]] : []));
+      if (!route.length) continue;
       advanceNode(hub, v.t);
+      // Kebutuhan tiap satelit pada rute (ruang tangki + buffer 12 jam demand); total dibatasi kapasitas feeder.
+      const perSatWant = route.map((sat) => { advanceNode(sat, v.t); return Math.max(0, Math.min(sat.maxM3 - sat.inv + sat.demandM3h * 12, sat.maxM3 - sat.heelM3)); });
+      const totalWant = perSatWant.reduce((a, b) => a + b, 0);
       // Batas muat feeder = max(0, inv hub − heel) (audit §3.3)
-      const want = Math.max(0, Math.min(v.loadM3 - v.cargo, sat.maxM3 - sat.inv + sat.demandM3h * 12));
+      const want = Math.max(0, Math.min(v.loadM3 - v.cargo, totalWant));
       const step = hubInventoryStep({ hubInv: hub.inv, heel: hub.heelM3, feederDemands: [want] });
       const give = step.allocations[0].loaded;
       if (give < 1) {
@@ -251,21 +273,30 @@ function simulateHubSpoke(cfg) {
       const pcL = portCall(v, hub.name, hub.lat, hub.lon, hub.siteLevel, feederProfHub, 'LOAD', give, cfg.hub?.qShoreM3h);
       const loadedInH = transferredWithinHorizon(pcL, H);
       hub.inv = Math.max(hub.heelM3, hub.inv - loadedInH); hub.feederLoadedM3 += loadedInH; // kurangi inventori hub
-      if (loadedInH > 0) hub.events.push({ tH: +Math.min(v.t, H).toFixed(3), m3: -(+loadedInH.toFixed(1)), kind: 'feeder-out', sat: sat.name });
+      if (loadedInH > 0) hub.events.push({ tH: +Math.min(v.t, H).toFixed(3), m3: -(+loadedInH.toFixed(1)), kind: 'feeder-out', sats: route.map((s) => s.name) });
       v.cargo = Math.min(v.cap, v.cargo + loadedInH); v.trips++;
       if (v.t >= H) continue;
-      sail(v, hub.name, sat.name);
-      if (v.t >= H) continue;
-      advanceNode(sat, v.t);
-      const deliverable = Math.max(0, v.cargo - v.heel);
-      const room = Math.max(0, sat.maxM3 - sat.inv + sat.demandM3h * 12);
-      const pcU = portCall(v, sat.name, sat.lat, sat.lon, sat.siteLevel, sat.profile, 'UNLOAD', Math.min(deliverable, room), sat.qShoreM3h);
-      sat.calls++;
-      const inH = transferredWithinHorizon(pcU, H);
-      const got = deliverNode(sat, Math.min(H, Math.max(pcU.arrivalH, (pcU.departAtRawH ?? pcU.departAtH) - 2)), inH);
-      v.cargo -= got;
-      if (v.t >= H) continue;
-      sail(v, sat.name, hub.name);
+      // Kunjungi tiap satelit pada rute, bagikan kargo proporsional kebutuhan (hub→sat1→…→satK)
+      let prev = hub.name, aborted = false;
+      for (let k = 0; k < route.length; k++) {
+        const sat = route[k];
+        sail(v, prev, sat.name);
+        if (v.t >= H) { aborted = true; break; }
+        advanceNode(sat, v.t);
+        const share = totalWant > 0 ? perSatWant[k] / totalWant : 1 / route.length;
+        const deliverable = Math.max(0, v.cargo - v.heel);
+        const room = Math.max(0, sat.maxM3 - sat.inv + sat.demandM3h * 12);
+        const planned = Math.min(deliverable, room, loadedInH * share + sat.demandM3h * 12);
+        const pcU = portCall(v, sat.name, sat.lat, sat.lon, sat.siteLevel, sat.profile, 'UNLOAD', Math.max(0, planned), sat.qShoreM3h);
+        sat.calls++;
+        const inH = transferredWithinHorizon(pcU, H);
+        const got = deliverNode(sat, Math.min(H, Math.max(pcU.arrivalH, (pcU.departAtRawH ?? pcU.departAtH) - 2)), inH);
+        v.cargo -= got;
+        prev = sat.name;
+        if (v.t >= H) { aborted = true; break; }
+      }
+      if (aborted) continue;
+      sail(v, prev, hub.name); // satelit terakhir → hub
       v.plannedTrips++; if (v._tripBad) v.disruptedTrips++;
       q.push({ t: v.t, v });
     }
@@ -316,9 +347,10 @@ function simulateHubSpoke(cfg) {
 
   const aborted = agg.tom.aborted || 0;
   const compatHold = allNodes.some((s) => s.profile.compatibility === 'UNKNOWN' && tomOpt.unknownPolicy === 'HOLD');
-  const passDecision = evaluatePass({ supplyAvailability: serviceLevel, target, compatHold, aborted });
+  const passDecision = evaluatePass({ energyServiceLevel, supplyAvailability: serviceLevel, target, compatHold, aborted });
 
-  const notes = [`Hub-and-Spoke dimodelkan fisik: hub co-located di ${hub.name} (storage ${Math.round(hc.storageM3).toLocaleString('id-ID')} m³, heel ${(hc.heelFrac * 100).toFixed(0)}%), ${hc.motherCount} mother (${cfg.vessel.name}) terminal⇄hub, ${hc.feederCount} feeder (${hc.feederVessel.name}, ${Math.round(hc.feederVessel.capacityM3).toLocaleString('id-ID')} m³) hub⇄${sats.map((s) => s.name).join('/')}.`];
+  const loopDesc = feeders.map((v) => (v.route || []).map((s) => s.name).join('→')).filter(Boolean);
+  const notes = [`Hub-and-Spoke dimodelkan fisik: hub co-located di ${hub.name} (storage ${Math.round(hc.storageM3).toLocaleString('id-ID')} m³, heel ${(hc.heelFrac * 100).toFixed(0)}%), ${hc.motherCount} mother (${cfg.vessel.name}) terminal⇄hub, ${actualFeederCount} feeder (${hc.feederVessel.name}, ${Math.round(hc.feederVessel.capacityM3).toLocaleString('id-ID')} m³) milk-loop hub→[${loopDesc.join('] , [')}]→hub.`];
   if (!cfg.hub) notes.push('Kontrak hub memakai AUTO-DEFAULT (hub = lokasi storage terbesar; feeder ≈ 35% kapasitas mother). Untuk penelitian, tetapkan cfg.hub (lokasi, storageM3, feederVessel, feederCount) secara eksplisit.');
 
   return {
@@ -336,7 +368,8 @@ function simulateHubSpoke(cfg) {
       name: hub.name, storageM3: Math.round(hc.storageM3), heelM3: Math.round(hub.heelM3), initialInventoryM3: Math.round(hub.initialInventoryM3), endInventoryM3: Math.round(hub.inv),
       motherDeliveredM3: Math.round(hub.motherDeliveredM3), feederLoadedM3: Math.round(hub.feederLoadedM3), localConsumedM3: Math.round(hub.consumedM3),
       minInventoryM3: Math.round(Math.min(...hub.daily.map((d) => d.minM3), hub.inv)), stockoutH: +hub.stockoutH.toFixed(1),
-      motherCount: hc.motherCount, feederCount: hc.feederCount, feederVessel: hc.feederVessel.name, feederCapacityM3: Math.round(hc.feederVessel.capacityM3), satellites: sats.map((s) => s.name),
+      motherCount: hc.motherCount, feederCount: actualFeederCount, feederVessel: hc.feederVessel.name, feederCapacityM3: Math.round(hc.feederVessel.capacityM3), satellites: sats.map((s) => s.name),
+      feederLoops: feeders.map((v) => ({ feeder: v.name, route: (v.route || []).map((s) => s.name) })),
       heelM3Floor: Math.round(hub.heelM3), maxM3: Math.round(hub.maxM3), daily: hub.daily,
       // Ledger event hub (mother-in + / feeder-out −) & parameter untuk rekonstruksi rumus Excel.
       demandM3h: +hub.demandM3h.toFixed(3), borDayFrac: hub.borDayFrac, events: hub.events,

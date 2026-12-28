@@ -22,11 +22,20 @@ const clean = (n) => String(n ?? '').replace(/^\s*\d+x\s+/i, '').replace(/^\s*\[
 /** Normalisasi input pengguna Layer 2 (dipakai juga oleh middleware). */
 function normalizeLayer2Options(body = {}) {
   let sl = body.serviceLevelTarget ?? body.params?.serviceLevelTarget;
-  sl = sl === '' || sl == null ? 0.9 : Number(sl);
+  sl = sl === '' || sl == null ? 0.97 : Number(sl); // L2-04 (audit item 4): default target 0.97, bukan 0.90
   if (Number.isFinite(sl) && sl > 1) sl /= 100; // terima 90 atau 0.9
   const t = body.tomOptions || {};
+  // Audit item 5: peta initial_inventory_mode/initialTankMode Layer 1 → fraksi isi awal tangki
+  // (steady_state = 0.50, startup = 0.00) agar MESIN (bukan hanya adapter Mode B) menghormati mode tangki L1.
+  // Hanya berlaku bila mode diberikan & layer2InitialFillPct tidak di-set eksplisit.
+  const invMode = String(body.initial_inventory_mode ?? body.initialTankMode ?? body.params?.initial_inventory_mode ?? '').toLowerCase();
+  const initialFromMode = invMode.startsWith('startup') ? 0 : (invMode.startsWith('steady') ? 0.5 : null);
+  // Audit item 7: mode kalibrasi Zero-Deviation (calm) — paksa storage_bor=0 & isi awal dari mode L1 (bawaan 0.50),
+  // TANPA mengubah default live-app (0.98 / 0.04%). Diaktifkan eksplisit oleh pemanggil/adapter.
+  const calmBaseline = body.layer2CalmBaseline === true || body.zeroDeviationCalm === true;
   return {
     serviceLevelTarget: sl,
+    calmBaseline,
     tomOptions: {
       tomMode: ['TOM-0', 'TOM-1', 'TOM-2'].includes(t.tomMode) ? t.tomMode : 'TOM-1',
       missingPolicy: t.missingPolicy === 'STRICT' ? 'STRICT' : 'PROXY',
@@ -60,8 +69,10 @@ function normalizeLayer2Options(body = {}) {
     warmupDays: Number(body.layer2WarmupDays) > 0 ? Math.min(90, Math.floor(Number(body.layer2WarmupDays))) : 0,
     // L2-01: kontrak data Hub-and-Spoke (opsional). Bila null, simulator H&S pakai auto-default (hub=storage terbesar, feeder≈35%).
     hub: body.hub && typeof body.hub === 'object' ? body.hub : null,
-    // Isi tangki penerima di awal horizon (fraksi kapasitas). Bawaan = filling_pct Layer 1 (98%).
-    initialFillPct: Number(body.layer2InitialFillPct) > 0 && Number(body.layer2InitialFillPct) <= 1 ? Number(body.layer2InitialFillPct)
+    // Isi tangki penerima di awal horizon (fraksi kapasitas). Prioritas: eksplisit → mode L1 (item 5) → calm 0.50 → filling_pct → 0.98.
+    initialFillPct: (Number(body.layer2InitialFillPct) > 0 && Number(body.layer2InitialFillPct) <= 1) ? Number(body.layer2InitialFillPct)
+      : initialFromMode != null ? initialFromMode
+      : calmBaseline ? 0.5
       : (Number(body.params?.filling_pct) > 0 && Number(body.params?.filling_pct) <= 1 ? Number(body.params.filling_pct) : 0.98),
     // Semua kapal Layer 1 diuji (bawaan 'ALL', maks 60); angka = batasi N kapal termurah
     maxCandidates: body.layer2MaxCandidates == null || body.layer2MaxCandidates === 'ALL' || !(Number(body.layer2MaxCandidates) > 0) ? 60 : Math.min(60, Math.floor(Number(body.layer2MaxCandidates))),
@@ -324,7 +335,8 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     const common = {
       startDate: horizon.startDate, horizonDays: horizon.days, vessel, fleetSize, topology, weatherRouteFn,
       terminal: { name: terminalLoc.name, lat: terminalLoc.latitude, lon: terminalLoc.longitude, siteLevel: 'MS2' },
-      stops, legs, params: p, serviceLevelTarget: opts.serviceLevelTarget, tomOptions: opts.tomOptions, vwrmLimits,
+      // Item 7: mode calm Zero-Deviation → storage BOR tangki darat = 0 (L1 tak menghitung susut tangki); selain itu pakai p apa adanya.
+      stops, legs, params: opts.calmBaseline ? { ...p, storage_bor_pct_day: 0 } : p, serviceLevelTarget: opts.serviceLevelTarget, tomOptions: opts.tomOptions, vwrmLimits,
       vwrmPolicy: opts.vwrmPolicy.mode === 'REV06' ? opts.vwrmPolicy : null,
       berthsByLoc: opts.berthsByLoc, // L2-06: kapasitas berth per lokasi (antrean multikapal)
       warmupDays: opts.warmupDays, // L2-11: warm-up inventori awal

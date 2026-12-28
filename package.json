@@ -14,7 +14,17 @@
     "seed:layer2": "node prisma/seedLayer2.js",
     "db:setup:layer1": "prisma migrate deploy && prisma generate && node prisma/seedLayer1.js && node scripts/verifyLayer1ReferenceData.js",
     "db:setup:supplychain": "prisma migrate deploy && prisma generate && node prisma/seedLayer1.js && node prisma/seedLngSupplychain.js && node scripts/verifyLayer1ReferenceData.js",
-    "verify:layer1-data": "node scripts/verifyLayer1ReferenceData.js"
+    "verify:layer1-data": "node scripts/verifyLayer1ReferenceData.js",
+    "bench:smoke": "node scripts/benchmarkSweep.js --version=v1 --limit=1",
+    "bench:weather-years": "node scripts/weatherWorstYears.js --all",
+    "bench:sweep:v1": "node scripts/benchmarkSweep.js --version=v1",
+    "bench:sweep:v2": "node scripts/benchmarkSweep.js --version=v2",
+    "bench:report": "node scripts/benchmarkReport.js",
+    "bench:dashboard:v1": "node scripts/sensitivitasDashboard.js --version=v1",
+    "bench:dashboard:v2": "node scripts/sensitivitasDashboard.js --version=v2",
+    "bench:v1": "node scripts/benchmarkSweep.js --version=v1 && node scripts/sensitivitasDashboard.js --version=v1",
+    "bench:v2": "node scripts/benchmarkSweep.js --version=v2 && node scripts/sensitivitasDashboard.js --version=v2",
+    "bench:all": "node scripts/benchmarkSweep.js --version=v1 && node scripts/benchmarkSweep.js --version=v2 && node scripts/benchmarkReport.js && node scripts/sensitivitasDashboard.js --version=v1 && node scripts/sensitivitasDashboard.js --version=v2"
   },
   "prisma": {
     "seed": "node prisma/seed.js"
