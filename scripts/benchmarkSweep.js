@@ -36,6 +36,7 @@ const NO_EXCEL = flag('no-excel');
 const LIMIT = Number(opt('limit', 0)) || 0;
 const TIMEOUT_MS = (Number(opt('timeoutMin', 180)) || 180) * 60 * 1000;
 const MAX_RETRY = Number(opt('retries', 3)) || 3; // auto-retry HANYA saat crash/OOM/timeout (bukan hasil L2 yang sah)
+const JOBS = Math.max(1, Number(opt('jobs', 1)) || 1); // worker pool: combo paralel (tiap combo = 1 proses Node 1-thread). Default 1 = sekuensial (perilaku lama). Tiap job buka koneksi Prisma + decode window BATNAS (~100–200 MB) sendiri; pilih <= jumlah core & sisakan RAM.
 // Tahun cuaca TERBURUK di KORIDOR rute kita (sumber→PLTMG, TERMASUK Arun→NT di V2), BUKAN seluruh grid!
 // Dihitung scripts/weatherWorstYears.js (sel grid <=50 NM dari garis sumber→tiap PLTMG). Gabungan V2:
 //   2022 = terganas gabungan (Hs #1 & angin #2), 2013 = angin #1 + Hs kuat (dominan NT),
@@ -283,21 +284,25 @@ async function writeSummaryXlsx(rows, funnelRows) {
 
   const allRows = [];
   // muat kembali baris lama (resume) dari kpi.json yang sudah ada
-  let done = 0, failed = 0; const t0 = Date.now(); const durations = [];
-  for (let i = 0; i < toRun.length; i++) {
-    const c = toRun[i];
+  let done = 0, failed = 0, finished = 0; const t0 = Date.now(); const durations = [];
+  if (JOBS > 1) console.log(`Paralel : ${JOBS} job serentak (tiap combo = 1 proses Node 1-thread)\n`);
+
+  // Proses 1 combo: resume-skip → tulis combo.json → jalankan (auto-retry) → catat csv. Aman dipanggil paralel:
+  // tiap combo menulis folder sendiri, appendFileSync atomik per baris, dan semua bookkeeping JS 1-thread (hanya child yang paralel).
+  async function processCombo(c, i) {
     const dir = path.join(COMBOS_DIR, c.comboKey);
     fs.mkdirSync(dir, { recursive: true });
     const kpiPath = path.join(dir, 'kpi.json');
     if (RESUME && fs.existsSync(kpiPath)) {
-      try { const prev = JSON.parse(fs.readFileSync(kpiPath, 'utf8')); allRows.push({ ...c, ...prev }); done++; console.log(`[${i + 1}/${toRun.length}] SKIP (sudah ada) ${c.comboKey}`); continue; } catch (_) { /* jalankan ulang */ }
+      try { const prev = JSON.parse(fs.readFileSync(kpiPath, 'utf8')); console.log(`[${i + 1}/${toRun.length}] SKIP (sudah ada) ${c.comboKey}`); return { ...c, ...prev }; } catch (_) { /* jalankan ulang */ }
     }
     fs.writeFileSync(path.join(dir, 'combo.json'), JSON.stringify({
       ...c, baseParams, serviceLevelTarget: SL_TARGET, noExcel: NO_EXCEL,
       timeHorizon: { startDate: `${c.year}-01-01`, endDate: `${c.year}-12-31` },
     }, null, 2));
 
-    const eta = durations.length ? `${((durations.reduce((a, b) => a + b, 0) / durations.length) * (toRun.length - i) / 60).toFixed(0)} mnt tersisa (est)` : '';
+    // ETA: rata-rata durasi × sisa combo ÷ jumlah job (wall-clock perkiraan dgn paralelisasi).
+    const eta = durations.length ? `${((durations.reduce((a, b) => a + b, 0) / durations.length) * (toRun.length - finished) / JOBS / 60).toFixed(0)} mnt tersisa (est)` : '';
     console.log(`[${i + 1}/${toRun.length}] RUN ${c.comboKey} ... ${eta}`);
     // Auto-retry (seperti supervisor L1): ulang HANYA bila crash/OOM/timeout — bukan hasil L2 yang sah
     // (NO_SELECTION / service level gagal adalah output valid, tidak diulang).
@@ -309,14 +314,26 @@ async function writeSummaryXlsx(rows, funnelRows) {
       if (!crashed || attempt > MAX_RETRY) break;
       console.log(`     ↻ retry ${attempt}/${MAX_RETRY} (crash/timeout · exit ${code})`);
     }
-    if (kpi) kpi.attempts = attempt;
+    if (kpi) { kpi.attempts = attempt; durations.push(kpi.durationS || 0); }
     const row = { ...c, ...(kpi || { status: 'NO_KPI', error: `exit ${code}`, attempts: attempt }) };
-    allRows.push(row);
     fs.appendFileSync(csvPath, csvRow(row) + '\n');
-    if (kpi) durations.push(kpi.durationS || 0);
-    if (row.status === 'OK') done++; else { failed++; }
     console.log(`     → ${row.status}${row.selectedVessel ? ` · kapal ${row.selectedVessel}` : ''}${row.serviceLevelPct != null ? ` · SL ${row.serviceLevelPct}%` : ''}${row.error ? ` · ${String(row.error).slice(0, 80)}` : ''} (${row.durationS || '?'}s)`);
+    return row;
   }
+
+  // Worker pool: hingga JOBS combo berjalan serentak; tiap worker ambil indeks berikutnya sampai habis.
+  let nextIdx = 0;
+  async function worker() {
+    for (;;) {
+      const i = nextIdx++;
+      if (i >= toRun.length) return;
+      const row = await processCombo(toRun[i], i);
+      allRows.push(row);
+      finished++;
+      if (row.status === 'OK') done++; else failed++;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(JOBS, toRun.length) || 1 }, () => worker()));
 
   const funnelRows = aggregateFunnel();
   const nL1 = aggregateL1Schema();
