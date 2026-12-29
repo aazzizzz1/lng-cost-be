@@ -312,12 +312,21 @@ function buildL1SchemaRecords(out, c) {
     }
   } catch (e) {
     err = e;
-    kpi = { status: 'RUN_ERROR', error: String(e.message || e) };
-    fs.writeFileSync(path.join(dir, 'error.txt'), (e && e.stack) ? e.stack : String(e));
+    const sc = e && e.statusCode;
+    const msg = String(e.message || e);
+    // Bedakan HASIL BISNIS DETERMINISTIK (infeasible) dari CRASH transient:
+    //  - 4xx dari engine (mis. supplychainLayers 422 "tidak ada kandidat layak") ATAU pesan screening infeasible
+    //    = hasil sah & pasti berulang → status NO_CANDIDATE, exit 0, TIDAK di-retry / TIDAK diulang saat resume.
+    //  - selain itu (koneksi DB, OOM, timeout, bug) = RUN_ERROR, exit 1 → benchmarkSweep retry.
+    const infeasible = (typeof sc === 'number' && sc >= 400 && sc < 500) ||
+      /tidak ada kandidat|tidak ada skenario layak|memenuhi kendala screening/i.test(msg);
+    kpi = { status: infeasible ? 'NO_CANDIDATE' : 'RUN_ERROR', statusCode: (typeof sc === 'number' ? sc : null), error: msg };
+    fs.writeFileSync(path.join(dir, infeasible ? 'infeasible.txt' : 'error.txt'), (e && e.stack) ? e.stack : String(e));
   }
   const durationS = +((Date.now() - t0) / 1000).toFixed(1);
   const line = { comboKey: combo.comboKey, durationS, ...kpi };
   fs.writeFileSync(path.join(dir, 'kpi.json'), JSON.stringify(line, null, 2));
   process.stdout.write('KPI ' + JSON.stringify(line) + '\n');
-  process.exit(err ? 1 : 0);
+  // exit 1 HANYA untuk crash asli (RUN_ERROR) agar di-retry; NO_CANDIDATE/OK/NO_SELECTION = exit 0 (hasil sah).
+  process.exit(kpi && kpi.status === 'RUN_ERROR' ? 1 : 0);
 })().catch((e) => { console.error('FATAL', e && e.stack ? e.stack : e); process.exit(3); });
