@@ -109,7 +109,11 @@ async function loadDestinations(prisma) {
     select: { name: true, province: true },
     orderBy: [{ province: 'asc' }, { name: 'asc' }],
   });
-  return rows;
+  // Hanya node demand RUPTL resmi (RUPTL_BBTUD) — buang entri non-demand spt "ORU Papua High/Low".
+  const known = rows.filter((r) => RUPTL_BBTUD[r.name] != null);
+  const skipped = rows.filter((r) => RUPTL_BBTUD[r.name] == null).map((r) => r.name);
+  if (skipped.length) console.log(`  (dilewati ${skipped.length} lokasi non-demand RUPTL: ${skipped.join(', ')})`);
+  return known;
 }
 
 function buildCombos(dests) {
