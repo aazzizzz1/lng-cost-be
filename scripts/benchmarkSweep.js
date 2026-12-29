@@ -5,8 +5,8 @@
  *   - sumber   : Badak NGL Bontang, Tangguh LNG, Donggi Senoro LNG
  *   - tujuan   : seluruh Location type='plant' di NTB / NTT / Papua (otomatis dari DB)
  *   - topologi : point-to-point (per 1 tujuan) + milk-run / hub-spoke / hybrid (per WILAYAH, banyak tujuan)
- *   - demand   : 5,10,20,30,40,50,60,70,80,90,100,125,150,175,200 % dari nominal per lokasi
- *   - tahun    : 2010 & 2019 (data cuaca 3-jam tersedia 2007+; dipilih tahun ganas & panjang)
+ *   - demand   : 5,10,20,30,40,50,60,70,80,90,100,125,150,175,200 % dari profil RUPTL per-PLTMG (BBTUD @100%)
+ *   - tahun    : 2013, 2017, 2022 (data cuaca 3-jam tersedia 2007+; dipilih tahun terganas per koridor rute)
  *   - kapal    : shortlist Layer 1 (53 kapal disaring penuh di L1, shortlist diuji di L2)
  *
  * Tiap kombinasi dijalankan di PROSES ANAK (benchmarkOne.js) → isolasi memori, resume otomatis.
@@ -255,7 +255,7 @@ async function writeSummaryXlsx(rows, funnelRows) {
   console.log(`Tujuan   : ${dests.length} lokasi (${DEST_PROVINCES.join(', ')})`);
   dests.forEach((d) => console.log(`           - ${d.name} [${d.province}]`));
   console.log(`Topologi : ${TOPOS.join(', ')}`);
-  console.log(`Demand % : ${DEMAND.join(', ')} (nominal ${NOMINAL} mmscfd/lokasi @100%)`);
+  console.log(`Demand % : ${DEMAND.join(', ')} (% dari profil RUPTL per-PLTMG; BBTUD @100%, fallback nominal ${NOMINAL})`);
   console.log(`Tahun    : ${YEARS.join(', ')}  |  target SL ${(SL_TARGET * 100).toFixed(0)}%`);
   const nScenarios = new Set(combos.map((c) => c.scenarioId)).size;
   console.log(`TOTAL kombinasi: ${combos.length}${LIMIT ? ` (dibatasi --limit=${LIMIT})` : ''}  ·  ${nScenarios} skenario (scenarioId)`);

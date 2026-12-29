@@ -23,13 +23,18 @@ const combo = JSON.parse(fs.readFileSync(path.join(dir, 'combo.json'), 'utf8'));
 function buildBody(c) {
   // GHV terminal sumber (BTU/SCF) → BBTUD↔MMSCFD sama persis L1; fallback ke template lalu default engine 1050.
   const heatingValue = c.heatingValue ?? c.baseParams?.heatingValue ?? null;
-  const params = { ...c.baseParams, timeHorizon: c.timeHorizon, weatherEnabled: true, siteWeatherEnabled: true };
+  // bathyEngine DIPAKSA 'batnas' (bukan default controller 'gebco'): Layer 1 memakai batnas
+  // (rebuildRouteCache.js "L1=batnas"), jadi L2 wajib batnas agar routing bit-identik dgn L1
+  // DAN agar tidak jatuh ke GEBCO .nc (yang bisa absen di mesin runner). BATNAS mencakup
+  // seluruh lokasi RUPTL [lon 90–150, lat −20–20].
+  const params = { ...c.baseParams, timeHorizon: c.timeHorizon, weatherEnabled: true, siteWeatherEnabled: true, bathyEngine: 'batnas' };
   if (heatingValue != null) params.heatingValue = heatingValue;
   return {
     terminal: c.terminalName,
     locations: c.locations,
     demand: c.demand,
     params,
+    bathyEngine: 'batnas',
     topologyMode: c.topology,
     timeHorizon: c.timeHorizon,
     weatherEnabled: true,
