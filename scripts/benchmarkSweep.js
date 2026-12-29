@@ -36,7 +36,11 @@ const NO_EXCEL = flag('no-excel');
 const LIMIT = Number(opt('limit', 0)) || 0;
 const TIMEOUT_MS = (Number(opt('timeoutMin', 180)) || 180) * 60 * 1000;
 const MAX_RETRY = Number(opt('retries', 3)) || 3; // auto-retry HANYA saat crash/OOM/timeout (bukan hasil L2 yang sah)
-const JOBS = Math.max(1, Number(opt('jobs', 1)) || 1); // worker pool: combo paralel (tiap combo = 1 proses Node 1-thread). Default 1 = sekuensial (perilaku lama). Tiap job buka koneksi Prisma + decode window BATNAS (~100–200 MB) sendiri; pilih <= jumlah core & sisakan RAM.
+// worker pool: combo paralel (tiap combo = 1 proses Node 1-thread). Default 1 = sekuensial (perilaku lama).
+// Prioritas: --jobs=N (CLI) > env BENCH_JOBS > 1. Env dipakai agar `bench:all` (rantai v1&&v2&&...) ikut paralel
+// via `$env:BENCH_JOBS=10; npm run bench:all`. Tiap job buka koneksi Prisma + decode window BATNAS (~100–200 MB)
+// sendiri; pilih <= jumlah core FISIK & sisakan RAM.
+const JOBS = Math.max(1, Number(opt('jobs', process.env.BENCH_JOBS || 1)) || 1);
 // Tahun cuaca TERBURUK di KORIDOR rute kita (sumber→PLTMG, TERMASUK Arun→NT di V2), BUKAN seluruh grid!
 // Dihitung scripts/weatherWorstYears.js (sel grid <=50 NM dari garis sumber→tiap PLTMG). Gabungan V2:
 //   2022 = terganas gabungan (Hs #1 & angin #2), 2013 = angin #1 + Hs kuat (dominan NT),
