@@ -41,6 +41,16 @@ const MAX_RETRY = Number(opt('retries', 3)) || 3; // auto-retry HANYA saat crash
 // via `$env:BENCH_JOBS=10; npm run bench:all`. Tiap job buka koneksi Prisma + decode window BATNAS (~100–200 MB)
 // sendiri; pilih <= jumlah core FISIK & sisakan RAM.
 const JOBS = Math.max(1, Number(opt('jobs', process.env.BENCH_JOBS || 1)) || 1);
+// Batasi pool koneksi Prisma per PROSES. Default pool Prisma = 2×core+1 (~21 koneksi); dgn JOBS proses
+// paralel, JOBS×21 cepat menembus max_connections Postgres (default 100) → error "Too many database connections".
+// Dgn connection_limit kecil, total ≈ (JOBS+1)×CONN_LIMIT. CLI --connLimit=N > env BENCH_CONN_LIMIT > 5.
+// Diterapkan ke DATABASE_URL di process.env SEBELUM require('../config/db') & sebelum spawn → parent + semua anak
+// (anak warisi process.env; dotenv default tidak menimpa env yg sudah ada) pakai pool kecil yang sama.
+const CONN_LIMIT = Math.max(1, Number(opt('connLimit', process.env.BENCH_CONN_LIMIT || 5)) || 5);
+if (process.env.DATABASE_URL && !/[?&]connection_limit=/.test(process.env.DATABASE_URL)) {
+  const sep = process.env.DATABASE_URL.includes('?') ? '&' : '?';
+  process.env.DATABASE_URL = `${process.env.DATABASE_URL}${sep}connection_limit=${CONN_LIMIT}&pool_timeout=30`;
+}
 // Tahun cuaca TERBURUK di KORIDOR rute kita (sumber→PLTMG, TERMASUK Arun→NT di V2), BUKAN seluruh grid!
 // Dihitung scripts/weatherWorstYears.js (sel grid <=50 NM dari garis sumber→tiap PLTMG). Gabungan V2:
 //   2022 = terganas gabungan (Hs #1 & angin #2), 2013 = angin #1 + Hs kuat (dominan NT),
@@ -289,7 +299,7 @@ async function writeSummaryXlsx(rows, funnelRows) {
   const allRows = [];
   // muat kembali baris lama (resume) dari kpi.json yang sudah ada
   let done = 0, failed = 0, finished = 0; const t0 = Date.now(); const durations = [];
-  if (JOBS > 1) console.log(`Paralel : ${JOBS} job serentak (tiap combo = 1 proses Node 1-thread)\n`);
+  if (JOBS > 1) console.log(`Paralel : ${JOBS} job serentak (tiap combo = 1 proses Node 1-thread) · Prisma connection_limit=${CONN_LIMIT}/proses (~${(JOBS + 1) * CONN_LIMIT} koneksi total)\n`);
 
   // Proses 1 combo: resume-skip → tulis combo.json → jalankan (auto-retry) → catat csv. Aman dipanggil paralel:
   // tiap combo menulis folder sendiri, appendFileSync atomik per baris, dan semua bookkeeping JS 1-thread (hanya child yang paralel).
@@ -298,7 +308,16 @@ async function writeSummaryXlsx(rows, funnelRows) {
     fs.mkdirSync(dir, { recursive: true });
     const kpiPath = path.join(dir, 'kpi.json');
     if (RESUME && fs.existsSync(kpiPath)) {
-      try { const prev = JSON.parse(fs.readFileSync(kpiPath, 'utf8')); console.log(`[${i + 1}/${toRun.length}] SKIP (sudah ada) ${c.comboKey}`); return { ...c, ...prev }; } catch (_) { /* jalankan ulang */ }
+      try {
+        const prev = JSON.parse(fs.readFileSync(kpiPath, 'utf8'));
+        // SKIP hanya hasil SAH (OK / NO_SELECTION / L2_FAIL_* = output valid). Hasil CRASH (RUN_ERROR/NO_KPI)
+        // JANGAN di-skip → jalankan ulang, supaya kegagalan transient (mis. koneksi DB) sembuh saat restart.
+        if (prev.status !== 'RUN_ERROR' && prev.status !== 'NO_KPI') {
+          console.log(`[${i + 1}/${toRun.length}] SKIP (sudah ada) ${c.comboKey}`);
+          return { ...c, ...prev };
+        }
+        console.log(`[${i + 1}/${toRun.length}] ULANG (hasil lama ${prev.status}) ${c.comboKey}`);
+      } catch (_) { /* kpi.json rusak → jalankan ulang */ }
     }
     fs.writeFileSync(path.join(dir, 'combo.json'), JSON.stringify({
       ...c, baseParams, serviceLevelTarget: SL_TARGET, noExcel: NO_EXCEL,
