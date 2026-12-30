@@ -80,6 +80,10 @@ const REGIONS = [
 ];
 const GROUP_TOPOS = TOPOS.filter((t) => t !== 'point-to-point');
 const DEST_PROVINCES = [...new Set(REGIONS.flatMap((r) => r.provinces))];
+// Filter wilayah opsional: --regions=NTB,NTT (label REGIONS). Membatasi p2p (via provinsi) & topologi grup.
+const ONLY_REGIONS = opt('regions', '') ? opt('regions', '').split(',').map((s) => s.trim()).filter(Boolean) : null;
+const ACTIVE_REGIONS = ONLY_REGIONS ? REGIONS.filter((r) => ONLY_REGIONS.includes(r.label)) : REGIONS;
+const REGION_PROVINCES = new Set(ACTIVE_REGIONS.flatMap((r) => r.provinces));
 
 // Arun = long-haul stress HANYA ke Nusa Tenggara (persis L1 V2 "Arun-LongHaul"); sumber lain ke semua wilayah.
 const SOURCE_PROVINCES = { 'Arun LNG': ['Nusa Tenggara Barat', 'Nusa Tenggara Timur'] };
@@ -144,7 +148,7 @@ function buildCombos(dests) {
     const allowed = provincesFor(source);              // Arun → NT saja; sumber lain → semua wilayah
     // point-to-point: 1 tujuan per run
     if (TOPOS.includes('point-to-point')) {
-      for (const d of dests.filter((x) => allowed.includes(x.province))) {
+      for (const d of dests.filter((x) => allowed.includes(x.province) && REGION_PROVINCES.has(x.province))) {
         for (pct of DEMAND) for (const year of YEARS) {
           combos.push({ terminalName: source, heatingValue, groupLabel: d.name, scopeId: d.name, locations: [d.name], demand: { [d.name]: demandAt(d.name, pct) }, topology: 'point-to-point', demandPct: pct, year });
         }
@@ -152,7 +156,7 @@ function buildCombos(dests) {
     }
     // milk-run / hub-spoke / hybrid: per WILAYAH (banyak tujuan)
     for (const topo of GROUP_TOPOS) {
-      for (const region of REGIONS) {
+      for (const region of ACTIVE_REGIONS) {
         const names = byRegion(region.label, allowed);
         if (names.length < 1) continue;
         if (topo === 'hub-spoke' && names.length < 2) continue; // hub-spoke butuh ≥2 tujuan
