@@ -24,7 +24,20 @@
     "bench:dashboard:v2": "node scripts/sensitivitasDashboard.js --version=v2",
     "bench:v1": "node scripts/benchmarkSweep.js --version=v1 && node scripts/sensitivitasDashboard.js --version=v1",
     "bench:v2": "node scripts/benchmarkSweep.js --version=v2 && node scripts/sensitivitasDashboard.js --version=v2",
-    "bench:all": "node scripts/benchmarkSweep.js --version=v1 && node scripts/benchmarkSweep.js --version=v2 && node scripts/benchmarkReport.js && node scripts/sensitivitasDashboard.js --version=v1 && node scripts/sensitivitasDashboard.js --version=v2"
+    "bench:all": "node scripts/benchmarkSweep.js --version=v1 && node scripts/benchmarkSweep.js --version=v2 && node scripts/benchmarkReport.js && node scripts/sensitivitasDashboard.js --version=v1 && node scripts/sensitivitasDashboard.js --version=v2",
+    "bench:l1:sweep": "node scripts/benchmarkSweep.js --version=v1 --jobs=10 --out=logs/benchmark_l1 --sources=\"Badak NGL Bontang\" --regions=NT --topos=point-to-point,milk-run,hub-spoke,hybrid --subnetSizes=2,4,6,8",
+    "bench:l1:sweep:fast": "node scripts/benchmarkSweep.js --version=v1 --jobs=10 --out=logs/benchmark_l1 --sources=\"Badak NGL Bontang\" --regions=NT --topos=point-to-point,milk-run,hub-spoke --subnetSizes=2,4,6,8",
+    "bench:l1:report": "node scripts/benchmarkReport.js --out=logs/benchmark_l1 --docs=docs/Dashboard_Sensitivitas_L1_v1.html",
+    "bench:l1:dashboard": "node scripts/sensitivitasDashboard.js --version=v1 --out=logs/benchmark_l1",
+    "bench:l1": "npm run bench:l1:sweep && npm run bench:l1:report && npm run bench:l1:dashboard",
+    "bench:l1:fast": "npm run bench:l1:sweep:fast && npm run bench:l1:report && npm run bench:l1:dashboard",
+    "bench:l1:dashboard:v2": "node scripts/sensitivitasDashboard.js --version=v2 --out=logs/benchmark_l1",
+    "bench:l1:all:sweep:v1": "node scripts/benchmarkSweep.js --version=v1 --jobs=10 --out=logs/benchmark_l1 --regions=NT --topos=point-to-point,milk-run,hub-spoke,hybrid --subnetSizes=2,4,6,8",
+    "bench:l1:all:sweep:v2": "node scripts/benchmarkSweep.js --version=v2 --jobs=10 --out=logs/benchmark_l1 --regions=NT --topos=point-to-point,milk-run,hub-spoke,hybrid --subnetSizes=2,4,6,8",
+    "bench:l1:all": "npm run bench:l1:all:sweep:v1 && npm run bench:l1:all:sweep:v2 && npm run bench:l1:report && npm run bench:l1:dashboard && npm run bench:l1:dashboard:v2",
+    "bench:l1:nusantara:sweep:v1": "node scripts/benchmarkSweep.js --version=v1 --jobs=10 --out=logs/benchmark_l1 --regions=NT,Papua --topos=point-to-point,milk-run,hub-spoke,hybrid --subnetSizes=2,4,6,8",
+    "bench:l1:nusantara:sweep:v2": "node scripts/benchmarkSweep.js --version=v2 --jobs=10 --out=logs/benchmark_l1 --regions=NT,Papua --topos=point-to-point,milk-run,hub-spoke,hybrid --subnetSizes=2,4,6,8",
+    "bench:l1:nusantara": "npm run bench:l1:nusantara:sweep:v1 && npm run bench:l1:nusantara:sweep:v2 && npm run bench:l1:report && npm run bench:l1:dashboard && npm run bench:l1:dashboard:v2"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

@@ -28,3 +28,24 @@ scripts/sensitivitas/.env.example
 scripts/sensitivitas/00_README_HANDOFF_L1_KE_L2.txt
 scripts/sensitivitas/package.json
 scripts/sensitivitas/scripts/
+
+# Folder contoh dashboard referensi L1 (tersalin ke scripts/sensitivitas/, bukan bagian flow — besar, mis.
+# 04_Dashboard_HTML_Browser berisi HTML 9 MB). Dibiarkan di disk, TIDAK di-commit. Yang di git cukup 04/05*.py.
+scripts/sensitivitas/00_README_AUDIT_CHATGPT_V2.md
+scripts/sensitivitas/01_Data_dan_Excel/
+scripts/sensitivitas/02_Model_RE_dan_Desain_Skenario/
+scripts/sensitivitas/03_Scripts_Audit/
+scripts/sensitivitas/04_Dashboard_HTML_Browser/
+scripts/sensitivitas/05_Grafik_PNG_300DPI/
+
+# Output sweep benchmark (di-generate di mesin runner, ribuan file + agregat besar) — TIDAK di-commit.
+# Hasil nyata tetap LENGKAP di D: (di-generate dari skrip); git cukup membawa skripnya. logs/layer2 &
+# logs/acceptance.json yang sudah ter-track tidak terpengaruh. Mencakup folder --out mana pun (benchmark, benchmark_l1, dst).
+logs/benchmark/combos/
+logs/benchmark*/combos/
+logs/benchmark*/results_l2_*.jsonl
+logs/benchmark*/funnel*.jsonl
+logs/benchmark*/funnel_*.csv
+logs/benchmark*/summary_*.csv
+logs/benchmark*/summary_*.xlsx
+logs/benchmark_l1/

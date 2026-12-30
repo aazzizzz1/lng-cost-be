@@ -67,6 +67,17 @@ const VERSION_SOURCES = {
 };
 const SOURCES = (opt('sources', '') ? opt('sources', '').split(',') : (VERSION_SOURCES[VERSION] || VERSION_SOURCES.v2)).map((x) => x.trim()).filter(Boolean);
 const TOPOS = opt('topos', 'point-to-point,milk-run,hub-spoke,hybrid').split(',').map((x) => x.trim()).filter(Boolean);
+// Lingkup point-to-point:
+//   'node'    (default) → 1 combo per PLTMG (P2P-D 1-node, per lokasi) — dipakai analisis biaya per lokasi.
+//   'network' (persis L1) → p2p se-JARINGAN (semua node wilayah dilayani kapal dedicated per node = P2P-D N-node),
+//              berbagi scopeId dengan milk-run/hub-spoke → BERTANDING di Winner Matrix & Peta Fase seperti referensi L1.
+const P2P_SCOPE = (opt('p2pScope', 'node') || 'node').toLowerCase();
+// Sub-jaringan bertingkat (PERSIS L1): L1 menyapu ukuran jaringan 2/4/6/8 node untuk mengisi sumbu R_D (sebaran)
+// pada Peta Fase. --subnetSizes=2,4,6,8 → tiap wilayah dibentuk jaringan top-N node (urut demand RUPTL desc, NESTED:
+// top-2 ⊂ top-4 ⊂ ...). Kosong = nonaktif (jaringan wilayah penuh). Mode ini OTOMATIS p2p scope-network
+// (P2P-D se-jaringan) agar semua topologi bertanding di tiap ukuran jaringan.
+const SUBNET_SIZES = (opt('subnetSizes', '') || '').split(',').map((x) => parseInt(x, 10)).filter((n) => n >= 1);
+const SUBNET_MODE = SUBNET_SIZES.length > 0;
 const NOMINAL = Number(opt('nominal', 10)) || 10; // mmscfd per lokasi pada demand 100%
 const SL_TARGET = Number(opt('sl', 0.8)) || 0.8; // target service level 80% (dapat ditimpa via --sl=0.9)
 const OUT = path.resolve(opt('out', path.join(__dirname, '..', 'logs', 'benchmark')));
@@ -74,6 +85,8 @@ const COMBOS_DIR = path.join(OUT, 'combos');
 
 // Wilayah untuk topologi milk-run/hub-spoke/hybrid (satu run menyinggahi banyak tujuan).
 const REGIONS = [
+  // NT = jaringan gabungan 8-node (persis skenario referensi L1 numNodes=8); dipilih via --regions=NT.
+  { label: 'NT', provinces: ['Nusa Tenggara Barat', 'Nusa Tenggara Timur'] },
   { label: 'NTB', provinces: ['Nusa Tenggara Barat'] },
   { label: 'NTT', provinces: ['Nusa Tenggara Timur'] },
   { label: 'Papua', provinces: ['Papua', 'Papua Barat', 'Papua Tengah'] },
@@ -146,22 +159,41 @@ function buildCombos(dests) {
   for (const source of SOURCES) {
     const heatingValue = TERMINAL_GHV[source] || null; // GHV per terminal sumber (BTU/SCF)
     const allowed = provincesFor(source);              // Arun → NT saja; sumber lain → semua wilayah
-    // point-to-point: 1 tujuan per run
-    if (TOPOS.includes('point-to-point')) {
+    // point-to-point per-NODE (lingkup 'node'): 1 PLTMG per run (analisis biaya per lokasi) —
+    // hanya bila BUKAN sub-jaringan dan p2pScope=node.
+    if (TOPOS.includes('point-to-point') && P2P_SCOPE === 'node' && !SUBNET_MODE) {
       for (const d of dests.filter((x) => allowed.includes(x.province) && REGION_PROVINCES.has(x.province))) {
         for (pct of DEMAND) for (const year of YEARS) {
           combos.push({ terminalName: source, heatingValue, groupLabel: d.name, scopeId: d.name, locations: [d.name], demand: { [d.name]: demandAt(d.name, pct) }, topology: 'point-to-point', demandPct: pct, year });
         }
       }
     }
-    // milk-run / hub-spoke / hybrid: per WILAYAH (banyak tujuan)
-    for (const topo of GROUP_TOPOS) {
+    // Topologi se-JARINGAN: milk-run/hub-spoke/hybrid SELALU; point-to-point IKUT bila lingkup 'network'
+    // ATAU mode sub-jaringan → P2P-D se-jaringan, scopeId=jaringan → BERTANDING lintas topologi (Winner Matrix L1).
+    const NETWORK_TOPOS = ((P2P_SCOPE === 'network' || SUBNET_MODE) && TOPOS.includes('point-to-point'))
+      ? ['point-to-point', ...GROUP_TOPOS] : GROUP_TOPOS;
+    // Daftar jaringan per wilayah: mode normal = 1 jaringan penuh; mode sub-jaringan = top-N node bertingkat (R_D sweep).
+    const networksOf = (regionLabel) => {
+      const names = byRegion(regionLabel, allowed);
+      if (!SUBNET_MODE) return names.length ? [{ scopeId: regionLabel, label: `${regionLabel}(${names.length})`, names }] : [];
+      const sorted = [...names].sort((a, b) => (RUPTL_BBTUD[b] != null ? RUPTL_BBTUD[b] : NOMINAL) - (RUPTL_BBTUD[a] != null ? RUPTL_BBTUD[a] : NOMINAL));
+      const nets = []; const seen = new Set();
+      for (const sz of SUBNET_SIZES) {
+        const n = Math.min(sz, sorted.length);
+        if (n < 1 || seen.has(n)) continue; // skip ukuran duplikat (mis. 8 bila wilayah hanya 8)
+        seen.add(n);
+        nets.push({ scopeId: `${regionLabel}@${n}`, label: `${regionLabel}@${n}`, names: sorted.slice(0, n) });
+      }
+      return nets;
+    };
+    for (const topo of NETWORK_TOPOS) {
       for (const region of ACTIVE_REGIONS) {
-        const names = byRegion(region.label, allowed);
-        if (names.length < 1) continue;
-        if (topo === 'hub-spoke' && names.length < 2) continue; // hub-spoke butuh ≥2 tujuan
-        for (pct of DEMAND) for (const year of YEARS) {
-          combos.push({ terminalName: source, heatingValue, groupLabel: `${region.label}(${names.length})`, scopeId: region.label, locations: names, demand: demandMap(names, pct), topology: topo, demandPct: pct, year });
+        for (const net of networksOf(region.label)) {
+          if (net.names.length < 1) continue;
+          if (topo === 'hub-spoke' && net.names.length < 2) continue; // hub-spoke butuh ≥2 tujuan
+          for (pct of DEMAND) for (const year of YEARS) {
+            combos.push({ terminalName: source, heatingValue, groupLabel: net.label, scopeId: net.scopeId, locations: net.names, demand: demandMap(net.names, pct), topology: topo, demandPct: pct, year });
+          }
         }
       }
     }
@@ -274,6 +306,9 @@ async function writeSummaryXlsx(rows, funnelRows) {
   console.log(`Tujuan   : ${dests.length} lokasi (${DEST_PROVINCES.join(', ')})`);
   dests.forEach((d) => console.log(`           - ${d.name} [${d.province}]`));
   console.log(`Topologi : ${TOPOS.join(', ')}`);
+  console.log(`Lingkup p2p: ${(P2P_SCOPE === 'network' || SUBNET_MODE) ? 'NETWORK (persis L1 — P2P-D se-jaringan, bertanding lintas topologi)' : 'NODE (per-PLTMG, 1 lokasi per run)'}`);
+  console.log(`Wilayah  : ${ACTIVE_REGIONS.map((r) => r.label).join(', ')}`);
+  if (SUBNET_MODE) console.log(`Sub-jaringan: ukuran ${SUBNET_SIZES.join('/')} node (top-N demand RUPTL, nested) → sweep R_D untuk Peta Fase L1`);
   console.log(`Demand % : ${DEMAND.join(', ')} (% dari profil RUPTL per-PLTMG; BBTUD @100%, fallback nominal ${NOMINAL})`);
   console.log(`Tahun    : ${YEARS.join(', ')}  |  target SL ${(SL_TARGET * 100).toFixed(0)}%`);
   const nScenarios = new Set(combos.map((c) => c.scenarioId)).size;

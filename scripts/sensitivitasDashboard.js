@@ -20,7 +20,9 @@ const arg = (n, d) => { const a = process.argv.find((x) => x.startsWith(`--${n}=
 const VER = (arg('version', 'v2') || 'v2').toLowerCase();
 const TAG = `l2${VER}`; // tag versi untuk generator Python L1 (hindari tabrakan dgn v1/v2 asli L1)
 
-const OUT = path.join(__dirname, '..', 'logs', 'benchmark');
+// Folder hasil sweep. DEFAULT logs/benchmark; override via --out= agar bisa baca folder run terpisah
+// (mis. --out=logs/benchmark_l1 untuk paket persis-L1 tanpa menyentuh hasil p2p per-node lama).
+const OUT = path.resolve(arg('out', path.join(__dirname, '..', 'logs', 'benchmark')));
 const SRC_JSONL = path.join(OUT, `results_l2_${VER}.jsonl`);
 // Skrip Python versi-terkontrol ADA DI REPO (ikut git push/pull), bukan di folder kerja eksternal.
 const PY_SCRIPTS_DIR = path.join(__dirname, 'sensitivitas');
