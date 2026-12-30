@@ -188,6 +188,18 @@ def load_jsonl_dedup(version_tag):
         df["outputClass"] = df.apply(_canon_cls, axis=1)
     elif "outputClass" in df.columns:
         df["outputClass"] = df["outputClass"].replace(cls_norm)
+
+    # Coerce kolom numerik (None→NaN) agar float()/pd.notna/sort stabil: banyak run status=OK (lolos SL)
+    # tapi biaya/field turunan null → mencegah seluruh kelas error float(None) di langkah winner/tornado/RC/RE.
+    num_cols = [
+        "logisticsCostSL", "logisticsCostCRF", "totalCapexUsd", "totalOpexUsd", "annualizedCostUsd",
+        "annualMmbtu", "spotCharterUsd", "serviceLevelPct", "blackoutHours", "rtdDays", "voyagesPerYear",
+        "fleetUtilizationPct", "totalStorageM3", "storageAutonomyDays", "autonomyToRtdRatio", "deficitVolM3",
+        "demandWeightedDistNm", "mstNm", "rdMstRatio", "totalBbtud", "totalMmscfd", "numVesselsInput", "numNodes",
+    ]
+    for c in num_cols:
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
     return df
 
 
@@ -216,7 +228,11 @@ def build_winner_matrix(df, coexist_pct, sc_lookup=None):
     for sid, grp in df.groupby("scenarioId", sort=False):
         meta = grp.iloc[0]
         sc_info = sc_lookup.get(sid, {})
-        g_ok = grp[grp["status"] == "OK"].sort_values("logisticsCostSL", ascending=True).copy()
+        g_ok = grp[grp["status"] == "OK"].copy()
+        # Hanya baris OK ber-biaya numerik yang bisa di-ranking. Ada run OK (lolos SL) tapi logisticsCostSL
+        # null → kalau ikut, sub.iloc[0] bisa bernilai None → float(r1[...]) TypeError. Coerce + buang null.
+        g_ok["logisticsCostSL"] = pd.to_numeric(g_ok["logisticsCostSL"], errors="coerce")
+        g_ok = g_ok.dropna(subset=["logisticsCostSL"]).sort_values("logisticsCostSL", ascending=True)
         if len(g_ok):
             g_ok["physicalVessels"] = g_ok.apply(physical_vessels_count, axis=1)
 
