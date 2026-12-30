@@ -944,6 +944,94 @@ def print_step_bar(step, total, label):
     print(f"{bar} {pct:5.1f}% ({step}/{total}) | {label}", flush=True)
 
 
+# Alasan kegagalan funnel L1->L2 (OTORITATIF dari engine horizonSimulator via benchmarkOne.extractFunnel):
+#   L2_FAIL_SL    = service level di bawah target (SERVICE_LEVEL_BELOW_TARGET)
+#   L2_FAIL_TOM   = operabilitas maritim/port gagal — cuaca/VWRM/TOM (PORT_CALL_ABORTED)
+#   L2_FAIL_COMPAT= mismatch kapal <-> jetty/FSRU (COMPATIBILITY_HOLD)
+#   L2_ERROR      = error teknis saat simulasi
+FUNNEL_REASON_META = [
+    ("L2_FAIL_SL", "Service Level di bawah target", "#d97706"),
+    ("L2_FAIL_TOM", "Operabilitas maritim/port (cuaca \u00b7 VWRM/TOM)", "#2563eb"),
+    ("L2_FAIL_COMPAT", "Ketidakcocokan kapal \u2194 jetty/FSRU", "#7c3aed"),
+    ("L2_ERROR", "Error teknis saat simulasi", "#64748b"),
+]
+
+
+def build_funnel_summary(version_tag):
+    """Ringkasan broad-pool funnel: berapa kapal(-kombinasi) lolos/gagal L2 dari total simulasi, & kenapa.
+    Membaca data/funnel_<ver>.jsonl (hasil benchmarkSweep.aggregateFunnel, disalin oleh sensitivitasDashboard.js).
+    Non-fatal: bila file tak ada / kosong -> {"available": False}."""
+    p = os.path.join(DATA_DIR, f"funnel_{version_tag}.jsonl")
+    if not os.path.exists(p):
+        return {"available": False, "reason": f"funnel_{version_tag}.jsonl tidak ada di data/ (sweep belum menulis funnel atau belum disalin)."}
+    rows = []
+    with open(p, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except Exception:
+                continue
+    if not rows:
+        return {"available": False, "reason": "funnel kosong (0 baris)."}
+    fdf = pd.DataFrame(rows)
+    if "runUid" in fdf.columns:
+        fdf = fdf.drop_duplicates(subset=["runUid"], keep="last")
+    total = len(fdf)
+    st = (fdf["funnelStatus"] if "funnelStatus" in fdf.columns else pd.Series([None] * total)).fillna("L2_FAIL_SL")
+    counts = st.value_counts().to_dict()
+    n_pass = int(counts.get("L2_PASS", 0))
+    n_fail = total - n_pass
+    by_status = {k: int(counts.get(k, 0)) for k in ["L2_PASS", "L2_FAIL_SL", "L2_FAIL_TOM", "L2_FAIL_COMPAT", "L2_ERROR"]}
+    reasons = []
+    for code, label, color in FUNNEL_REASON_META:
+        n = int(counts.get(code, 0))
+        if n <= 0:
+            continue
+        reasons.append({
+            "code": code, "label": label, "color": color, "n": n,
+            "pctOfTotal": round(100.0 * n / total, 1) if total else 0.0,
+            "pctOfFail": round(100.0 * n / n_fail, 1) if n_fail else 0.0,
+        })
+    reasons.sort(key=lambda r: r["n"], reverse=True)
+
+    def _mean(col, mask=None):
+        if col not in fdf.columns:
+            return None
+        s = pd.to_numeric(fdf[col] if mask is None else fdf.loc[mask, col], errors="coerce").dropna()
+        return round(float(s.mean()), 2) if len(s) else None
+
+    tom_mask = st == "L2_FAIL_TOM"
+    sl_mask = st == "L2_FAIL_SL"
+    pass_mask = st == "L2_PASS"
+    return {
+        "available": True,
+        "versionTag": version_tag,
+        "totalSimulated": total,
+        "pass": n_pass,
+        "fail": n_fail,
+        "passPct": round(100.0 * n_pass / total, 1) if total else 0.0,
+        "failPct": round(100.0 * n_fail / total, 1) if total else 0.0,
+        "byStatus": by_status,
+        "reasons": reasons,
+        "distinctVessels": int(fdf["vessel"].nunique()) if "vessel" in fdf.columns else None,
+        "distinctVesselsPass": int(fdf.loc[pass_mask, "vessel"].nunique()) if "vessel" in fdf.columns else None,
+        "distinctScenarios": int(fdf["scenarioId"].nunique()) if "scenarioId" in fdf.columns else None,
+        "meanSlPctPass": _mean("serviceLevelPct", pass_mask),
+        "meanSlPctFailSL": _mean("serviceLevelPct", sl_mask),
+        "slTargetPct": _mean("serviceLevelTargetPct"),
+        "weather": {
+            "meanWeatherDowntimeH_all": _mean("weatherDowntimeH"),
+            "meanRerouteNm_failTom": _mean("rerouteNm", tom_mask),
+            "meanShelterH_failTom": _mean("shelterH", tom_mask),
+            "meanWeatherDowntimeH_failTom": _mean("weatherDowntimeH", tom_mask),
+            "nFailTom": int(tom_mask.sum()),
+        },
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default="smoke", help="smoke | v1 | v2")
@@ -1013,6 +1101,17 @@ def main():
         pd.DataFrame(summary_rows).to_excel(w, index=False, sheet_name="Ringkasan_Model_RE")
         if len(eval_df):
             eval_df.to_excel(w, index=False, sheet_name="Validasi_Papua_Detail")
+
+    # 5. Ringkasan Funnel L1->L2 (lolos/gagal + alasan) untuk dashboard — opsional (butuh data/funnel_<ver>.jsonl).
+    funnel_summary = build_funnel_summary(args.version)
+    p_funnel = os.path.join(OUT_DIR, f"funnel_summary_{args.version}.json")
+    with open(p_funnel, "w", encoding="utf-8") as f:
+        json.dump(funnel_summary, f, indent=2, ensure_ascii=False)
+    if funnel_summary.get("available"):
+        print(f"   Funnel L1->L2: {funnel_summary['pass']}/{funnel_summary['totalSimulated']} lolos "
+              f"({funnel_summary['passPct']}%), {funnel_summary['fail']} gagal -> {p_funnel}", flush=True)
+    else:
+        print(f"   Funnel L1->L2: (lewati) {funnel_summary.get('reason', 'tidak tersedia')}", flush=True)
 
     sav = model_json.get("runtimeSavingsEstimate", {}).get("estimatedRuntimeSavingsPct", 0)
     print_step_bar(7, 7, f"SELESAI! 4 File Excel + 4 Model RE Node.js (Estimasi hemat waktu UI: ~{sav}%)")

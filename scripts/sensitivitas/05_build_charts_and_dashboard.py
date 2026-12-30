@@ -272,9 +272,24 @@ def plot_thermodynamic_phase_diagram(
                 ax.annotate(f"{r['Scenario_ID']}\n${r[cost_ref_col]:.2f}",
                             (r["Total_BBTUD"], r[y_col]), textcoords="offset points", xytext=(0, 12),
                             ha="center", fontsize=8.5, fontweight="bold", color="#0F172A")
+        _note_by_y = {
+            "RD_MST_Ratio":
+                "Sumbu R_D (rasio sebaran jaringan MST) masih ~1 nilai di batch ini.\n"
+                "Jalankan skenario ber-subnet (npm run bench:l1:fast) agar R_D menyebar & wilayah fase terbentuk.",
+            "Dist_NM":
+                "Sumbu jarak masih ~1 nilai karena batch ini hanya memakai SATU sumber pasokan.\n"
+                "Jalankan multi-sumber (npm run bench:l1:all) agar jarak bervariasi.",
+            "Storage_Autonomy_Days":
+                "Sumbu ketahanan tangki (autonomy) belum divariasikan engine pada batch ini.\n"
+                "Perlu sweep autonomy di benchmarkOne/engine agar terisi (bukan sekadar menambah run).",
+        }
+        _note = _note_by_y.get(
+            y_col,
+            f"Sumbu '{y_label}' masih <2 nilai unik di batch ini, jadi wilayah fase 2D belum bisa dibentuk.\n"
+            "Tambah variasi pada dimensi tersebut (lihat dashboard §22) agar terisi.",
+        )
         ax.text(0.5, 0.16,
-                "CATATAN: Batch saat ini belum memiliki cukup variasi sumbu Y (>= 2 level unik).\n"
-                "Wilayah fase 2D bergaya Termodinamika akan otomatis terbentuk penuh saat V1/V2 dijalankan di PC Atasan.",
+                "CATATAN: " + _note,
                 transform=ax.transAxes, ha="center", va="center", fontsize=9.5, color="#78350F",
                 bbox=dict(boxstyle="round,pad=0.6", facecolor="#FEF3C7", edgecolor="#D97706", linewidth=1.4))
         add_dual_mmscfd_axis(ax)
@@ -842,11 +857,19 @@ def plot_rc1_rc4_and_autonomy(win_df, rc_df, out_path):
         means = [rc_df[c].dropna().mean() if c in rc_df.columns else np.nan for c, _, _ in cols]
         lbls = [l for _, l, _ in cols]
         clrs = [cl for _, _, cl in cols]
-        ax1.bar(lbls, [m if pd.notna(m) else 0 for m in means], color=clrs, alpha=0.88, edgecolor="#0F172A")
-        for l, m in zip(lbls, means):
-            if pd.notna(m):
-                ax1.text(l, m + 0.04, f"${m:.3f}", ha="center", fontsize=9, fontweight="bold")
-        ax1.set_ylim(0, max(1.0, max((m for m in means if pd.notna(m)), default=0.0) * 1.18))
+        if all(pd.isna(m) for m in means):
+            ax1.text(0.5, 0.5,
+                     "Biaya kebijakan Receiving (RC-S1..S4 & RC-S0) belum ter-emit\n"
+                     "dari engine pada batch ini, jadi perbandingan belum dapat ditampilkan.\n"
+                     "Perlu engine L2 meng-emit pol_costs per kebijakan (bukan sekadar menambah run).",
+                     transform=ax1.transAxes, ha="center", va="center", fontsize=9.5, color="#78350F",
+                     bbox=dict(boxstyle="round,pad=0.6", facecolor="#FEF3C7", edgecolor="#D97706", linewidth=1.4))
+        else:
+            ax1.bar(lbls, [m if pd.notna(m) else 0 for m in means], color=clrs, alpha=0.88, edgecolor="#0F172A")
+            for l, m in zip(lbls, means):
+                if pd.notna(m):
+                    ax1.text(l, m + 0.04, f"${m:.3f}", ha="center", fontsize=9, fontweight="bold")
+            ax1.set_ylim(0, max(1.0, max((m for m in means if pd.notna(m)), default=0.0) * 1.18))
     ax1.set_title("Poin 5: Perbandingan Kebijakan Receiving RC-S1..S4 vs RC-S0", fontweight="bold")
     ax1.set_ylabel("Rata-Rata System Logistics Cost (USD/MMBTU)", fontweight="bold")
     ax1.grid(True, axis="y", linestyle=":", alpha=0.5)
@@ -926,7 +949,8 @@ def encode_web_preview(path, max_w=1250):
         return "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
 
 
-def build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, version_tag, out_html, re_meta=None, exec_df=None):
+def build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, version_tag, out_html, re_meta=None, exec_df=None, funnel_summary=None):
+    funnel_summary = funnel_summary if isinstance(funnel_summary, dict) else {"available": False}
     records = win_df.replace({np.nan: None}).to_dict(orient="records")
     rc_records = rc_df.replace({np.nan: None}).to_dict(orient="records") if len(rc_df) else []
     q_records = qdf.replace({np.nan: None}).to_dict(orient="records") if len(qdf) else []
@@ -1022,6 +1046,7 @@ def build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, version_t
   <button class="tab-btn" onclick="openTab('tabTables', this)">3. Tabel Detail (Lokasi, Kapal, RC1-RC4, Qualitative Map)</button>
   <button class="tab-btn" onclick="openTab('tabKamus', this)">4. Kamus Istilah ({len(k_records)} Istilah)</button>
   <button class="tab-btn" onclick="openTab('tabReSim', this)">5. Simulasi Rekomendasi Engine &amp; Ringkasan Eksekutif</button>
+  <button class="tab-btn" onclick="openTab('tabFunnel', this)">6. Funnel L1&rarr;L2 (Lolos / Gagal &amp; Alasan)</button>
 </div>
 <div class="wrap">
   <div class="kpis" id="kpis"></div>
@@ -1050,6 +1075,29 @@ def build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, version_t
   <!-- TAB 2: FULL GALLERY -->
   <div id="tabGallery" class="panel">
     <div class="grid-2" id="galleryGrid"></div>
+  </div>
+
+  <!-- TAB 6: FUNNEL L1->L2 (LOLOS / GAGAL & ALASAN) -->
+  <div id="tabFunnel" class="panel">
+    <div class="banner-note">
+      <b>Funnel L1&rarr;L2 (broad pool):</b> setiap kondisi menguji <b>SEMUA kapal kandidat</b> dari shortlist Layer 1 di Layer 2 (bukan hanya pemenang #1). Status lolos/gagal di bawah bersifat <b>otoritatif dari engine</b> (<code>horizonSimulator.passReasons</code>), bukan tebakan dashboard.
+    </div>
+    <div class="kpis" id="funnelKpis" style="grid-template-columns: repeat(4, 1fr);"></div>
+    <div class="chart-card" style="margin-bottom:16px;">
+      <h3>Komposisi Hasil Simulasi Kapal-Kombinasi</h3>
+      <p>Proporsi kapal-kombinasi yang lolos L2 vs gagal, dipecah per alasan kegagalan.</p>
+      <div id="funnelBar"></div>
+    </div>
+    <div class="chart-card">
+      <h3>Rincian Alasan Gagal L2</h3>
+      <p>Mengapa sebuah kapal-kombinasi gugur: service level, operabilitas maritim/cuaca, kecocokan fisik, atau error.</p>
+      <div class="tbl-box">
+        <table>
+          <thead><tr><th>Alasan</th><th>Jumlah</th><th>% dari Total</th><th>% dari Gagal</th><th>Konteks</th></tr></thead>
+          <tbody id="funnelReasonBody"></tbody>
+        </table>
+      </div>
+    </div>
   </div>
 
   <!-- TAB 3: DETAILED TABLES -->
@@ -1186,6 +1234,7 @@ const KAMUS = {json.dumps(k_records, ensure_ascii=False)};
 const EXEC_DATA = {json.dumps(exec_records, ensure_ascii=False)};
 const RE_MODEL = {json.dumps(re_meta, ensure_ascii=False)};
 const CHARTS = {json.dumps(embedded_charts, ensure_ascii=False)};
+const FUNNEL = {json.dumps(funnel_summary, ensure_ascii=False)};
 const RE_SAVE_PCT = {json.dumps(round(float(re_save_pct), 1))};
 const COLORS = {{ 'P2P-D': '#2563eb', 'MR-S': '#059669', 'MR-M': '#0d9488', 'HYB_P2P_MR': '#ea580c', 'H&S': '#7c3aed', 'INFEASIBLE': '#94a3b8' }};
 
@@ -1478,6 +1527,54 @@ function renderExecAnswers() {{
   `).join('');
 }}
 
+function renderFunnel() {{
+  const wrap = document.getElementById('funnelKpis');
+  if (!FUNNEL || !FUNNEL.available) {{
+    wrap.style.gridTemplateColumns = '1fr';
+    wrap.innerHTML = `<div class="card" style="border-left:4px solid #d97706;"><div class="kpi-lbl">Ringkasan Funnel</div><div style="font-size:13px;color:#78350f;margin-top:6px;line-height:1.5;">Data funnel belum tersedia untuk paket ini.<br/><small style="color:#64748b;">${{(FUNNEL && FUNNEL.reason) || 'Jalankan sweep yang menulis funnel_&lt;ver&gt;.jsonl, lalu regenerasi dashboard.'}}</small></div></div>`;
+    document.getElementById('funnelBar').innerHTML = '';
+    document.getElementById('funnelReasonBody').innerHTML = '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:16px;">Belum ada data funnel.</td></tr>';
+    return;
+  }}
+  const f = FUNNEL;
+  const vTxt = (f.distinctVesselsPass != null && f.distinctVessels != null)
+    ? `${{f.distinctVesselsPass}} / ${{f.distinctVessels}}` : '&mdash;';
+  wrap.innerHTML = `
+    <div class="card"><div class="kpi-lbl">Total Simulasi (Kapal&times;Kondisi)</div><div class="kpi-val">${{f.totalSimulated.toLocaleString('id-ID')}}</div></div>
+    <div class="card" style="border-left:4px solid #059669;"><div class="kpi-lbl">Lolos L2</div><div class="kpi-val" style="color:#059669;">${{f.pass.toLocaleString('id-ID')}} <span style="font-size:14px;color:#64748b;">(${{f.passPct}}%)</span></div></div>
+    <div class="card" style="border-left:4px solid #d97706;"><div class="kpi-lbl">Gagal L2</div><div class="kpi-val" style="color:#b45309;">${{f.fail.toLocaleString('id-ID')}} <span style="font-size:14px;color:#64748b;">(${{f.failPct}}%)</span></div></div>
+    <div class="card"><div class="kpi-lbl">Kapal Unik Lolos / Diuji</div><div class="kpi-val">${{vTxt}}</div></div>
+  `;
+  const segs = [{{ label: 'Lolos L2', n: f.pass, color: '#059669' }}].concat((f.reasons || []).map(r => ({{ label: r.label, n: r.n, color: r.color }})));
+  const tot = f.totalSimulated || 1;
+  const barInner = segs.filter(s => s.n > 0).map(s => {{
+    const pct = (100 * s.n / tot);
+    return `<div title="${{s.label}}: ${{s.n}} (${{pct.toFixed(1)}}%)" style="width:${{pct}}%;background:${{s.color}};color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;white-space:nowrap;overflow:hidden;">${{pct >= 7 ? pct.toFixed(0) + '%' : ''}}</div>`;
+  }}).join('');
+  const legend = segs.filter(s => s.n > 0).map(s => `<span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;font-size:12px;"><span style="width:12px;height:12px;border-radius:3px;background:${{s.color}};display:inline-block;"></span>${{s.label}} (${{s.n.toLocaleString('id-ID')}})</span>`).join('');
+  document.getElementById('funnelBar').innerHTML =
+    `<div style="display:flex;height:34px;border-radius:7px;overflow:hidden;border:1px solid #cbd5e1;">${{barInner}}</div>` +
+    `<div style="margin-top:10px;">${{legend}}</div>`;
+  const w = f.weather || {{}};
+  const ctxFor = (code) => {{
+    if (code === 'L2_FAIL_SL') return `Rata-rata SL saat gagal: ${{f.meanSlPctFailSL != null ? f.meanSlPctFailSL + '%' : '&mdash;'}} (target ${{f.slTargetPct != null ? f.slTargetPct + '%' : '&mdash;'}})`;
+    if (code === 'L2_FAIL_TOM') return `Reroute cuaca &asymp; ${{w.meanRerouteNm_failTom != null ? w.meanRerouteNm_failTom + ' NM' : '&mdash;'}}, shelter &asymp; ${{w.meanShelterH_failTom != null ? w.meanShelterH_failTom + ' jam' : '&mdash;'}}`;
+    if (code === 'L2_FAIL_COMPAT') return 'Kapal tidak cocok dengan jetty/FSRU terpilih';
+    if (code === 'L2_ERROR') return 'Kegagalan teknis simulasi (bukan hasil bisnis)';
+    return '';
+  }};
+  const body = (f.reasons || []);
+  document.getElementById('funnelReasonBody').innerHTML = body.length ? body.map(r => `
+    <tr>
+      <td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${{r.color}};margin-right:7px;"></span><b>${{r.label}}</b></td>
+      <td>${{r.n.toLocaleString('id-ID')}}</td>
+      <td>${{r.pctOfTotal}}%</td>
+      <td>${{r.pctOfFail}}%</td>
+      <td style="color:#475569;font-size:12px;">${{ctxFor(r.code)}}</td>
+    </tr>`).join('')
+    : '<tr><td colspan="5" style="text-align:center;color:#059669;padding:16px;">Tidak ada kegagalan &mdash; semua kapal-kombinasi lolos L2.</td></tr>';
+}}
+
 ['fRegion','fTerm','fWinner','fRc'].forEach(id => document.getElementById(id).addEventListener('change', renderTables));
 document.getElementById('fSearch').addEventListener('input', renderTables);
 renderHeroPhases();
@@ -1486,6 +1583,7 @@ renderGallery();
 renderTables();
 renderKamus();
 renderExecAnswers();
+renderFunnel();
 runReSim();
 </script>
 </body>
@@ -1541,6 +1639,15 @@ def main():
                 re_meta = json.load(f)
         except Exception:
             re_meta = {}
+
+    funnel_summary_path = os.path.join(OUT_DIR, f"funnel_summary_{args.version}.json")
+    funnel_summary = {"available": False}
+    if os.path.exists(funnel_summary_path):
+        try:
+            with open(funnel_summary_path, "r", encoding="utf-8") as f:
+                funnel_summary = json.load(f)
+        except Exception:
+            funnel_summary = {"available": False}
 
     p01a = os.path.join(charts_dir, "01A_Diagram_Fase_Termodinamika_Demand_vs_RD.png")
     p01b = os.path.join(charts_dir, "01B_Diagram_Fase_Termodinamika_Demand_vs_Jarak.png")
@@ -1664,8 +1771,8 @@ def main():
 
     out_html = os.path.join(OUT_DIR, f"Dashboard_Sensitivitas_Interaktif_{args.version}.html")
     t_html = time.time()
-    build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, args.version, out_html, re_meta=re_meta, exec_df=exec_df)
-    print_chart_bar(total_steps, total_steps, "Kompilasi HTML Dashboard All-in-One (5 Tab + Live RE Tester)", time.time() - t_html)
+    build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, args.version, out_html, re_meta=re_meta, exec_df=exec_df, funnel_summary=funnel_summary)
+    print_chart_bar(total_steps, total_steps, "Kompilasi HTML Dashboard All-in-One (6 Tab + Live RE Tester + Funnel L1-L2)", time.time() - t_html)
 
     pngs = sorted(os.listdir(charts_dir))
     html_mb = os.path.getsize(out_html) / (1024 * 1024)

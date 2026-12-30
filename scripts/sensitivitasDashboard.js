@@ -61,6 +61,16 @@ fs.mkdirSync(path.dirname(DST_JSONL), { recursive: true });
 fs.copyFileSync(SRC_JSONL, DST_JSONL);
 console.log(`[1/3] Paket ${VER.toUpperCase()}: disalin ${n} baris → ${DST_JSONL}`);
 
+// Funnel broad-pool (lolos/gagal L1→L2 + alasan) — opsional; dashboard menampilkan ringkasannya bila tersedia.
+const SRC_FUNNEL = path.join(OUT, `funnel_${VER}.jsonl`);
+const DST_FUNNEL = path.join(SENS_DIR, 'data', `funnel_${TAG}.jsonl`);
+if (fs.existsSync(SRC_FUNNEL)) {
+  fs.copyFileSync(SRC_FUNNEL, DST_FUNNEL);
+  console.log(`[1b/3] Funnel disalin (${countLines(SRC_FUNNEL)} kandidat) → ${DST_FUNNEL}`);
+} else {
+  console.log(`[1b/3] (lewati) funnel_${VER}.jsonl belum ada di ${OUT} — ringkasan funnel akan dikosongkan di dashboard.`);
+}
+
 function runPy(script, label) {
   const scriptPath = path.join(PY_SCRIPTS_DIR, script);
   console.log(`\n[${label}] ${PY} ${scriptPath} --version ${TAG}  (SENS_ROOT=${SENS_DIR})`);
