@@ -19,3 +19,12 @@ scripts/parity/out/
 # Python bytecode cache
 __pycache__/
 *.pyc
+scripts/sensitivitas/output/
+scripts/sensitivitas/config/
+
+# File contoh dari folder Sensitivitas_Layer1_V2_ke_Layer2 yang ikut tersalin (bukan bagian flow).
+# Dibiarkan di disk tapi tidak di-commit. Repo cukup 4 file .py di scripts/sensitivitas/.
+scripts/sensitivitas/.env.example
+scripts/sensitivitas/00_README_HANDOFF_L1_KE_L2.txt
+scripts/sensitivitas/package.json
+scripts/sensitivitas/scripts/

@@ -5,8 +5,9 @@
  * 2) jalankan generator Python (ADA DI REPO: scripts/sensitivitas/) 04_analyze_results.py lalu
  *    05_build_charts_and_dashboard.py (--version l2<ver>), dgn env SENS_ROOT = folder kerja.
  *
- * Skrip Python ikut git (scripts/sensitivitas/). Data/output/config/.env = folder kerja eksternal
- * "Sensitivitas Layer 1" (default, sibling repo) atau env SENS_ROOT bila di-set.
+ * Skrip Python ikut git (scripts/sensitivitas/). DEFAULT folder kerja (data/, output/, config/, .env)
+ * = DI DALAM repo: scripts/sensitivitas/ (self-contained; data & output di-gitignore). Override via env
+ * SENS_ROOT bila mau pakai folder lain (mis. "Sensitivitas Layer 1" eksternal lama).
  * Output: "<SENS_ROOT>/output/Dashboard_Sensitivitas_Interaktif_l2<ver>.html" + charts_png_l2<ver>/ dst.
  * Pemakaian: node scripts/sensitivitasDashboard.js --version=v1   (atau v2)
  * Prasyarat: Python 3 + lib (pandas numpy matplotlib scipy scikit-learn openpyxl pillow).
@@ -23,10 +24,11 @@ const OUT = path.join(__dirname, '..', 'logs', 'benchmark');
 const SRC_JSONL = path.join(OUT, `results_l2_${VER}.jsonl`);
 // Skrip Python versi-terkontrol ADA DI REPO (ikut git push/pull), bukan di folder kerja eksternal.
 const PY_SCRIPTS_DIR = path.join(__dirname, 'sensitivitas');
-// Folder kerja (data/, output/, config/, .env) di luar repo. Default: sibling "Sensitivitas Layer 1"; override via env SENS_ROOT.
+// Folder kerja (data/, output/, config/, .env). DEFAULT: di dalam repo (scripts/sensitivitas/) agar
+// semua self-contained di lng-cost-be. Override via env SENS_ROOT (mis. folder "Sensitivitas Layer 1" lama).
 const SENS_DIR = process.env.SENS_ROOT
   ? path.resolve(process.env.SENS_ROOT)
-  : path.resolve(__dirname, '..', '..', 'Sensitivitas Layer 1');
+  : PY_SCRIPTS_DIR;
 const DST_JSONL = path.join(SENS_DIR, 'data', `results_${TAG}.jsonl`);
 const PY = process.env.PYTHON || 'python';
 

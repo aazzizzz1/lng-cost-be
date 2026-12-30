@@ -9,7 +9,7 @@ import sys
 
 csv.field_size_limit(100 * 1024 * 1024)
 
-ROOT_DIR = os.environ.get("SENS_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT_DIR = os.environ.get("SENS_ROOT") or os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 

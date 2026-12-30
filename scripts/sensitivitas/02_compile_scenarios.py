@@ -12,7 +12,7 @@ import re
 from datetime import date, timedelta
 import openpyxl
 
-ROOT_DIR = os.environ.get("SENS_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT_DIR = os.environ.get("SENS_ROOT") or os.path.dirname(os.path.abspath(__file__))
 CONFIG_DIR = os.path.join(ROOT_DIR, "config")
 os.makedirs(CONFIG_DIR, exist_ok=True)
 

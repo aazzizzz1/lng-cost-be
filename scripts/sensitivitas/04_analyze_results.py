@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 from sklearn.tree import DecisionTreeClassifier, export_text
 
-ROOT_DIR = os.environ.get("SENS_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT_DIR = os.environ.get("SENS_ROOT") or os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 OUT_DIR = os.path.join(ROOT_DIR, "output")
 os.makedirs(OUT_DIR, exist_ok=True)

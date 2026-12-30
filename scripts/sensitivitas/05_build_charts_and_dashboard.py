@@ -35,6 +35,14 @@ import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
+
+# Konsol Windows non-UTF8 (cp1252) bisa gagal mencetak emoji (✅) di ringkasan akhir → UnicodeEncodeError
+# membuat skrip exit≠0 walau dashboard SUDAH jadi, lalu launcher salah lapor "gagal". Paksa stdout/stderr UTF-8.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
 import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgb
 from matplotlib.patches import Patch
@@ -49,7 +57,7 @@ try:
 except Exception:
     HAS_PIL = False
 
-ROOT_DIR = os.environ.get("SENS_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT_DIR = os.environ.get("SENS_ROOT") or os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 OUT_DIR = os.path.join(ROOT_DIR, "output")
 
