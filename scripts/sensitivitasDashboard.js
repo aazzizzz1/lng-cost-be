@@ -1,10 +1,13 @@
 'use strict';
 /**
  * Dashboard sensitivitas gaya Layer 1 di atas hasil sweep Layer 2 — per PAKET (v1/v2).
- * 1) salin logs/benchmark/results_l2_<ver>.jsonl → "Sensitivitas Layer 1/data/results_l2<ver>.jsonl"
- * 2) jalankan generator Python L1 apa adanya: 04_analyze_results.py lalu 05_build_charts_and_dashboard.py (--version l2<ver>)
+ * 1) salin logs/benchmark/results_l2_<ver>.jsonl → "<SENS_ROOT>/data/results_l2<ver>.jsonl"
+ * 2) jalankan generator Python (ADA DI REPO: scripts/sensitivitas/) 04_analyze_results.py lalu
+ *    05_build_charts_and_dashboard.py (--version l2<ver>), dgn env SENS_ROOT = folder kerja.
  *
- * Output: "Sensitivitas Layer 1/output/Dashboard_Sensitivitas_Interaktif_l2<ver>.html" + charts_png_l2<ver>/ dst.
+ * Skrip Python ikut git (scripts/sensitivitas/). Data/output/config/.env = folder kerja eksternal
+ * "Sensitivitas Layer 1" (default, sibling repo) atau env SENS_ROOT bila di-set.
+ * Output: "<SENS_ROOT>/output/Dashboard_Sensitivitas_Interaktif_l2<ver>.html" + charts_png_l2<ver>/ dst.
  * Pemakaian: node scripts/sensitivitasDashboard.js --version=v1   (atau v2)
  * Prasyarat: Python 3 + lib (pandas numpy matplotlib scipy scikit-learn openpyxl pillow).
  */
@@ -18,14 +21,20 @@ const TAG = `l2${VER}`; // tag versi untuk generator Python L1 (hindari tabrakan
 
 const OUT = path.join(__dirname, '..', 'logs', 'benchmark');
 const SRC_JSONL = path.join(OUT, `results_l2_${VER}.jsonl`);
-const SENS_DIR = path.resolve(__dirname, '..', '..', 'Sensitivitas Layer 1');
+// Skrip Python versi-terkontrol ADA DI REPO (ikut git push/pull), bukan di folder kerja eksternal.
+const PY_SCRIPTS_DIR = path.join(__dirname, 'sensitivitas');
+// Folder kerja (data/, output/, config/, .env) di luar repo. Default: sibling "Sensitivitas Layer 1"; override via env SENS_ROOT.
+const SENS_DIR = process.env.SENS_ROOT
+  ? path.resolve(process.env.SENS_ROOT)
+  : path.resolve(__dirname, '..', '..', 'Sensitivitas Layer 1');
 const DST_JSONL = path.join(SENS_DIR, 'data', `results_${TAG}.jsonl`);
 const PY = process.env.PYTHON || 'python';
 
 function die(msg) { console.error(`\n[sensitivitasDashboard] ${msg}`); process.exit(1); }
 
 if (!fs.existsSync(SRC_JSONL)) die(`Belum ada ${SRC_JSONL}. Jalankan 'node scripts/benchmarkSweep.js --version=${VER}' dulu.`);
-if (!fs.existsSync(SENS_DIR)) die(`Folder tidak ditemukan: ${SENS_DIR}`);
+if (!fs.existsSync(PY_SCRIPTS_DIR)) die(`Skrip Python tidak ditemukan: ${PY_SCRIPTS_DIR} (pastikan sudah 'git pull').`);
+fs.mkdirSync(SENS_DIR, { recursive: true }); // folder kerja dibuat bila belum ada (data/output menyusul)
 const n = fs.readFileSync(SRC_JSONL, 'utf8').split('\n').filter((l) => l.trim()).length;
 if (!n) die(`${SRC_JSONL} kosong (0 baris). Sweep belum menghasilkan kandidat.`);
 
@@ -34,8 +43,13 @@ fs.copyFileSync(SRC_JSONL, DST_JSONL);
 console.log(`[1/3] Paket ${VER.toUpperCase()}: disalin ${n} baris → ${DST_JSONL}`);
 
 function runPy(script, label) {
-  console.log(`\n[${label}] ${PY} scripts/${script} --version ${TAG}`);
-  const r = spawnSync(PY, [path.join('scripts', script), '--version', TAG], { cwd: SENS_DIR, stdio: 'inherit' });
+  const scriptPath = path.join(PY_SCRIPTS_DIR, script);
+  console.log(`\n[${label}] ${PY} ${scriptPath} --version ${TAG}  (SENS_ROOT=${SENS_DIR})`);
+  const r = spawnSync(PY, [scriptPath, '--version', TAG], {
+    cwd: SENS_DIR,
+    stdio: 'inherit',
+    env: { ...process.env, SENS_ROOT: SENS_DIR },
+  });
   if (r.error) die(`Gagal menjalankan Python (${r.error.message}). Set env PYTHON ke interpreter yang benar, atau jalankan manual.`);
   if (r.status !== 0) die(`${script} keluar dengan kode ${r.status}.`);
 }
