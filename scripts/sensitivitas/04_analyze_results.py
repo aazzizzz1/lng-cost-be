@@ -387,6 +387,11 @@ def build_rc_evaluation_table(df):
             continue
         r1 = g_ok.iloc[0]
         rc_sum = r1.get("rcSummaryJson") or {}
+        if isinstance(rc_sum, str):
+            try:
+                rc_sum = json.loads(rc_sum)
+            except Exception:
+                rc_sum = {}
         if not isinstance(rc_sum, dict):
             continue
         pol_costs = rc_sum.get("policyUnitCostSL") or {}

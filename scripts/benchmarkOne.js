@@ -176,15 +176,143 @@ function stripSim(s) {
 // bisa langsung menghasilkan dashboard sensitivitas bergaya L1 di atas hasil Layer 2.
 // Field khusus-L1 yang tak ada padanannya di L2 (mis. CRF memo, spot charter) diisi null (null-safe di Python).
 function pickN(...vals) { for (const v of vals) { if (v != null && v !== '' && !Number.isNaN(Number(v))) return Number(v); } return null; }
+
+// --- Metrik jaringan (R_D, MST, jarak sumber) dari koordinat out.layer1.locations ---------------------------
+// Engine Layer 1 TIDAK mengembalikan networkMetrics, sehingga rdMstRatio/demandWeightedDistNm selalu null di
+// emitter (Peta Fase 1 & 2 kosong). Dihitung di sini via great-circle (haversine, konsisten dgn supplychainEngine).
+function _haversineNm(lat1, lon1, lat2, lon2) {
+  const R_km = 6371, toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return (R_km * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))) / 1.852; // 1 NM = 1.852 km
+}
+function _mstTotalNm(pts) { // Prim MST atas simpul tujuan (NM); 0/1 simpul → 0
+  const n = pts.length;
+  if (n < 2) return 0;
+  const inTree = new Array(n).fill(false), minEdge = new Array(n).fill(Infinity);
+  minEdge[0] = 0; let total = 0;
+  for (let k = 0; k < n; k++) {
+    let u = -1;
+    for (let i = 0; i < n; i++) if (!inTree[i] && (u === -1 || minEdge[i] < minEdge[u])) u = i;
+    if (u === -1 || !Number.isFinite(minEdge[u])) break;
+    inTree[u] = true; total += minEdge[u];
+    for (let v = 0; v < n; v++) if (!inTree[v]) {
+      const d = _haversineNm(pts[u].lat, pts[u].lon, pts[v].lat, pts[v].lon);
+      if (d < minEdge[v]) minEdge[v] = d;
+    }
+  }
+  return total;
+}
+function computeNetworkMetrics(out, c) {
+  const locs = out?.layer1?.locations || [];
+  const valid = locs
+    .map((l) => ({ name: l.name, lat: Number(l.latitude), lon: Number(l.longitude), type: l.type }))
+    .filter((l) => Number.isFinite(l.lat) && Number.isFinite(l.lon));
+  if (valid.length < 2) return {};
+  let src = valid.find((l) => l.name === c.terminalName);
+  if (!src) { const t = locs.find((l) => /terminal|source|origin/i.test(String(l.type || ''))); src = (t && valid.find((l) => l.name === t.name)) || valid[0]; }
+  const nodes = valid.filter((l) => l.name !== src.name);
+  if (!nodes.length) return {};
+  const demand = c.demand || {};
+  const sourceDistByLoc = {};
+  let wNum = 0, wDen = 0;
+  for (const nd of nodes) {
+    const d = _haversineNm(src.lat, src.lon, nd.lat, nd.lon);
+    sourceDistByLoc[nd.name] = +d.toFixed(2);
+    const w = Math.max(0, Number(demand[nd.name]) || 0);
+    wNum += w * d; wDen += w;
+  }
+  const demandWeightedDistNm = wDen > 0 ? wNum / wDen : nodes.reduce((a, nd) => a + sourceDistByLoc[nd.name], 0) / nodes.length;
+  const mstNm = _mstTotalNm(nodes);
+  let maxInter = 0;
+  for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+    const d = _haversineNm(nodes[i].lat, nodes[i].lon, nodes[j].lat, nodes[j].lon);
+    if (d > maxInter) maxInter = d;
+  }
+  const rdMstRatio = demandWeightedDistNm > 0 ? mstNm / demandWeightedDistNm : null;
+  return {
+    sourceDistByLoc,
+    mstNm: +mstNm.toFixed(2),
+    demandWeightedDistNm: +demandWeightedDistNm.toFixed(2),
+    maxInterDemandNm: +maxInter.toFixed(2),
+    rdMstRatio: rdMstRatio != null ? +rdMstRatio.toFixed(4) : null,
+    basis: 'great-circle-haversine(out.layer1.locations)',
+  };
+}
+
+// --- Ringkasan kebijakan Receiving RC-S1..S4 vs RC-S0 (endogenous) dari out.layer1.infraPlan -----------------
+// RC-Sk = semua lokasi dipaksa RC-k (biaya receiving tahunan dijumlah); RC-S0 = tiap lokasi pilih RC termurah.
+// Unit USD/MMBTU = annual / (bbtud·1000·365). Biaya receiving = pembeda kebijakan (shipping ~sama antar RC).
+function computeRcSummary(out, c, bbtud) {
+  const infra = out?.layer1?.infraPlan || [];
+  if (!infra.length) return { rcPolicy: 'RC-S0', rcPrimarySelected: null, rcSummaryJson: null };
+  const RC_IDS = ['RC-1', 'RC-2', 'RC-3', 'RC-4'];
+  const denom = Math.max(1, (Number(bbtud) || 0) * 1000 * 365);
+  const policyAnnual = {}, policyFeasible = {};
+  for (const id of RC_IDS) { policyAnnual[id] = 0; policyFeasible[id] = true; }
+  let endoAnnual = 0, endoOk = true;
+  const perLocation = [];
+  for (const s of infra) {
+    const opts = Array.isArray(s.options) ? s.options : [];
+    const byRc = new Map(opts.map((o) => [o.rc, o]));
+    for (const id of RC_IDS) {
+      const o = byRc.get(id);
+      if (!o || o.feasible === false || o.annualUsd == null) policyFeasible[id] = false;
+      else policyAnnual[id] += Number(o.annualUsd) || 0;
+    }
+    const chosen = s.rc && byRc.get(s.rc);
+    let chosenAnnual = (chosen && chosen.annualUsd != null) ? Number(chosen.annualUsd) : NaN;
+    if (!Number.isFinite(chosenAnnual)) {
+      const feas = opts.filter((o) => o.feasible !== false && o.annualUsd != null).map((o) => Number(o.annualUsd));
+      chosenAnnual = feas.length ? Math.min(...feas) : NaN;
+    }
+    if (Number.isFinite(chosenAnnual)) endoAnnual += chosenAnnual; else endoOk = false;
+    perLocation.push({ location: s.name, recommendedRc: s.rc || null, hasRcSwitchOverRc1: !!(s.rc && s.rc !== 'RC-1') });
+  }
+  const unit = (annual, ok) => (ok && Number.isFinite(annual)) ? +(annual / denom).toFixed(4) : null;
+  const policyUnitCostSL = {
+    'RC-S1': unit(policyAnnual['RC-1'], policyFeasible['RC-1']),
+    'RC-S2': unit(policyAnnual['RC-2'], policyFeasible['RC-2']),
+    'RC-S3': unit(policyAnnual['RC-3'], policyFeasible['RC-3']),
+    'RC-S4': unit(policyAnnual['RC-4'], policyFeasible['RC-4']),
+    'RC-S0': unit(endoAnnual, endoOk),
+  };
+  let best = null;
+  for (const id of RC_IDS) { if (policyFeasible[id] && (best === null || policyAnnual[id] < policyAnnual[best])) best = id; }
+  return {
+    rcPolicy: 'RC-S0',
+    rcPrimarySelected: best, // "RC-1".."RC-4" | null
+    rcSummaryJson: { policyUnitCostSL, perLocation, hasRcSwitchOverRc1: perLocation.some((p) => p.hasRcSwitchOverRc1) },
+  };
+}
+
+// --- Working-storage autonomy agregat (hari) — rumus identik supplychainEngine (fillPct - unpumpPct) ----------
+function computeAutonomyDays(sim, c, bbtud) {
+  const totalStorageM3 = pickN(sim.totalStorageM3, sim.storageM3);
+  if (totalStorageM3 == null || !(Number(bbtud) > 0)) return { autonomyDays: null, autonomyToRtd: null };
+  const p = c.baseParams || {};
+  let fillPct = Number(p.filling_pct); if (fillPct > 1) fillPct /= 100; if (!(fillPct > 0)) fillPct = 0.98;
+  let unpump = Number(p.unpumpable_pct); if (unpump > 1) unpump /= 100; if (!(unpump >= 0)) unpump = 0.05;
+  const workingFrac = Math.max(0.05, fillPct - unpump);
+  const demM3Day = (Number(bbtud) * 1000) / 23.785; // mmbtuPerM3 default engine
+  if (!(demM3Day > 0)) return { autonomyDays: null, autonomyToRtd: null };
+  const autonomyDays = (totalStorageM3 * workingFrac) / demM3Day;
+  const rtd = pickN(sim.rtdDays, sim.rtd);
+  return { autonomyDays: +autonomyDays.toFixed(2), autonomyToRtd: rtd ? +(autonomyDays / rtd).toFixed(3) : null };
+}
+
 function buildL1SchemaRecords(out, c) {
   const op = out?.layer2?.operability || null;
   if (!op) return [];
   const cmpByV = new Map((op.comparison || []).map((r) => [r.vessel, r]));
-  const nm = out?.layer1?.networkMetrics || out?.layer1?.infraPlan?.networkMetrics || {};
+  let nm = out?.layer1?.networkMetrics || out?.layer1?.infraPlan?.networkMetrics || {};
+  if (!nm || !Object.keys(nm).length || nm.rdMstRatio == null) nm = computeNetworkMetrics(out, c);
   const classBase = OUTPUT_CLASS[c.topology] || c.topology;
   const mmscfd = Object.values(c.demand || {}).reduce((a, b) => a + (Number(b) || 0), 0);
   const hv = Number(c.baseParams?.heatingValue) || 1050; // BTU/scf (indikatif) → bbtud = mmscfd·hv/1000
   const bbtud = +(mmscfd * hv / 1000).toFixed(2);
+  const rcInfo = computeRcSummary(out, c, bbtud); // ringkasan RC per-run (sama utk semua kandidat scenario)
+  const rcSummaryStr = rcInfo.rcSummaryJson ? JSON.stringify(rcInfo.rcSummaryJson) : null;
   const nowIso = new Date().toISOString();
   // #1 — sebab kegagalan agar tervisualisasi (status != 'OK' → tak di-ranking L1 analyze, tapi tetap tersimpan).
   const REASON = {
@@ -209,6 +337,7 @@ function buildL1SchemaRecords(out, c) {
     const fstat = r.error ? 'L2_ERROR' : funnelStatus(sim, l2.status);
     // status 'OK' HANYA bila benar lolos L2; selain itu simpan kode sebab → baris gagal tetap ada di Master_All_Runs.
     const status = fstat === 'L2_PASS' ? 'OK' : fstat;
+    const auto = computeAutonomyDays(sim, c, bbtud); // fallback autonomy (engine tak emit sim.storageAutonomyDays)
     return {
       id: null,
       runUid: `${c.scenarioId}::${c.topology}::${r.vessel}`,
@@ -261,12 +390,14 @@ function buildL1SchemaRecords(out, c) {
       riskMode: 'OFF',
       maintRelief: null,
       initialTankMode: null,
-      rcPolicy: null,
+      rcPolicy: rcInfo.rcPolicy,
+      rcPrimarySelected: rcInfo.rcPrimarySelected,
+      rcSummaryJson: rcSummaryStr,
       mstNm: pickN(nm.mstNm, sim.mstNm),
       demandWeightedDistNm: pickN(nm.demandWeightedDistNm, sim.demandWeightedDistNm),
       rdMstRatio: pickN(nm.rdMstRatio),
-      storageAutonomyDays: pickN(sim.storageAutonomyDays),
-      autonomyToRtdRatio: pickN(sim.autonomyToRtdRatio),
+      storageAutonomyDays: pickN(sim.storageAutonomyDays, auto.autonomyDays),
+      autonomyToRtdRatio: pickN(sim.autonomyToRtdRatio, auto.autonomyToRtd),
       networkMetricsJson: Object.keys(nm).length ? JSON.stringify(nm) : null,
       // DULU: JSON.stringify(stripSim(sim)) → embed seluruh sim (deret waktu per-3-jam setahun) ~215KB/baris
       // → results_l2 agregat >512MB (ERR_STRING_TOO_LONG) & TIDAK dipakai Python 04/05. Provenans penuh tetap di result.json.
