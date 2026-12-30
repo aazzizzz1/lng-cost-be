@@ -24,6 +24,7 @@ router.get('/jobs/:jobId', runCtrl.getJobStatus);
 // 3-layer mode on top of the same engine (Layer 1 critical points, Layer 2 weather/TOM/inventory, Layer 3 emissions/ranking/simulation)
 const layersCtrl = require('../controllers/supplychainLayers.controller');
 router.get('/layers/catalog', layersCtrl.catalog);
+router.get('/layers/result/:key', layersCtrl.savedResult);
 router.post('/layers/1', validateSupplyChainInput, layersCtrl.layer(1));
 router.post('/layers/2', validateSupplyChainInput, layersCtrl.layer(2));
 router.post('/layers/3', validateSupplyChainInput, layersCtrl.layer(3));

@@ -28,6 +28,7 @@ const { persistLayer2Telemetry } = require('./layered/layer2Telemetry');
 // TOM Rev.03.1 + VWRM + inventori sepanjang time horizon (Layer 2) dan playback horizon (Layer 3)
 const { runLayer2Operability, normalizeLayer2Options } = require('./layered/tom/layer2Operability');
 const { resolveHorizon } = require('./layered/tom/horizonSimulator');
+const { resolveWeatherWindow, describeHorizonWeather, applyHorizonCorridor } = require('./layered/layer2SeaPassage');
 
 const SECTIONS = ['II.1', 'II.2', 'II.3', 'II.4', 'II.5', 'II.6', 'II.7', 'II.8'];
 const WEATHER_RISK_CODE = 'R22'; // "Cuaca buruk"
@@ -488,8 +489,12 @@ async function engineView(body, l1, { weather, vessels, topN, restrict = true })
   // restrict=true (hitung ulang cuaca Layer 2/3): hanya kapal shortlist. restrict=false (tampilan Layer 1): seluruh armada
   // seperti tombol Run sehingga tabel dan peta identik dengan Code Layer 1 untuk input yang sama.
   const run = { ...body, numVessels: body.numVessels ?? 1, risk: risk || undefined, vessels: restrict ? names.slice(0, topN || names.length) : body.vessels };
-  if (weather) run.weatherTimestamp = body.weatherTimestamp || W.currentSlot().toISOString();
-  else { delete run.weatherTimestamp; delete run.weatherEnabled; }
+  if (weather) {
+    // Centang "Aktifkan Cuaca" di form hanya untuk Layer 1. Re-run Layer 2 selalu memakai cuaca; tanpa baris ini
+    // weatherEnabled=false dari form membuat engine membuang weatherTimestamp dan Layer 2 berjalan tanpa cuaca.
+    run.weatherEnabled = true;
+    run.weatherTimestamp = body.weatherTimestamp || weather.timestamp || W.currentSlot().toISOString();
+  } else { delete run.weatherTimestamp; delete run.weatherEnabled; }
   const { status, body: out } = await runEngine(run, method);
   if (status !== 200) throw Object.assign(new Error(out?.error || `engine HTTP ${status}`), { statusCode: 422 });
   return { sc, method, out };
@@ -518,10 +523,10 @@ function engineRouteMap(rows) {
   return routes;
 }
 
-async function weatherRerun(body, l1) {
+async function weatherRerun(body, l1, weatherWindow) {
   // Layer 2 menguji SEMUA kapal dengan cuaca 3 jam: early stopping engine (target 3 kapal layak / +8) dimatikan di sini saja;
   // tombol Run & tampilan Layer 1 tetap memakai early stopping (paritas Code Layer 1). params ikut hash runKey → cache terpisah.
-  const { sc, method, out } = await engineView({ ...body, params: { ...(body.params || {}), exhaustiveVesselScan: true } }, l1, { weather: true });
+  const { sc, method, out } = await engineView({ ...body, params: { ...(body.params || {}), exhaustiveVesselScan: true } }, l1, { weather: weatherWindow || {} });
   const pyears = Number(body.params?.Penyaluran) || 20;
   const rows = mainTable(out.tables);
   const clean = cleanVesselName;
@@ -585,13 +590,18 @@ async function runLayers(upTo, body = {}) {
   if (upTo >= 2 && (!rec.l2 || upTo === 2)) {
     const currentVersion = await prisma.supplyChainDataVersion.findUnique({ where: { id: 1 }, select: { version: true } });
     if (!currentVersion || currentVersion.version !== rec.l1.configVersion) throw Object.assign(new Error('Data supply chain berubah; jalankan kembali Layer 1'), { statusCode: 409 });
+    // Cuaca Layer 2 dimulai di awal time horizon pengguna (mis. 2028-01-01), bukan slot 3 jam saat ini
+    const weatherWindow = await resolveWeatherWindow({
+      prisma, gridSvc: require('./weatherGridService'), horizon: resolveHorizon(base), forecastDays: base.forecastDays, analogYear: base.layer2AnalogYear,
+    });
+    const wxBody = weatherWindow ? { forecastEnd: weatherWindow.forecastEnd, forecastDays: weatherWindow.forecastDays } : {};
     const engine = matrixSelection
       ? { scenario: matrixSelection.sc, method: 'hybrid', ranking: [], matrixHandoff: true }
-      : await weatherRerun(base, rec.l1);
+      : await weatherRerun(base, rec.l1, weatherWindow);
     const lb = await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan);
     const restrictVessels = engine.passedVessels?.length ? engine.passedVessels : null;
     const l2SubT0 = Date.now();
-    const lay = await L.runLayer(2, { ...lb, ...(restrictVessels ? { restrictVessels } : {}), ...(engine.engineRoutes && Object.keys(engine.engineRoutes).length ? { engineRoutes: engine.engineRoutes } : {}), ...(rec.layeredRunId ? { runId: rec.layeredRunId } : {}) });
+    const lay = await L.runLayer(2, { ...lb, ...wxBody, ...(restrictVessels ? { restrictVessels } : {}), ...(engine.engineRoutes && Object.keys(engine.engineRoutes).length ? { engineRoutes: engine.engineRoutes } : {}), ...(rec.layeredRunId ? { runId: rec.layeredRunId } : {}) });
     if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 1 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
     // Kelayakan operasional sepanjang horizon: VWRM (laut) dan TOM (port) dievaluasi dengan aturan masing-masing,
@@ -601,11 +611,20 @@ async function runLayers(upTo, body = {}) {
     const L2LOG = require('./layered/layer2Log');
     const l2log = L2LOG.start(rec.id, { dimulai: new Date().toISOString(), topologi: base.topologyMode || '-', horizon: (() => { try { const hz = require('./layered/tom/horizonSimulator').resolveHorizon(base); return `${hz.days} hari · ${hz.startDate} s.d. ${hz.endDate} (sumber ${hz.source})`; } catch (_) { return '-'; } })(), targetServiceLevel: base.serviceLevelTarget ?? 0.9, vwrmOptions: base.vwrmOptions || {}, tomOptions: base.tomOptions || {} });
     l2log.kv('Durasi sub-engine', `${((Date.now() - l2SubT0) / 1000).toFixed(1)} s (A* + forecast + TOM per lokasi, sebelum log ini)`);
+    if (weatherWindow) l2log.kv('Jendela cuaca engine & sub-engine', `${weatherWindow.timestamp} s.d. ${weatherWindow.forecastEnd}${weatherWindow.analog ? ' (analog history)' : ''}`);
+    else l2log.warn('Frame grid untuk awal horizon tidak lengkap: engine & sub-engine memakai cuaca terbaru, bukan cuaca horizon');
     try { L2LOG.logSubEngine(l2log, lay.layer2, engine); } catch (e) { l2log.warn(`log sub-engine gagal: ${e.message}`); }
     let operability = null;
     try {
       operability = await runLayer2Operability({
         base, l1: rec.l1, engine, prisma, W, runKey: rec.id, log: l2log,
+        onSeries: ({ series, horizon }) => {
+          if (!engine.view) return;
+          engine.view = applyHorizonCorridor({ view: engine.view, series, horizon, body: base });
+          engine.seaPassage = engine.view.report?.seaPassage || null;
+          engine.seaPassageWeather = describeHorizonWeather(series, horizon);
+          if (engine.seaPassageWeather.note) l2log.warn(engine.seaPassageWeather.note);
+        },
         onProgress: ({ index, total, vessel }) => updateJobProgress({ stage: 'layer2_operability', message: `Layer 2: kapal ${index}/${total} — ${vessel}`, detail: 'VWRM per leg + TOM per kunjungan + inventori (lihat log terminal)' }),
       });
     } catch (e) {
@@ -619,7 +638,7 @@ async function runLayers(upTo, body = {}) {
       'Terpilih': operability.selectedVessel || '-',
     } : { Error: operability?.error || '-' });
     if (operability) operability.logId = rec.id;
-    rec.l2 = { engine, tomInventory: lay.layer2, metrics: lay.metrics, operability, logId: rec.id };
+    rec.l2 = { engine, tomInventory: lay.layer2, metrics: lay.metrics, operability, logId: rec.id, weatherWindow };
     await persistLayer2Telemetry({ runKey: `${rec.id}-L2`, layer2: lay.layer2, topologyMode: base.topologyMode, routingAlgorithm: base.useAlnsRouting ? 'alns' : 'permutation' });
     rec.l3 = null; done.push(2);
   }
@@ -631,7 +650,7 @@ async function runLayers(upTo, body = {}) {
     const opPassed = rec.l2?.operability?.passedVessels || [];
     const both = enginePassed.length ? opPassed.filter((v) => enginePassed.includes(v)) : opPassed;
     const restrictL3 = both.length ? both : enginePassed;
-    const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan)), ...(restrictL3.length ? { restrictVessels: restrictL3 } : {}), ...(rec.l2?.engine?.engineRoutes && Object.keys(rec.l2.engine.engineRoutes).length ? { engineRoutes: rec.l2.engine.engineRoutes } : {}), runId: rec.layeredRunId });
+    const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan)), ...(rec.l2?.weatherWindow ? { forecastEnd: rec.l2.weatherWindow.forecastEnd, forecastDays: rec.l2.weatherWindow.forecastDays } : {}), ...(restrictL3.length ? { restrictVessels: restrictL3 } : {}), ...(rec.l2?.engine?.engineRoutes && Object.keys(rec.l2.engine.engineRoutes).length ? { engineRoutes: rec.l2.engine.engineRoutes } : {}), runId: rec.layeredRunId });
     if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 2 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
     // Playback Layer 3 = seluruh time horizon pengguna (bukan satu siklus trip): kandidat terpilih Layer 2.

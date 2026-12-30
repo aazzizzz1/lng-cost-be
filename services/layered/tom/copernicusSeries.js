@@ -209,7 +209,28 @@ async function loadCopernicusSeries({ prisma, gridSvc, points, startDate, hours,
     return p;
   };
   log(`[Layer2] Copernicus 3h: ${C} sel, ${N} slot`, counts);
+  const peakCache = new Map();
   return {
+    /** Puncak Hs & angin sel terdekat pada SELURUH slot 3 jam dalam `hours` jam pertama, beserta waktu terjadinya. */
+    peakAt(lat, lon, horizonHours) {
+      const pos = nearestPos(lat, lon);
+      if (pos < 0) return null;
+      const n = Math.min(N, Math.max(1, Math.ceil(horizonHours / 3)));
+      const key = `${pos}|${n}`;
+      if (peakCache.has(key)) return peakCache.get(key);
+      let iw = -1, iv = -1;
+      for (let s = 0; s < n; s++) {
+        const w = wave[pos * N + s], v = wind[pos * N + s];
+        if (Number.isFinite(w) && (iw < 0 || w > wave[pos * N + iw])) iw = s;
+        if (Number.isFinite(v) && (iv < 0 || v > wind[pos * N + iv])) iv = s;
+      }
+      const out = iw < 0 || iv < 0 ? null : {
+        wave: wave[pos * N + iw], waveAtMs: t0 + iw * SLOT_MS, windKt: wind[pos * N + iv], windAtMs: t0 + iv * SLOT_MS,
+        cellIdx: cells[pos].idx, cellLat: cells[pos].lat, cellLon: cells[pos].lon,
+      };
+      peakCache.set(key, out);
+      return out;
+    },
     sample(tH, lat, lon) {
       const pos = nearestPos(lat, lon);
       if (pos < 0) return null;

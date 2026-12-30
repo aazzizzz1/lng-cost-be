@@ -12,7 +12,7 @@
 const crypto = require('crypto');
 const prisma = require('../config/db');
 const { getBatnas, getGebco } = require('./bathymetryService');
-const { resolveCoastalWeatherSite, haversineDistanceKm } = require('./coastalWeatherService');
+const { resolveCoastalWeatherSite, haversineDistanceKm, getSeaRegionName } = require('./coastalWeatherService');
 const { calcSpeedLoss, bearingDeg } = require('./weatherService');
 
 const fs = require('fs');
@@ -460,7 +460,24 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
     let gridLat = pt[0];
     let gridLon = pt[1];
 
-    if (weatherField) {
+    if (weatherField && typeof weatherField.peakAt === 'function') {
+      // Layer 2: puncak Hs/angin sel ini di sepanjang time horizon run (deret 3 jam yang sama dengan simulasi horizon).
+      const pk = weatherField.peakAt(pt[0], pt[1]);
+      const label = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+      if (pk) {
+        hs = pk.wave;
+        windKts = pk.windKt;
+        windMs = windKts / 1.94384;
+        worstWaveMonth = label(pk.waveAtMs);
+        worstWindMonth = label(pk.windAtMs);
+        cellIdx = pk.cellIdx;
+        gridLat = pk.cellLat;
+        gridLon = pk.cellLon;
+      }
+      regionName = getSeaRegionName(pt[0], pt[1]) || 'Laut Terbuka';
+      zoneName = pk ? regionName : `${regionName} (tanpa data cuaca)`;
+      ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
+    } else if (weatherField) {
       // Opsi Y (Layer 2): cuaca per-segmen dari window Copernicus 3-jam yang DIPAKAI Layer 2 untuk
       // simulasi (bukan maksimum historis 20 tahun). Sampling pada posisi waypoint & perkiraan waktu tiba.
       const elapsedH = speedKts > 0 ? curNm / speedKts : 0;
@@ -471,7 +488,8 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
       windMs = windKts / 1.94384;
       let reg = null;
       try { reg = typeof weatherField.regionAt === 'function' ? weatherField.regionAt(pt[0], pt[1]) : null; } catch (_) { reg = null; }
-      regionName = reg || 'Laut Terbuka';
+      // Field grid mengembalikan id sel ('grid:123'), bukan nama perairan
+      regionName = (reg && !String(reg).startsWith('grid:') ? reg : getSeaRegionName(pt[0], pt[1])) || 'Laut Terbuka';
       const slot = Math.min(weatherField.lastSlot ?? 0, Math.max(0, Math.floor(elapsedH / 3)));
       const slotLabel = weatherField.t0Ms
         ? `${new Date(weatherField.t0Ms + slot * 3 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`

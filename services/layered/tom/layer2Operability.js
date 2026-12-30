@@ -175,7 +175,7 @@ async function maybeForecastWindow(horizon, W) {
 /**
  * @param {object} a { base, l1, engine (hasil weatherRerun atau null), prisma, W (weatherService), runKey }
  */
-async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'layer2', log = null, onProgress = null }) {
+async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'layer2', log = null, onProgress = null, onSeries = null }) {
   const L2LOG = require('../layer2Log');
   await loadTomLimitsFromDb(prisma);
   const opts = normalizeLayer2Options(base);
@@ -213,6 +213,8 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       if (!series) seriesError = gridSvc ? 'Tidak ada frame Copernicus (WeatherGridFrame) untuk titik/rentang ini' : 'weatherGridService tidak dapat dimuat';
     } catch (e) { seriesError = e.message; series = null; }
   }
+  // Deret yang sama dipakai pemanggil untuk tabel Sea Passage & popup rute Layer 2
+  if (series && onSeries) { try { onSeries({ series, horizon }); } catch (e) { log?.warn(`profil sea passage horizon gagal: ${e.message}`); } }
 
   // Semua kapal yang layak di Layer 1 (seluruh skenario × topologi, biaya termurahnya), bukan hanya shortlist top-K
   const pool = Array.isArray(l1.l2Candidates) && l1.l2Candidates.length ? l1.l2Candidates : (l1.shortlist || []);

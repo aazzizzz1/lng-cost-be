@@ -3,6 +3,7 @@ const { getConfigSnapshot } = require('../services/layered/configStore');
 const { runLayers } = require('../services/supplychainLayers');
 const { createJob, runWithProgressJob, completeJob, failJob } = require('../services/runProgressService');
 const S = require('../services/layered/siteData');
+const layerResultStore = require('../services/layered/layerResultStore');
 
 const sendError = (res, e) => {
   console.error('[supplychain-layers]', e);
@@ -30,7 +31,25 @@ const handle = (fn) => async (req, res) => {
   res.status(202).json({ asyncJob: true, jobId: job.jobId, status: job.status });
 };
 
-exports.layer = (n) => handle((req) => runLayers(n, req.body));
+// Hasil run hanya hidup di memori proses: simpan ke file agar UI dapat memuat ulang hasil Layer 2/3, bukan run engine
+// Layer 1. Dilakukan di sini (bukan di runLayers) supaya skrip benchmark tidak menggusur hasil milik UI.
+const runAndSave = async (n, body) => {
+  const result = await runLayers(n, body);
+  if (n < 2) return result;
+  try { await layerResultStore.save(result); return { ...result, saved: true }; }
+  catch (e) { console.warn(`[Layer ${n}] hasil tidak tersimpan: ${e.message}`); return { ...result, saved: false }; }
+};
+
+exports.layer = (n) => handle((req) => runAndSave(n, req.body));
+
+/** Muat hasil Layer 1–2/3 tersimpan. GET /layers/result/:key (key = runId layer atau runKey engine) */
+exports.savedResult = async (req, res) => {
+  try {
+    const out = await layerResultStore.load(req.params.key);
+    if (!out) return res.status(404).json({ error: 'Hasil Layer 2/3 tidak tersimpan untuk key ini' });
+    res.json(out);
+  } catch (e) { sendError(res, e); }
+};
 
 // TOM Rev.03.1 decision simulator (§11) — evaluasi satu titik waktu: profil × state kapal × kondisi lingkungan × gates.
 // Hanya demonstrasi research decision logic, bukan izin marine operation aktual.
@@ -299,7 +318,7 @@ exports.layer2Playback = async (req, res) => {
 };
 
 exports.tomCatalog = async (req, res) => { await require('../services/layered/tom/tomLimits').loadTomLimitsFromDb(); const TL = require('../services/layered/tom/tomLimits'); res.json({ source: TL.tomLimitSource(), table51: table51(), profiles: PROFILES, activities: ACTIVITIES, vwrmLimits: DEFAULT_VWRM_LIMITS, sources: require('../services/layered/tom/tomSources').sourceReport(TL.getLimitSet), ocimf: require('../services/layered/tom/ocimfSts').catalog(), vwrm: require('../services/layered/tom/vwrmPolicy').catalog() }); };
-exports.all = handle((req) => runLayers(3, req.body));
+exports.all = handle((req) => runAndSave(3, req.body));
 exports.catalog = async (req, res) => {
   try {
     const snapshot = await getConfigSnapshot();

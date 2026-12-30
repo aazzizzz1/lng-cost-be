@@ -109,6 +109,12 @@ async function doLayer(layer, body, { configSnapshot, matrixCandidate } = {}) {
     if (rec.layer2OptionsKey !== undefined && rec.layer2OptionsKey !== key) { rec.l2 = null; rec.l3 = null; }
     rec.layer2OptionsKey = key;
     Object.assign(ctx, l2);
+    // Run Layer 1 yang dipakai ulang membawa forecast lama: muat ulang untuk jendela awal horizon (Layer 1 tidak dihitung ulang).
+    if (body.forecastEnd && prep.fc?.end !== new Date(body.forecastEnd).toISOString()) {
+      const w = normParams(body);
+      const fc = await profiler.time('forecast.load', () => F.loadScenarios({ endTs: w.forecastEnd, days: w.forecastDays, profiler }));
+      if (fc) { prep.fc = fc; ctx.fc = fc; rec.l2 = null; rec.l3 = null; }
+    }
   }
   if (layer >= 2 && body.engineRoutes && typeof body.engineRoutes === 'object') {
     // Routes already computed by the Layer 1 engine (key "vessel|from|to"), reused by Layer 2/3 instead of the coarse grid route.
