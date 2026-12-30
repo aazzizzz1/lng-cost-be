@@ -98,7 +98,9 @@ function extractFunnel(out, combo) {
       shelters: num(sim.vwrm?.shelters), shelterH: num(sim.vwrm?.shelterH),
       waitBerthH: num(sim.tom?.waitBerthH), stops: num(sim.tom?.stops),
       weatherDowntimeH: num(sim.weatherDowntimeH),
-      l2CostUsdMmbtu: num(cmp?.l2?.costUsdMmbtu),
+      // comparison[].l2 TIDAK punya `costUsdMmbtu` → biaya L2 = costUsdMmbtuActual (rekonsiliasi L2-16)
+      // ?? costUsdMmbtuIndicative, fallback lcos toLayer3/sim. (dulu baca `costUsdMmbtu` → null → dashboard kosong)
+      l2CostUsdMmbtu: pickN(cmp?.l2?.costUsdMmbtuActual, cmp?.l2?.costUsdMmbtuIndicative, cmp?.l2?.costUsdMmbtu, sim.toLayer3?.lcosUsdPerMmbtu, sim.lcosUsdPerMmbtu),
       selected: r.vessel === op.selectedVessel,
       error: r.error || null,
     };
