@@ -120,7 +120,7 @@ function extractKpi(out) {
     l1CostUsdMmbtu: num(l1best?.bestCostUsdMmbtu),
     selectedVessel: selName,
     l2Status: l2.status || null,
-    l2CostUsdMmbtu: num(l2.costUsdMmbtu),
+    l2CostUsdMmbtu: num(l2.costUsdMmbtuActual != null ? l2.costUsdMmbtuActual : (l2.costUsdMmbtuIndicative != null ? l2.costUsdMmbtuIndicative : l2.costUsdMmbtu)),
     serviceLevelPct: num(sim.serviceLevel != null ? sim.serviceLevel * 100 : (l2.serviceLevel != null ? l2.serviceLevel * 100 : null)),
     serviceLevelTargetPct: num((op?.serviceLevelTarget ?? 0.9) * 100),
     fillRatePct: num(sim.fillRate != null ? sim.fillRate * 100 : null),
@@ -229,7 +229,10 @@ function buildL1SchemaRecords(out, c) {
       funnelStatus: fstat,
       errorMessage: r.error ? String(r.error) : (REASON[fstat] || 'None'),
       runtimeMs: null,
-      logisticsCostSL: pickN(l2.costUsdMmbtu, t3.lcosUsdPerMmbtu, sim.lcosUsdPerMmbtu),
+      // Objek comparison[].l2 TIDAK punya `costUsdMmbtu`; biaya sistem = costUsdMmbtuActual (rekonsiliasi L2-16)
+      // atau costUsdMmbtuIndicative (sebelum rekonsiliasi). Fallback ke lcos toLayer3/sim lalu biaya L1 (screening)
+      // agar logisticsCostSL TIDAK pernah null untuk run OK (dulu salah baca `costUsdMmbtu` → null → semua INFEASIBLE).
+      logisticsCostSL: pickN(l2.costUsdMmbtuActual, l2.costUsdMmbtuIndicative, l2.costUsdMmbtu, t3.lcosUsdPerMmbtu, sim.lcosUsdPerMmbtu, (cmp.l1 || {}).costUsdMmbtu),
       logisticsCostCRF: pickN(l2.costCrfUsdMmbtu, sim.lcosCrfUsdPerMmbtu),
       totalCapexUsd: pickN(t3.capexUsd, l2.capexUsd, sim.capexUsd),
       totalOpexUsd: pickN(t3.opexUsdYr, l2.opexUsdYr, sim.opexUsdYr),
