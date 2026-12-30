@@ -161,9 +161,32 @@ def load_jsonl_dedup(version_tag):
             latest[rec["runUid"]] = rec
     rows = list(latest.values())
     df = pd.DataFrame(rows)
-    # Normalize legacy class labels if any
+    # Turunkan kelas kanonik L1 (P2P-D / MR-S / MR-M / H&S / HYB_P2P_MR) dari methodInput + numVesselsInput.
+    # Harness L2 menulis outputClass bergaya "P2P-1V"/"MR-2V"/"H&S-3V" (base topologi + jumlah kapal) yang
+    # TIDAK pernah cocok EVALUATED_CLASSES → dulu semua skenario jatuh INFEASIBLE. methodInput+numVesselsInput
+    # andal, jadi kelas diturunkan ulang di sini (berlaku utk data lama maupun baru).
     cls_norm = {"P2P": "P2P-D", "PURE_MR": "MR-S", "HYBRID_P2P_MR": "HYB_P2P_MR"}
-    if "outputClass" in df.columns:
+
+    def _canon_cls(row):
+        m = str(row.get("methodInput", "")).strip().lower()
+        try:
+            n = int(float(row.get("numVesselsInput", 1)))
+        except Exception:
+            n = 1
+        if m in ("point-to-point", "p2p", "p2p-d"):
+            return "P2P-D"
+        if m in ("milk-run", "milkrun", "mr"):
+            return "MR-M" if n >= 2 else "MR-S"
+        if m in ("hub-spoke", "hub&spoke", "h&s", "hns"):
+            return "H&S"
+        if m in ("hybrid", "hyb", "hyb_p2p_mr"):
+            return "HYB_P2P_MR"
+        oc = str(row.get("outputClass", "")).strip()
+        return cls_norm.get(oc, oc)
+
+    if "methodInput" in df.columns:
+        df["outputClass"] = df.apply(_canon_cls, axis=1)
+    elif "outputClass" in df.columns:
         df["outputClass"] = df["outputClass"].replace(cls_norm)
     return df
 
