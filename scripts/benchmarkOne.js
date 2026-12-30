@@ -268,7 +268,9 @@ function buildL1SchemaRecords(out, c) {
       storageAutonomyDays: pickN(sim.storageAutonomyDays),
       autonomyToRtdRatio: pickN(sim.autonomyToRtdRatio),
       networkMetricsJson: Object.keys(nm).length ? JSON.stringify(nm) : null,
-      fullMetricsJson: JSON.stringify(stripSim(sim) || {}),
+      // DULU: JSON.stringify(stripSim(sim)) → embed seluruh sim (deret waktu per-3-jam setahun) ~215KB/baris
+      // → results_l2 agregat >512MB (ERR_STRING_TOO_LONG) & TIDAK dipakai Python 04/05. Provenans penuh tetap di result.json.
+      fullMetricsJson: null,
       updatedAt: nowIso,
     };
   });

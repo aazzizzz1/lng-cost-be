@@ -36,10 +36,25 @@ const PY = process.env.PYTHON || 'python';
 
 function die(msg) { console.error(`\n[sensitivitasDashboard] ${msg}`); process.exit(1); }
 
+// Hitung jumlah baris tanpa memuat seluruh file jadi 1 string (results_l2 bisa >512MB → ERR_STRING_TOO_LONG).
+function countLines(filePath) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(1 << 20); // 1MB
+    let lines = 0, read = 0, last = 10;
+    while ((read = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      for (let i = 0; i < read; i++) { if (buf[i] === 10) lines++; }
+      last = buf[read - 1];
+    }
+    if (last !== 10) lines++; // baris terakhir tanpa newline penutup
+    return lines;
+  } finally { fs.closeSync(fd); }
+}
+
 if (!fs.existsSync(SRC_JSONL)) die(`Belum ada ${SRC_JSONL}. Jalankan 'node scripts/benchmarkSweep.js --version=${VER}' dulu.`);
 if (!fs.existsSync(PY_SCRIPTS_DIR)) die(`Skrip Python tidak ditemukan: ${PY_SCRIPTS_DIR} (pastikan sudah 'git pull').`);
 fs.mkdirSync(SENS_DIR, { recursive: true }); // folder kerja dibuat bila belum ada (data/output menyusul)
-const n = fs.readFileSync(SRC_JSONL, 'utf8').split('\n').filter((l) => l.trim()).length;
+const n = countLines(SRC_JSONL);
 if (!n) die(`${SRC_JSONL} kosong (0 baris). Sweep belum menghasilkan kandidat.`);
 
 fs.mkdirSync(path.dirname(DST_JSONL), { recursive: true });

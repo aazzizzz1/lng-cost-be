@@ -288,6 +288,7 @@ function aggregateL1Schema() {
         let r; try { r = JSON.parse(s); } catch (_) { continue; } // abaikan baris rusak
         if (!SRC_SET.has(r.terminal)) continue;
         count++;
+        if (r.fullMetricsJson != null) r.fullMetricsJson = null; // buang payload sim berat (~215KB/baris) dari data lama — tak dipakai Python, cegah agregat >512MB
         buf += JSON.stringify({ ...r, id: r.id ?? String(count) }) + '\n';
         if (buf.length >= 8 * 1024 * 1024) { fs.writeSync(fd, buf); buf = ''; }
       }
