@@ -237,6 +237,20 @@ const FUNNEL_COLS = ['runUid', 'scenarioId', 'versionTag', 'outputClass', 'termi
 // Dibangun ulang dari file per-kombinasi (resume-safe, tanpa duplikat).
 // Filter per paket: hanya baris dari sumber milik VERSION ini (v1 TANPA Arun walau combos dir sudah memuatnya).
 const SRC_SET = new Set(SOURCES);
+
+// Tulis baris JSONL/CSV bertahap agar tak kena RangeError "Invalid string length"
+// (Array.join jadi satu string >~512MB saat broad-pool 540+ combo menghasilkan ribuan baris besar).
+function writeLinesStreaming(filePath, lines) {
+  const fd = fs.openSync(filePath, 'w');
+  try {
+    let buf = '';
+    for (let i = 0; i < lines.length; i++) {
+      buf += lines[i] + '\n';
+      if (buf.length >= 8 * 1024 * 1024) { fs.writeSync(fd, buf); buf = ''; }
+    }
+    if (buf) fs.writeSync(fd, buf);
+  } finally { fs.closeSync(fd); }
+}
 function aggregateFunnel() {
   const out = [];
   if (!fs.existsSync(COMBOS_DIR)) return out;
@@ -249,10 +263,10 @@ function aggregateFunnel() {
     }
   }
   const jsonlPath = path.join(OUT, `funnel_${VERSION}.jsonl`);
-  fs.writeFileSync(jsonlPath, out.map((x) => JSON.stringify(x)).join('\n') + (out.length ? '\n' : ''));
+  writeLinesStreaming(jsonlPath, out.map((x) => JSON.stringify(x)));
   const csvPath = path.join(OUT, `funnel_${VERSION}.csv`);
   const esc = (v) => v == null ? '' : `"${String(v).replace(/"/g, '""')}"`;
-  fs.writeFileSync(csvPath, [FUNNEL_COLS.join(','), ...out.map((r) => FUNNEL_COLS.map((k) => esc(r[k])).join(','))].join('\n') + (out.length ? '\n' : ''));
+  writeLinesStreaming(csvPath, [FUNNEL_COLS.join(','), ...out.map((r) => FUNNEL_COLS.map((k) => esc(r[k])).join(','))]);
   return out;
 }
 
@@ -261,18 +275,26 @@ function aggregateFunnel() {
 // diolah generator Python L1 (04_analyze_results.py + 05_build_charts_and_dashboard.py --version l2).
 function aggregateL1Schema() {
   if (!fs.existsSync(COMBOS_DIR)) return 0;
-  const out = [];
-  for (const key of fs.readdirSync(COMBOS_DIR)) {
-    const f = path.join(COMBOS_DIR, key, 'l1schema.jsonl');
-    if (!fs.existsSync(f)) continue;
-    for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
-      const s = line.trim(); if (!s) continue;
-      try { const r = JSON.parse(s); if (SRC_SET.has(r.terminal)) out.push(r); } catch (_) { /* abaikan baris rusak */ }
-    }
-  }
+  // Stream langsung ke file (tanpa menumpuk semua baris di RAM) — results_l2 skema-L1 bisa >1GB di broad-pool besar.
   const p = path.join(OUT, `results_l2_${VERSION}.jsonl`);
-  fs.writeFileSync(p, out.map((x, i) => JSON.stringify({ ...x, id: x.id ?? String(i + 1) })).join('\n') + (out.length ? '\n' : ''));
-  return out.length;
+  const fd = fs.openSync(p, 'w');
+  let count = 0, buf = '';
+  try {
+    for (const key of fs.readdirSync(COMBOS_DIR)) {
+      const f = path.join(COMBOS_DIR, key, 'l1schema.jsonl');
+      if (!fs.existsSync(f)) continue;
+      for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
+        const s = line.trim(); if (!s) continue;
+        let r; try { r = JSON.parse(s); } catch (_) { continue; } // abaikan baris rusak
+        if (!SRC_SET.has(r.terminal)) continue;
+        count++;
+        buf += JSON.stringify({ ...r, id: r.id ?? String(count) }) + '\n';
+        if (buf.length >= 8 * 1024 * 1024) { fs.writeSync(fd, buf); buf = ''; }
+      }
+    }
+    if (buf) fs.writeSync(fd, buf);
+  } finally { fs.closeSync(fd); }
+  return count;
 }
 
 async function writeSummaryXlsx(rows, funnelRows) {
