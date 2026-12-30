@@ -109,8 +109,9 @@ def build_kamus_df():
         {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "Rank1_Cost_SL vs Rank1_Cost_CRF", "Arti Bahasa Indonesia": "Logistics Cost Garis Lurus / Straight-Line (CAPEX/20 thn + OPEX dibagi energi tahunan, dasar ranking utama Layer 1) vs Memo CRF 10% (memperhitungkan discount rate/WACC 10%).", "Contoh / Cara Baca": "Satuan USD/MMBTU; semakin kecil nilainya = semakin ekonomis. Keduanya dipetakan agar konsistensi pemenang terverifikasi."},
         {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "Annualized CAPEX & OPEX (Juta USD/thn)", "Arti Bahasa Indonesia": "Total pengeluaran tahunan sistem: CAPEX teramortisasi (tangki darat, jetty, trestle/pipa, regasifikasi) ditambah OPEX tahunan (sewa kapal, BBM/BOG, port charge, relief spot, O&M).", "Contoh / Cara Baca": "Umumnya OPEX (sewa kapal + bahan bakar + pelabuhan) mendominasi 70-85% biaya tahunan rantai pasok LNG skala kecil."},
         {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "RTD (Round-Trip Days)", "Arti Bahasa Indonesia": "Durasi 1 siklus lengkap kapal pulang-pergi (hari): berlayar muatan penuh + sandar/bongkar di tiap pembangkit + kembali kosong + muat ulang di terminal sumber.", "Contoh / Cara Baca": "RTD 5,0 hari berarti kapal bisa kembali mengisi tangki pembangkit setiap ~5 hari sekali."},
-        {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "Rank1_SL_Pct (Service Level %)", "Arti Bahasa Indonesia": "Persentase total kebutuhan energi pembangkit sepanjang 365 hari yang berhasil disuplai dari simulasi tangki harian (per 3 jam).", "Contoh / Cara Baca": "100,0% = pasokan aman penuh tanpa jeda; < 100% menandakan ada jam defisit/blackout saat tangki menyentuh batas heel 5%."},
-        {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "Blackout_Hrs & Deficit_Vol_M3", "Arti Bahasa Indonesia": "Total durasi jam kejadian tangki pembangkit kehabisan stok efektif (menyentuh batas dead stock/heel 5%) dan total volume LNG yang gagal terlayani (m3/tahun).", "Contoh / Cara Baca": "Syarat Zero_Blackout_Best_Class mewajibkan SL >= 99,99% dan Blackout <= 0,01 jam."},
+        {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "Rank1_SL_Pct (Service Level ENERGI %)", "Arti Bahasa Indonesia": "Energy Service Level = persentase total kebutuhan ENERGI (demand) setahun yang berhasil terlayani (energi terlayani / demand). INILAH metrik yang dipakai Layer 2 untuk memutuskan LOLOS (>= target).", "Contoh / Cara Baca": "LOLOS bila SL energi >= target run. Berbeda dari 'Ketersediaan' (Availability) di bawah."},
+        {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "Rank1_Availability_Pct (Ketersediaan min-lokasi)", "Arti Bahasa Indonesia": "Supply Availability = 1 - (jam stockout / jam horizon), diambil MINIMUM antar-lokasi. Bisa jauh lebih rendah dari SL energi bila ada satu lokasi yang sering kehabisan stok walau energi total terlayani (mis. hub-spoke dengan satelit kelaparan).", "Contoh / Cara Baca": "SL energi 85% tapi Availability 2% = satu lokasi stockout hampir sepanjang tahun; solusi ini rapuh walau 'lolos' energi. Perlu ditandai."},
+        {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "Weather_Downtime_Hrs (BUKAN blackout pembangkit)", "Arti Bahasa Indonesia": "Total jam KAPAL tidak produktif karena cuaca (tunggu/stop TOM di pelabuhan + shelter/tunda berangkat VWRM). INI jam downtime KAPAL, BUKAN jam pembangkit padam. Jangan disajikan sebagai 'blackout'.", "Contoh / Cara Baca": "895 jam = akumulasi jam kapal menunggu/berlindung akibat cuaca sepanjang horizon, bukan durasi pembangkit mati."},
         {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "Dry-Dock M11W2 & Spot Relief (1.5x - 2.5x)", "Arti Bahasa Indonesia": "Jadwal perawatan galangan kapal tahunan (default 10 hari di Bulan 11 Minggu 2) serta skenario sewa kapal pengganti jangka pendek (spot charter) dengan pengali tarif 1,5x - 2,5x.", "Contoh / Cara Baca": "Tanpa kapal pengganti saat dry-dock, tangki dengan ketahanan < 10 hari akan mengalami blackout; Spot Relief mengembalikan SL -> 100%."},
         {"Kategori": "4. Biaya, Tangki & Keandalan", "Istilah / Kolom": "Storage_Autonomy_Days (A_i) & Batas 1,2x RTD", "Arti Bahasa Indonesia": "Ketahanan Tangki Darat (hari) dari isi penuh aman 98% turun ke batas kritis heel 5% tanpa pengiriman baru, serta rasionya terhadap RTD kapal (A_i / RTD).", "Contoh / Cara Baca": "Rasio A_i / RTD >= 1,2 adalah batas aman operasional; rasio < 1,2 berarti tangki ketat dan sensitif terhadap keterlambatan cuaca/dry-dock."},
 
@@ -193,7 +194,8 @@ def load_jsonl_dedup(version_tag):
     # tapi biaya/field turunan null → mencegah seluruh kelas error float(None) di langkah winner/tornado/RC/RE.
     num_cols = [
         "logisticsCostSL", "logisticsCostCRF", "totalCapexUsd", "totalOpexUsd", "annualizedCostUsd",
-        "annualMmbtu", "spotCharterUsd", "serviceLevelPct", "blackoutHours", "rtdDays", "voyagesPerYear",
+        "annualMmbtu", "spotCharterUsd", "serviceLevelPct", "supplyAvailabilityPct", "serviceLevelTargetPct",
+        "weatherDowntimeHrs", "blackoutHours", "rtdDays", "voyagesPerYear",
         "fleetUtilizationPct", "totalStorageM3", "storageAutonomyDays", "autonomyToRtdRatio", "deficitVolM3",
         "demandWeightedDistNm", "mstNm", "rdMstRatio", "totalBbtud", "totalMmscfd", "numVesselsInput", "numNodes",
     ]
@@ -262,6 +264,7 @@ def build_winner_matrix(df, coexist_pct, sc_lookup=None):
                 "Rank1_Cost_SL": np.nan, "Rank1_Cost_CRF": np.nan,
                 "Rank1_CAPEX_MUSD": np.nan, "Rank1_OPEX_MUSD": np.nan, "Rank1_Annualized_MUSD": np.nan,
                 "Rank1_SpotCharter_USD": 0.0, "Rank1_SL_Pct": np.nan, "Rank1_Blackout_Hrs": np.nan,
+                "Rank1_Availability_Pct": np.nan, "Rank1_SL_Target_Pct": np.nan, "Rank1_Weather_Downtime_Hrs": np.nan,
                 "Storage_Autonomy_Days": np.nan, "Autonomy_To_RTD_Ratio": np.nan,
                 "Rank2_Class": None, "Rank2_Cost_SL": np.nan,
                 "Gap_R2_vs_R1_Pct": np.nan, "Delta_R2_vs_R1_USD": np.nan,
@@ -346,6 +349,9 @@ def build_winner_matrix(df, coexist_pct, sc_lookup=None):
             "Rank1_Annualized_MUSD": round(float(r1["annualizedCostUsd"]) / 1e6, 3) if pd.notna(r1.get("annualizedCostUsd")) else np.nan,
             "Rank1_SpotCharter_USD": round(float(r1["spotCharterUsd"]), 2) if pd.notna(r1.get("spotCharterUsd")) else 0.0,
             "Rank1_SL_Pct": round(float(r1["serviceLevelPct"]), 2) if pd.notna(r1.get("serviceLevelPct")) else np.nan,
+            "Rank1_Availability_Pct": round(float(r1["supplyAvailabilityPct"]), 2) if pd.notna(r1.get("supplyAvailabilityPct")) else np.nan,
+            "Rank1_SL_Target_Pct": round(float(r1["serviceLevelTargetPct"]), 1) if pd.notna(r1.get("serviceLevelTargetPct")) else np.nan,
+            "Rank1_Weather_Downtime_Hrs": round(float(r1["weatherDowntimeHrs"]), 2) if pd.notna(r1.get("weatherDowntimeHrs")) else (round(float(r1["blackoutHours"]), 2) if pd.notna(r1.get("blackoutHours")) else 0.0),
             "Rank1_Blackout_Hrs": round(float(r1["blackoutHours"]), 2) if pd.notna(r1.get("blackoutHours")) else 0.0,
             "Storage_Autonomy_Days": round(float(r1["storageAutonomyDays"]), 2) if pd.notna(r1.get("storageAutonomyDays")) else np.nan,
             "Autonomy_To_RTD_Ratio": round(float(r1["autonomyToRtdRatio"]), 3) if pd.notna(r1.get("autonomyToRtdRatio")) else np.nan,

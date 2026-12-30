@@ -78,6 +78,36 @@ function l3MapFromResult(res) {
   return m;
 }
 
+// Service Level KPI per kapal dari result.json: sl=energyServiceLevel (basis kelulusan), avail=supplyAvailability
+// (min-lokasi), target. Dulu emitter salah tulis serviceLevelPct=availability → perlu dikoreksi (migrasi sekali).
+function slMapFromResult(res) {
+  const op = opOf(res);
+  const m = new Map();
+  for (const r of (op.results || [])) {
+    const sim = r.sim || {};
+    const k = sim.kpi || {};
+    const sl = firstNum(k.energyServiceLevel != null ? k.energyServiceLevel * 100 : null, sim.fillRate != null ? sim.fillRate * 100 : null);
+    const avail = firstNum(k.supplyAvailability != null ? k.supplyAvailability * 100 : null, sim.serviceLevel != null ? sim.serviceLevel * 100 : null);
+    const target = firstNum(sim.serviceLevelTarget != null ? sim.serviceLevelTarget * 100 : null);
+    m.set(r.vessel, { sl, avail, target });
+  }
+  return m;
+}
+
+// Migrasi SL satu record (idempoten): bila supplyAvailabilityPct belum ada & energi-SL tersedia →
+// pindahkan serviceLevelPct lama (=availability) ke supplyAvailabilityPct, set serviceLevelPct=energi-SL.
+function migrateSl(rec, slInfo) {
+  if (!slInfo) return false;
+  let changed = false;
+  if (rec.supplyAvailabilityPct == null && slInfo.sl != null) {
+    rec.supplyAvailabilityPct = rec.serviceLevelPct != null ? rec.serviceLevelPct : slInfo.avail;
+    rec.serviceLevelPct = slInfo.sl;
+    changed = true;
+  }
+  if (rec.serviceLevelTargetPct == null && slInfo.target != null) { rec.serviceLevelTargetPct = slInfo.target; changed = true; }
+  return changed;
+}
+
 function vesselOf(rec) {
   if (rec.selectedVessels) return rec.selectedVessels;
   if (rec.vessel) return rec.vessel;
@@ -85,11 +115,11 @@ function vesselOf(rec) {
   return null;
 }
 
-// Tambal l2CostUsdMmbtu pada 1 file funnel.jsonl memakai peta vessel→biaya; kembalikan jumlah terisi + baris.
-function patchFunnelFile(fp, costByV, globalByUid) {
-  if (!fs.existsSync(fp)) return { filled: 0, rows: 0, nullLeft: 0 };
+// Tambal l2CostUsdMmbtu + migrasi SL pada 1 file funnel.jsonl; kembalikan jumlah terisi + baris.
+function patchFunnelFile(fp, costByV, globalByUid, slByV, globalSlByUid) {
+  if (!fs.existsSync(fp)) return { filled: 0, rows: 0, nullLeft: 0, slFixed: 0 };
   const lines = fs.readFileSync(fp, 'utf8').split('\n').filter((l) => l.trim());
-  const out = []; let filled = 0, nullLeft = 0; let changed = false;
+  const out = []; let filled = 0, nullLeft = 0, slFixed = 0; let changed = false;
   for (const ln of lines) {
     let rec; try { rec = JSON.parse(ln); } catch { out.push(ln); continue; }
     if (rec.l2CostUsdMmbtu == null) {
@@ -98,11 +128,14 @@ function patchFunnelFile(fp, costByV, globalByUid) {
       if (c == null && globalByUid && rec.runUid != null) c = globalByUid.get(rec.runUid);
       if (c != null) { rec.l2CostUsdMmbtu = c; filled++; changed = true; }
     }
+    let slInfo = slByV ? slByV.get(vesselOf(rec)) : null;
+    if (!slInfo && globalSlByUid && rec.runUid != null) slInfo = globalSlByUid.get(rec.runUid);
+    if (migrateSl(rec, slInfo)) { slFixed++; changed = true; }
     if (rec.l2CostUsdMmbtu == null) nullLeft++;
     out.push(JSON.stringify(rec));
   }
   if (changed && !DRY) fs.writeFileSync(fp, out.join('\n') + '\n');
-  return { filled, rows: lines.length, nullLeft, changed };
+  return { filled, rows: lines.length, nullLeft, slFixed, changed };
 }
 
 if (!fs.existsSync(COMBOS_DIR)) { console.error(`Folder combos tidak ditemukan: ${COMBOS_DIR}`); process.exit(1); }
@@ -112,8 +145,9 @@ let scanned = 0, noResult = 0, combosTouched = 0, kpiPatched = 0;
 let funnelComboFilled = 0, funnelComboRows = 0;
 const fld = { logisticsCostSL: 0, logisticsCostCRF: 0, totalCapexUsd: 0, totalOpexUsd: 0, annualizedCostUsd: 0 };
 const stillNull = { logisticsCostSL: 0, logisticsCostCRF: 0, totalCapexUsd: 0, totalOpexUsd: 0, annualizedCostUsd: 0 };
-let l1Rows = 0;
+let l1Rows = 0, l1SlFixed = 0, funnelSlFixed = 0;
 const globalByUid = new Map(); // runUid → biaya L2 (utk tambal funnel agregat di logs/benchmark)
+const globalSlByUid = new Map(); // runUid → {sl,avail,target} (utk migrasi SL funnel agregat)
 
 for (const name of dirs) {
   const dir = path.join(COMBOS_DIR, name);
@@ -121,8 +155,9 @@ for (const name of dirs) {
   if (!fs.existsSync(resultPath)) { noResult++; continue; }
   scanned++;
   let res; try { res = JSON.parse(fs.readFileSync(resultPath, 'utf8')); } catch { continue; }
-  const { sl: slByV, l2: l2ByV } = costMapsFromResult(res);
+  const { sl: slCostByV, l2: l2ByV } = costMapsFromResult(res);
   const l3ByV = l3MapFromResult(res);
+  const slKpiByV = slMapFromResult(res); // {sl=energi, avail, target} per kapal
   let touched = false;
 
   // l1schema.jsonl
@@ -134,8 +169,9 @@ for (const name of dirs) {
       let rec; try { rec = JSON.parse(ln); } catch { out.push(ln); continue; }
       l1Rows++;
       const v = vesselOf(rec);
-      const cost = slByV.get(v);
+      const cost = slCostByV.get(v);
       const l3 = l3ByV.get(v) || {};
+      if (migrateSl(rec, slKpiByV.get(v))) { l1SlFixed++; changed = true; }
       if (rec.logisticsCostSL == null && cost != null) { rec.logisticsCostSL = cost; fld.logisticsCostSL++; changed = true; }
       if (rec.logisticsCostCRF == null && l3.lcosUsdPerMmbtu != null) { rec.logisticsCostCRF = l3.lcosUsdPerMmbtu; fld.logisticsCostCRF++; changed = true; }
       if (rec.totalCapexUsd == null && l3.capexUsd != null) { rec.totalCapexUsd = l3.capexUsd; fld.totalCapexUsd++; changed = true; }
@@ -163,15 +199,18 @@ for (const name of dirs) {
   // funnel.jsonl per-combo (sekaligus kumpulkan runUid → biaya ke peta global utk file agregat)
   const funPath = path.join(dir, 'funnel.jsonl');
   if (fs.existsSync(funPath)) {
-    // isi globalByUid dari baris funnel ini (runUid persis) sebelum/selagi menambal
+    // isi globalByUid (biaya) + globalSlByUid (SL) dari baris funnel ini (runUid persis) sebelum menambal
     for (const ln of fs.readFileSync(funPath, 'utf8').split('\n')) {
       const s = ln.trim(); if (!s) continue;
       let rec; try { rec = JSON.parse(s); } catch { continue; }
-      const c = l2ByV.get(vesselOf(rec));
+      const vv = vesselOf(rec);
+      const c = l2ByV.get(vv);
       if (c != null && rec.runUid != null && !globalByUid.has(rec.runUid)) globalByUid.set(rec.runUid, c);
+      const sInfo = slKpiByV.get(vv);
+      if (sInfo && rec.runUid != null && !globalSlByUid.has(rec.runUid)) globalSlByUid.set(rec.runUid, sInfo);
     }
-    const r = patchFunnelFile(funPath, l2ByV, null);
-    funnelComboFilled += r.filled; funnelComboRows += r.rows;
+    const r = patchFunnelFile(funPath, l2ByV, null, slKpiByV, null);
+    funnelComboFilled += r.filled; funnelComboRows += r.rows; funnelSlFixed += (r.slFixed || 0);
     if (r.changed) touched = true;
   }
 
@@ -183,7 +222,7 @@ let aggReport = [];
 if (fs.existsSync(OUT_DIR)) {
   for (const fn of fs.readdirSync(OUT_DIR)) {
     if (/^funnel.*\.jsonl$/i.test(fn)) {
-      const r = patchFunnelFile(path.join(OUT_DIR, fn), null, globalByUid);
+      const r = patchFunnelFile(path.join(OUT_DIR, fn), null, globalByUid, null, globalSlByUid);
       aggReport.push({ fn, ...r });
     }
   }
@@ -195,11 +234,12 @@ console.log(`  [l1schema] field diisi (dulu null → kini terisi):`);
 for (const k of Object.keys(fld)) console.log(`     ${k.padEnd(20)}: +${fld[k]}`);
 console.log(`  [l1schema] masih null setelah patch (kekurangan data di disk):`);
 for (const k of Object.keys(stillNull)) console.log(`     ${k.padEnd(20)}: ${stillNull[k]}`);
+console.log(`  [l1schema] SL dikoreksi (serviceLevelPct→energi; lama→supplyAvailabilityPct): +${l1SlFixed}`);
 console.log(`  [kpi.json]  l2CostUsdMmbtu diisi: ${kpiPatched}`);
-console.log(`  [funnel per-combo] l2CostUsdMmbtu diisi: +${funnelComboFilled} dari ${funnelComboRows} baris`);
+console.log(`  [funnel per-combo] l2CostUsdMmbtu diisi: +${funnelComboFilled} dari ${funnelComboRows} baris | SL dikoreksi: +${funnelSlFixed}`);
 if (aggReport.length) {
   console.log(`  [funnel agregat di ${OUT_DIR}]:`);
-  for (const a of aggReport) console.log(`     ${a.fn.padEnd(20)}: +${a.filled} diisi / ${a.rows} baris (sisa null ${a.nullLeft})`);
+  for (const a of aggReport) console.log(`     ${a.fn.padEnd(20)}: +${a.filled} biaya / SL +${a.slFixed || 0} / ${a.rows} baris (sisa null ${a.nullLeft})`);
 } else {
   console.log(`  [funnel agregat] tidak ada funnel*.jsonl di ${OUT_DIR} (benchmarkReport akan pindai per-combo)`);
 }

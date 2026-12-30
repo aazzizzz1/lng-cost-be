@@ -92,7 +92,9 @@ function extractFunnel(out, combo) {
       l1Rank: rk.rank ?? null, l1CostUsdMmbtu: rk.cost ?? null,
       l2RawStatus: cmp?.l2?.status || r.status || null,
       funnelStatus: r.error ? 'L2_ERROR' : funnelStatus(sim, cmp?.l2?.status),
-      serviceLevelPct: pct(sim.serviceLevel), serviceLevelTargetPct: targetPct,
+      // SL = energyServiceLevel (basis kelulusan), availability = supplyAvailability (min-lokasi, pendamping)
+      serviceLevelPct: pct(sim.kpi?.energyServiceLevel ?? sim.fillRate ?? sim.serviceLevel), serviceLevelTargetPct: targetPct,
+      supplyAvailabilityPct: pct(sim.kpi?.supplyAvailability ?? sim.serviceLevel),
       fillRatePct: pct(sim.fillRate), vesselAvailPct: pct(sim.vesselAvailability),
       reroutes: num(sim.vwrm?.reroutes), rerouteNm: num(sim.vwrm?.rerouteNm),
       shelters: num(sim.vwrm?.shelters), shelterH: num(sim.vwrm?.shelterH),
@@ -123,7 +125,8 @@ function extractKpi(out) {
     selectedVessel: selName,
     l2Status: l2.status || null,
     l2CostUsdMmbtu: num(l2.costUsdMmbtuActual != null ? l2.costUsdMmbtuActual : (l2.costUsdMmbtuIndicative != null ? l2.costUsdMmbtuIndicative : l2.costUsdMmbtu)),
-    serviceLevelPct: num(sim.serviceLevel != null ? sim.serviceLevel * 100 : (l2.serviceLevel != null ? l2.serviceLevel * 100 : null)),
+    serviceLevelPct: num(sim.kpi?.energyServiceLevel != null ? sim.kpi.energyServiceLevel * 100 : (sim.fillRate != null ? sim.fillRate * 100 : (sim.serviceLevel != null ? sim.serviceLevel * 100 : (l2.serviceLevel != null ? l2.serviceLevel * 100 : null)))),
+    supplyAvailabilityPct: num(sim.kpi?.supplyAvailability != null ? sim.kpi.supplyAvailability * 100 : (sim.serviceLevel != null ? sim.serviceLevel * 100 : null)),
     serviceLevelTargetPct: num((op?.serviceLevelTarget ?? 0.9) * 100),
     fillRatePct: num(sim.fillRate != null ? sim.fillRate * 100 : null),
     vesselAvailPct: num(sim.vesselAvailability != null ? sim.vesselAvailability * 100 : null),
@@ -301,6 +304,27 @@ function computeAutonomyDays(sim, c, bbtud) {
   return { autonomyDays: +autonomyDays.toFixed(2), autonomyToRtd: rtd ? +(autonomyDays / rtd).toFixed(3) : null };
 }
 
+// --- Service Level vs Availability ------------------------------------------------------------------------
+// LULUS Layer 2 diputuskan atas energyServiceLevel (energi terlayani/demand), BUKAN supplyAvailability
+// (1 − jam stockout/jam horizon, MIN antar-lokasi). Dulu emitter salah pakai sim.serviceLevel (=availability)
+// sebagai "service level" → dashboard menampilkan SL rendah (mis. 2%) di baris LOLOS. Emit KEDUANYA terpisah.
+function energySlPct(sim, l2) {
+  return pickN(
+    sim?.kpi?.energyServiceLevel != null ? sim.kpi.energyServiceLevel * 100 : null,
+    sim?.fillRate != null ? sim.fillRate * 100 : null,
+    l2?.serviceLevel != null ? l2.serviceLevel * 100 : null,
+    sim?.serviceLevel != null ? sim.serviceLevel * 100 : null,
+  );
+}
+function availabilityPct(sim, l2) {
+  return pickN(
+    sim?.kpi?.supplyAvailability != null ? sim.kpi.supplyAvailability * 100 : null,
+    sim?.serviceLevel != null ? sim.serviceLevel * 100 : null,
+    sim?.serviceLevelMin != null ? sim.serviceLevelMin * 100 : null,
+    l2?.serviceLevel != null ? l2.serviceLevel * 100 : null,
+  );
+}
+
 function buildL1SchemaRecords(out, c) {
   const op = out?.layer2?.operability || null;
   if (!op) return [];
@@ -328,10 +352,11 @@ function buildL1SchemaRecords(out, c) {
     const l2 = cmp.l2 || {};
     const t3 = sim.toLayer3 || {};
     const nV = pickN(sim.numVessels, sim.fleetSize);
-    const slPct = pickN(
-      sim.serviceLevel != null ? sim.serviceLevel * 100 : null,
-      sim.serviceLevelMin != null ? sim.serviceLevelMin * 100 : null,
-      l2.serviceLevel != null ? l2.serviceLevel * 100 : null,
+    const slPct = energySlPct(sim, l2);           // KPI kelulusan (energi terlayani / demand)
+    const availPct = availabilityPct(sim, l2);    // ketersediaan min-lokasi (jam non-stockout) — pendamping
+    const slTargetPct = pickN(
+      sim.serviceLevelTarget != null ? sim.serviceLevelTarget * 100 : null,
+      op.serviceLevelTarget != null ? op.serviceLevelTarget * 100 : null,
     );
     // fstat OTORITATIF dari engine (sim.pass/passReasons), sama seperti funnel broad-pool.
     const fstat = r.error ? 'L2_ERROR' : funnelStatus(sim, l2.status);
@@ -378,6 +403,9 @@ function buildL1SchemaRecords(out, c) {
         sim.vesselAvailability != null ? sim.vesselAvailability * 100 : null,
       ),
       serviceLevelPct: slPct,
+      supplyAvailabilityPct: availPct,
+      serviceLevelTargetPct: slTargetPct,
+      weatherDowntimeHrs: pickN(sim.weatherDowntimeH),
       blackoutHours: pickN(sim.weatherDowntimeH, sim.blackoutHours),
       deficitVolM3: pickN(sim.unmetM3, sim.deficitVolM3),
       selectedVessels: r.vessel || null,

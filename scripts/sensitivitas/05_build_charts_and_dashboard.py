@@ -1050,6 +1050,7 @@ def build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, version_t
 </div>
 <div class="wrap">
   <div class="kpis" id="kpis"></div>
+  <div class="banner-note" id="scopeBanner" style="background:#fef3c7;border-color:#fcd34d;color:#78350f;"></div>
 
   <!-- TAB 1: 6 THERMODYNAMIC PHASE DIAGRAMS + INTERACTIVE SVG -->
   <div id="tabOverview" class="panel active">
@@ -1124,7 +1125,7 @@ def build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, version_t
             <th class="has-tip" onmousemove="showTip(event, 'Total investasi CAPEX dan biaya operasi tahunan OPEX (Juta USD).')" onmouseout="hideTip()">CAPEX / OPEX <span class="info-i">i</span></th>
             <th class="has-tip" onmousemove="showTip(event, 'Receiving Configuration optimum: RC-1 Onshore, RC-2 FSU, RC-3 FSRU+Trestle, RC-4 FSRU+Pipeline.')" onmouseout="hideTip()">RC Optimum <span class="info-i">i</span></th>
             <th class="has-tip" onmousemove="showTip(event, 'Total kapasitas tangki darat (m3) dan Ketahanan Tangki / Working Storage Autonomy (hari) dari penuh 98% ke heel 5%.')" onmouseout="hideTip()">Tangki &amp; Ketahanan <span class="info-i">i</span></th>
-            <th class="has-tip" onmousemove="showTip(event, 'Persentase energi demand tahunan yang berhasil disuplai (100% = 0 blackout).')" onmouseout="hideTip()">SL % <span class="info-i">i</span></th>
+            <th class="has-tip" onmousemove="showTip(event, 'SL Energi = % energi demand terlayani — INI dasar kelulusan LOLOS (harus >= target). Avail = Ketersediaan min-lokasi (1 - jam stockout/jam); bisa jauh lebih rendah bila satu lokasi sering kehabisan stok (mis. satelit hub-spoke). Avail rendah ditandai merah &#9888;.')" onmouseout="hideTip()">SL Energi / Avail <span class="info-i">i</span></th>
             <th class="has-tip" onmousemove="showTip(event, 'Pola alternatif #2 termurah &amp; selisih biayanya (%) dibanding Pemenang #1.')" onmouseout="hideTip()">Runner-Up &amp; Gap <span class="info-i">i</span></th>
             <th class="has-tip" onmousemove="showTip(event, 'Audit Poin 6: Memisahkan Hybrid Fisik (kombinasi >=2 pola dipakai nyata), Hybrid Pemenang (lebih murah dari semua pola murni), dan Zona Coexistence (selisih #2 vs #1 <= 5%).')" onmouseout="hideTip()">Status Hybrid &amp; Coexistence <span class="info-i">i</span></th>
           </tr>
@@ -1406,7 +1407,7 @@ function renderTables() {{
       <td>CAPEX <b>$${{fmt(r.Rank1_CAPEX_MUSD,1)}}M</b><br/>OPEX $${{fmt(r.Rank1_OPEX_MUSD,1)}}M/thn</td>
       <td><b>${{r.RC_Selected || 'RC-1'}}</b><br/><small style="color:#64748b">${{r.RC_Policy || 'RC-S0'}}</small></td>
       <td><b>${{fmt(r.Rank1_Storage_M3,0)}} m&sup3;</b><br/><small style="color:#475569">${{fmt(r.Storage_Autonomy_Days,1)}} hari (${{fmt(r.Autonomy_To_RTD_Ratio,2)}}x RTD)</small></td>
-      <td><b>${{fmt(r.Rank1_SL_Pct,1)}}%</b></td>
+      <td><b style="color:${{(r.Rank1_SL_Pct != null && r.Rank1_SL_Target_Pct != null && r.Rank1_SL_Pct + 0.05 < r.Rank1_SL_Target_Pct) ? '#b45309' : '#059669'}}">${{fmt(r.Rank1_SL_Pct,1)}}%</b> <small style="color:#64748b">energi</small><br/><small style="color:${{(r.Rank1_Availability_Pct != null && r.Rank1_Availability_Pct < 50) ? '#b91c1c' : '#475569'}}">avail ${{fmt(r.Rank1_Availability_Pct,0)}}%${{(r.Rank1_Availability_Pct != null && r.Rank1_Availability_Pct < 50) ? ' &#9888;' : ''}}</small></td>
       <td>${{badge(r.Rank2_Class)}}<br/><small>+$${{fmt(r.Delta_R2_vs_R1_USD,3)}} (${{r.Gap_R2_vs_R1_Pct != null ? fmt(r.Gap_R2_vs_R1_Pct,2)+'%' : '-'}})</small></td>
       <td><small>Hybrid Fisik: <b>${{r.Hybrid_Fisik}}</b> | Menang: <b>${{r.Hybrid_Pemenang}}</b><br/>${{r.Zona_Coexistence || ''}}</small></td>
     </tr>
@@ -1527,6 +1528,33 @@ function renderExecAnswers() {{
   `).join('');
 }}
 
+function renderScopeBanner() {{
+  const el = document.getElementById('scopeBanner');
+  if (!el) return;
+  const rows = DATA || [];
+  const uniq = (arr) => Array.from(new Set(arr.filter(v => v != null && v !== '')));
+  const terminals = uniq(rows.map(r => r.Terminal));
+  const rcSel = uniq(rows.map(r => r.RC_Selected));
+  const fleets = uniq(rows.map(r => r.Rank1_NumVessels));
+  const nodeCounts = rows.map(r => Number(r.Jml_Node) || 0);
+  const single = nodeCounts.filter(n => n <= 1).length;
+  const multi = nodeCounts.filter(n => n >= 2).length;
+  let slT = (FUNNEL && FUNNEL.slTargetPct != null) ? FUNNEL.slTargetPct : null;
+  if (slT == null) {{ const r = rows.find(r => r.Rank1_SL_Target_Pct != null); slT = r ? r.Rank1_SL_Target_Pct : null; }}
+  const warn = [];
+  if (terminals.length < 2) warn.push(`hanya <b>1 sumber</b> (${{terminals[0] || '-'}}) &rarr; panel antar-terminal & klaim "P2P menang" tidak berlaku lintas sumber`);
+  if (rcSel.length < 2) warn.push(`tipe receiving terminal <b>tidak divariasikan</b> (semua ${{rcSel[0] || 'RC-1'}}) &rarr; klaim "RC menang" trivial`);
+  if (fleets.length < 2) warn.push(`armada <b>tidak divariasikan</b> (uji ${{fleets[0] != null ? fleets[0] : 1}} kapal) &rarr; "jumlah kapal optimum" trivial`);
+  if (single > 0 && multi === 0) warn.push(`<b>SEMUA</b> skenario 1-lokasi &rarr; P2P satu-satunya pilihan (bukan "kemenangan")`);
+  else if (single > 0 && multi > 0) warn.push(`${{single}} skenario 1-lokasi (P2P otomatis menang) + ${{multi}} multi-lokasi`);
+  el.innerHTML =
+    `<b>&#9888; Batasan batch ini (baca sebelum menyimpulkan di tingkat C-level):</b> ` +
+    `Target Service Level run = <b>${{slT != null ? fmt(slT, 0) + '%' : 'lihat data'}}</b> (default aplikasi 92%). ` +
+    `Yang divariasikan di batch ini: demand & tahun cuaca. ` +
+    (warn.length ? `Catatan: ${{warn.join('; ')}}. ` : '') +
+    `Kolom SL = <b>SL Energi</b> (dasar kelulusan LOLOS); "avail" = ketersediaan min-lokasi (bisa rendah bila satu lokasi kelaparan walau energi lolos). "Downtime cuaca" = jam KAPAL, <b>bukan</b> blackout pembangkit.`;
+}}
+
 function renderFunnel() {{
   const wrap = document.getElementById('funnelKpis');
   if (!FUNNEL || !FUNNEL.available) {{
@@ -1583,6 +1611,7 @@ renderGallery();
 renderTables();
 renderKamus();
 renderExecAnswers();
+renderScopeBanner();
 renderFunnel();
 runReSim();
 </script>
