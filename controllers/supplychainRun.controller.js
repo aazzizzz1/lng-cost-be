@@ -1510,7 +1510,10 @@ async function executeRunUnified(req, res) {
           let legGoverning = leg.governingSegment || null;
           let legFullCells = leg.fullWeatherCells || null;
           let legTotalReal = leg.totalRealSegments || null;
-          if ((!legCorridor || !legFullCells) && Array.isArray(leg.waypoints) && leg.waypoints.length >= 2) {
+          // Layer 2 (window cuaca 3-jam tersedia): SELALU hitung ulang koridor dengan field agar
+          // Hs/angin/kelas-site per-segmen = cuaca 3-jam yang dipakai Layer 2, bukan koridor historis yang mungkin ter-cache.
+          const wField = weatherCacheByZone?.field || null;
+          if ((wField || !legCorridor || !legFullCells) && Array.isArray(leg.waypoints) && leg.waypoints.length >= 2) {
             try {
               const ca = analyzeRouteCorridor(leg.waypoints, topDraft, topSpeed, {
                 originName: origin,
@@ -1519,6 +1522,7 @@ async function executeRunUnified(req, res) {
                 bottomTypeOuter: bOuter,
                 siteWeatherEnabled: req.body.siteWeatherEnabled !== false,
                 weatherEnabled: req.body.weather_enabled === true || req.body.weatherEnabled === true,
+                weatherField: wField,
                 timeHorizon: req.body.timeHorizon,
                 analysisYear: req.body.analysisYear || 2026,
                 routeMinDepth: minDepth,

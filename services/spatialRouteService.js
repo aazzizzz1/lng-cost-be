@@ -355,6 +355,20 @@ function calculatePiancUKC({
  * - corridor: Array segmen berurutan
  * - governing: Segmen paling kritis (bottleneck) yang mensyaratkan kedalaman terdalam
  */
+// Klasifikasi kelas site (SITE_1..SITE_6) dari tinggi gelombang Hs, mengikuti ambang yang sama
+// dengan coastalWeatherService.resolveCoastalWeatherSite. Dipakai untuk menyelaraskan kelas site
+// per-segmen koridor dengan Hs segmen itu (alur pesisir/terlindung yang Hs-nya sudah di-cap),
+// supaya tidak muncul anomali "SITE 5 · VERY BAD" padahal Hs <= 1 m (terlindung).
+function classifyCoastalSiteFromHs(hs) {
+  const h = Number(hs) || 0;
+  if (h <= 0.3) return { siteKey: 'SITE_1', siteCondition: 'SAFE' };
+  if (h <= 0.7) return { siteKey: 'SITE_2', siteCondition: 'MILD' };
+  if (h <= 1.5) return { siteKey: 'SITE_3', siteCondition: 'MODERATE' };
+  if (h <= 2.2) return { siteKey: 'SITE_4', siteCondition: 'BAD' };
+  if (h <= 4.0) return { siteKey: 'SITE_5', siteCondition: 'VERY BAD' };
+  return { siteKey: 'SITE_6', siteCondition: 'EXTREME / WORST' };
+}
+
 function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options = {}) {
   if (!waypoints || waypoints.length < 2) return { totalNm: 0, corridor: [], governing: null };
 
@@ -370,6 +384,7 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
     timeHorizon = null,
     analysisYear = 2026,
     win = null,
+    weatherField = null,
     routeMinDepth = null,
     routeMaxDepth = null,
     quiet = false
@@ -445,7 +460,31 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
     let gridLat = pt[0];
     let gridLon = pt[1];
 
-    if (siteWeatherEnabled !== false) {
+    if (weatherField) {
+      // Opsi Y (Layer 2): cuaca per-segmen dari window Copernicus 3-jam yang DIPAKAI Layer 2 untuk
+      // simulasi (bukan maksimum historis 20 tahun). Sampling pada posisi waypoint & perkiraan waktu tiba.
+      const elapsedH = speedKts > 0 ? curNm / speedKts : 0;
+      let s = null;
+      try { s = weatherField.sample(pt[0], pt[1], elapsedH); } catch (_) { s = null; }
+      hs = s && Number.isFinite(s.wave) ? s.wave : 0;
+      windKts = s && Number.isFinite(s.windKt) ? s.windKt : 0;
+      windMs = windKts / 1.94384;
+      let reg = null;
+      try { reg = typeof weatherField.regionAt === 'function' ? weatherField.regionAt(pt[0], pt[1]) : null; } catch (_) { reg = null; }
+      regionName = reg || 'Laut Terbuka';
+      const slot = Math.min(weatherField.lastSlot ?? 0, Math.max(0, Math.floor(elapsedH / 3)));
+      const slotLabel = weatherField.t0Ms
+        ? `${new Date(weatherField.t0Ms + slot * 3 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+        : null;
+      worstWaveMonth = slotLabel;
+      worstWindMonth = slotLabel;
+      distToSensorKm = 0;
+      cellIdx = null;
+      gridLat = pt[0];
+      gridLon = pt[1];
+      zoneName = `${regionName} (cuaca 3-jam)`;
+      ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
+    } else if (siteWeatherEnabled !== false) {
       try {
         const cRes = resolveCoastalWeatherSite({
           lat: pt[0],
@@ -492,11 +531,16 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
       channelType = 'Inner Channel';
       zoneName = dOrigKm <= LAND_RADIUS_KM ? `Alur Pesisir ${originName}` : (dDestKm <= LAND_RADIUS_KM ? `Alur Pesisir ${destName}` : `Alur Terlindung (${regionName})`);
       hs = Math.min(1.0, hs || 0.5);
+      // Alur pesisir terlindung: kelas site harus mengikuti Hs segmen yang sudah di-cap,
+      // bukan maksimum historis sel laut terbuka terdekat (hindari "SITE 5 VERY BAD" padahal Hs <= 1 m).
+      ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
     } else if (hs <= 1.0) {
       // Selat terlindung di tengah laut dengan ombak tenang
       isInner = true;
       channelType = 'Inner Channel';
       zoneName = `Alur Terlindung (${regionName})`;
+      // Selaraskan kelas site dengan Hs tenang segmen ini.
+      ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
     }
 
     let swellCategory = 'Terlindung';
@@ -2834,6 +2878,7 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone, options
         bottomTypeOuter: options.bottomTypeOuter,
         siteWeatherEnabled: options.siteWeatherEnabled !== false,
         weatherEnabled: isWeatherActive,
+        weatherField: weatherCacheByZone?.field || null,
         timeHorizon: options.timeHorizon,
         analysisYear: options.analysisYear
       });
