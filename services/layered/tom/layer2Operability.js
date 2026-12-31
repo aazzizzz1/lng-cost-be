@@ -19,6 +19,7 @@ const ocimf = require('./ocimfSts');
 const vwrmPolicy = require('./vwrmPolicy');
 const VWL = require('./vesselWeatherLimits');
 const { vesselsOf } = require('../l1Design');
+const { hubBufferPlan, bufferParcelsOf } = require('../hubBuffer');
 const { normalizeInitialInventoryConfig } = require('../../../utils/tankSimulationCore');
 const { loadCopernicusSeries, densify } = require('./copernicusSeries');
 
@@ -27,7 +28,7 @@ const clean = (n) => String(n ?? '').replace(/^\s*\d+x\s+/i, '').replace(/^\s*\[
 const CALM_SEA = { wave: 0.3, windKt: 4, waveDirDeg: 90, windDirDeg: 90, currentDirDeg: 270, currentMs: 0.1, precipMm: 0, source: 'calm' };
 
 // Stempel logika: hasil uji sensitivitas dengan stempel berbeda tidak boleh dicampur dalam satu laporan.
-const LAYER2_LOGIC_VERSION = 'Layer2 v15 (rancangan L1)';
+const LAYER2_LOGIC_VERSION = 'Layer2 v16 (rancangan L1 + cadangan hub)';
 
 /** Normalisasi input pengguna Layer 2 (dipakai juga oleh middleware). */
 function normalizeLayer2Options(body = {}) {
@@ -48,9 +49,8 @@ function normalizeLayer2Options(body = {}) {
     serviceLevelTarget: sl,
     calmBaseline,
     // Simulasi pembanding tanpa cuaca (rancangan & simulator sama) → penurunan service level murni akibat cuaca. Dipakai uji sensitivitas.
-    // Cadangan transshipment hub (0–3 kargo feeder) di atas tangki hub rancangan Layer 1. Bawaan 0 = rancangan Layer 1 apa adanya.
-    // Untuk uji sensitivitas; biaya tangki tambahannya TIDAK masuk ke biaya Layer 1/Layer 2.
-    hubBufferParcels: Math.min(3, Math.max(0, Number(body.layer2HubBufferParcels) || 0)),
+    // Cadangan kargo feeder di tangki hub (bawaan 1, biayanya masuk biaya Layer 2); 0 = tangki hub Layer 1 apa adanya. Lihat hubBuffer.js.
+    hubBufferParcels: bufferParcelsOf(body.layer2HubBufferParcels),
     calmReference: body.layer2CalmReference === true,
     tomOptions: {
       tomMode: ['TOM-0', 'TOM-1', 'TOM-2'].includes(t.tomMode) ? t.tomMode : 'TOM-1',
@@ -402,9 +402,14 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     // Hub-spoke: hub, storage, kapal feeder dan pembagian satelit dari rancangan Layer 1; isian pengguna (opts.hub) menimpa.
     const feeders = (design?.hub?.feeders || []).map((f) => ({ vessel: specOf(f.vessel), spokes: f.spokes }));
     const hubTank = stops.find((x) => x.name === design?.hub?.location);
-    const hubBufferM3 = opts.hubBufferParcels * Math.max(0, ...feeders.map((f) => Number(f.vessel?.capacityM3) || 0));
+    // Tangki hub isian pengguna dipakai apa adanya, tanpa cadangan tambahan.
+    const hubBuffer = topology === 'hub-spoke' && hubTank && !(Number(opts.tankCapacityM3ByLoc[hubTank.name]) > 0) && !(Number(opts.hub?.storageM3) > 0) ? hubBufferPlan({
+      parcels: opts.hubBufferParcels, l1HubM3: design.storageM3ByLoc?.[hubTank.name], hubTankM3: hubTank.tankCapM3, feeders,
+      tankByLoc: Object.fromEntries(stops.map((x) => [x.name, x.tankCapM3])), params: p,
+      annualDemandMmbtu: stops.reduce((a, x) => a + x.demandM3Day, 0) * 365 * runMmbtuPerM3,
+    }) : null;
     const hubContract = topology !== 'hub-spoke' ? undefined : (design?.hub?.location && feeders.length && feeders.every((f) => f.vessel)
-      ? { location: design.hub.location, storageM3: (hubTank?.tankCapM3 || 0) + hubBufferM3, feeders, source: `rancangan hub-spoke Layer 1${hubBufferM3 ? ` + cadangan ${opts.hubBufferParcels} kargo feeder` : ''}`, ...(opts.hub || {}) } : opts.hub || undefined);
+      ? { location: design.hub.location, storageM3: hubBuffer?.storageM3 ?? hubTank?.tankCapM3 ?? 0, feeders, source: `rancangan hub-spoke Layer 1${hubBuffer?.addedM3 ? ` + cadangan ${opts.hubBufferParcels} kargo feeder (${hubBuffer.addedM3.toLocaleString('id-ID')} m³)` : ''}`, ...(opts.hub || {}) } : opts.hub || undefined);
     // Opsi C: router A* penghindar-cuaca untuk reroute (dipakai horizonSimulator hanya saat leg memicu reroute).
     // Memanggil computeRoute dgn overlay weatherAvoid (bypass cache Layer 1 → tak mengubah Layer 1). Gagal → null (fallback proxy).
     // Satu rute per slot keberangkatan 3 jam; tersimpan di SpatialRouteCache (weatherRouteStore) untuk kapal & run berikutnya.
@@ -480,6 +485,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     const notTested = dropReason && /tidak\s+diuji|not\s+tested|target minimal/i.test(dropReason);
     const engineStatus = !passedSet ? 'NOT_RUN' : unitNames.every((n) => passedSet.has(n)) ? 'PASSED' : droppedUnit ? (notTested ? 'NOT_TESTED' : 'REJECTED') : 'NOT_LISTED';
     const out = { vessel: vName, l1: l1Info, engineStatus, engineDropped: engineStatus === 'REJECTED', engineReason: dropReason, engineScenario: engine?.scenario, engineMethod: engine?.method };
+    out.hubBuffer = hubBuffer;
     out.vesselLimit = vesselLimitBlock(vessel, opts);
     try {
       if (opts.weatherScenario !== 'stress') {
@@ -575,10 +581,10 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       tomCalls: (s.tomCalls || []).map((x) => (full ? { ...x, envSeries: undefined } : x.status === 'BERHASIL' && x.n > 3 ? { ...x, milestones: undefined, envSeries: undefined } : { ...x, envSeries: undefined })),
       vwrmLegs: (s.vwrmLegs || []).map((x) => (full ? { ...x, track: undefined } : x.status === 'NORMAL' && x.n > 3 ? { ...x, events: undefined, track: undefined } : { ...x, track: undefined })),
     } : s);
-    return { vessel: c.vessel, l1: c.l1, engineStatus: c.engineStatus, engineDropped: c.engineDropped, error: c.error, routeNote: c.routeNote, excelAvailable: !!c.excelAvailable, excelKeys: c.excelKeys || (c.excelAvailable ? [c.vessel] : []), excelNote: c.excelNote || null, playbackAvailable: !!c.sim?.playback, sim: strip(c.sim), stress: strip(c.stress), vesselLimit: c.vesselLimit || null };
+    return { vessel: c.vessel, l1: c.l1, engineStatus: c.engineStatus, engineDropped: c.engineDropped, error: c.error, routeNote: c.routeNote, hubBuffer: c.hubBuffer || null, excelAvailable: !!c.excelAvailable, excelKeys: c.excelKeys || (c.excelAvailable ? [c.vessel] : []), excelNote: c.excelNote || null, playbackAvailable: !!c.sim?.playback, sim: strip(c.sim), stress: strip(c.stress), vesselLimit: c.vesselLimit || null };
   });
   return {
-    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v15: rancangan Layer 1 + hub-spoke fisik)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
+    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v16: rancangan Layer 1 + hub-spoke fisik + cadangan hub)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
     // L2-17: audit trail & versioning untuk reproducibility penelitian.
     audit: { engineVersion: LAYER2_LOGIC_VERSION, runAt: new Date().toISOString(), inputHash, nodeVersion: process.version, weatherSource: series ? 'copernicus-3h' : 'climatology', warmupDays: opts.warmupDays, storageBorPctDay: Number(p.storage_bor_pct_day ?? 0.04) },
     // L2-14: kalibrasi TOM — sumber batas & proxy yang dipakai (assumedDataPct per kandidat di sim.tom.assumedDataPct).

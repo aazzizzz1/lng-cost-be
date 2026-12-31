@@ -62,6 +62,28 @@ function latestFullYear(hist) {
 // (2 × 2 × jumlah sel per baris) — penyebab Layer 2 lambat ±8 menit. Subquery "OFFSET 0" + `wave || ''::bytea` memaksa
 // detoast SEKALI per baris; get_byte kemudian membaca nilai di memori (uji lokal: ±40× lebih cepat).
 async function readCells(prisma, cellIdx, fromMs, toMs, cb, chunk = 250) {
+  if (process.env.LAYER2_WEATHER_CACHE !== '1') return queryCells(prisma, cellIdx, fromMs, toMs, cb, chunk);
+  // Benchmark: sel cuaca yang sudah dibaca disimpan di memori proses (±12 kB per sel per tahun), kombinasi berikutnya tidak membaca database lagi.
+  const key = `${fromMs}|${toMs}`;
+  let e = cellCache.get(key);
+  if (e) cellCache.delete(key); else e = { rows: new Map(), cells: new Map() };
+  cellCache.set(key, e); // terakhir dipakai di belakang
+  while (cellCache.size > 4) cellCache.delete(cellCache.keys().next().value);
+  const need = [...new Set(cellIdx)].filter((idx) => !e.cells.has(idx));
+  if (need.length) {
+    for (const idx of need) e.cells.set(idx, []);
+    await queryCells(prisma, need, fromMs, toMs, (ts, kind, pos, w, v, cu, pr) => {
+      const rk = `${ts}|${kind}`;
+      let r = e.rows.get(rk); if (!r) e.rows.set(rk, r = { ts, kind, i: e.rows.size });
+      const a = e.cells.get(need[pos]); a[r.i * 4] = w; a[r.i * 4 + 1] = v; a[r.i * 4 + 2] = cu; a[r.i * 4 + 3] = pr;
+    }, chunk);
+    for (const idx of need) e.cells.set(idx, Float64Array.from(e.cells.get(idx)));
+  }
+  for (const r of e.rows.values()) cellIdx.forEach((idx, pos) => { const a = e.cells.get(idx), o = r.i * 4; cb(r.ts, r.kind, pos, a[o], a[o + 1], a[o + 2], a[o + 3]); });
+}
+const cellCache = new Map();
+
+async function queryCells(prisma, cellIdx, fromMs, toMs, cb, chunk) {
   for (let c = 0; c < cellIdx.length; c += chunk) {
     const part = cellIdx.slice(c, c + chunk);
     // wave/wind selalu ada; current/precip nullable (frame pra-v2) → flag hc/hp + get_byte (NULL bytea → NULL).

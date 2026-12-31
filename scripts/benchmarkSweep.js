@@ -6,11 +6,11 @@
  *   - jaringan : top-N PLTMG menurut demand RUPTL (NT@2 ⊂ NT@4 ⊂ NT@6 ⊂ NT@8); semua topologi bertanding di jaringan yang sama
  *   - topologi : point-to-point, milk-run, hub-spoke, hybrid
  *   - demand   : % dari profil RUPTL per PLTMG (BBTUD) → dikonversi ke MMSCFD dengan GHV terminal pemuat, satuan yang dibaca engine
- *   - tahun    : 2008 (terberat di koridor Tangguh–Nusa Tenggara), 2013 (menengah), 2022 (ringan) → terlihat gradien cuaca
+ *   - tahun    : 2013, 2017, 2022 (sama dengan matriks Bontang); tahun lain lewat --years=
  *   - kapal    : semua kandidat Layer 1 diuji di Layer 2 memakai rancangan Layer 1 (tangki, urutan singgah, hub, feeder)
  * Tiap kandidat disimulasikan dua kali: laut tenang dan cuaca nyata. Selisihnya = penurunan service level karena cuaca.
  *
- * Tiap kombinasi berjalan di PROSES ANAK (benchmarkOne.js). Hasil yang dibuat logika Layer 2 versi lain otomatis dijalankan ulang
+ * Tiap job memakai satu proses pekerja (benchmarkOne.js) yang mengerjakan banyak kombinasi. Hasil yang dibuat logika Layer 2 versi lain otomatis dijalankan ulang
  * dan tidak ikut agregat (logicVersion di kpi.json / funnel.jsonl).
  * Output: <out>/combos/<key>/{combo,kpi,result}.json, funnel.jsonl, l1schema.jsonl; agregat <out>/{summary,funnel,results_l2}_<version>.*
  *
@@ -19,12 +19,12 @@
  *   node scripts/benchmarkSweep.js --limit=1         # validasi satu kombinasi
  *   node scripts/benchmarkSweep.js --jobs=10         # penuh (resume otomatis)
  *   node scripts/benchmarkSweep.js --aggregate-only  # susun ulang agregat dari kombinasi yang sudah ada
- * Opsi: --version= --sources= --regions=NT --topos= --subnetSizes=2,4,6,8 --demand= --years= --sl=0.8 --hubBuffer=0 --out= --no-resume --excel --timeoutMin=
+ * Opsi: --version= --sources= --regions=NT --topos= --subnetSizes=2,4,6,8 --demand= --years= --sl=0.8 --hubBuffer=1 --out= --no-resume --excel --timeoutMin=
  */
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { fork } = require('child_process');
 const { BASE_PARAMS, horizonOf } = require('./benchmarkBase');
 
 // ---------- CLI ----------
@@ -53,9 +53,9 @@ if (process.env.DATABASE_URL && !/[?&]connection_limit=/.test(process.env.DATABA
   const sep = process.env.DATABASE_URL.includes('?') ? '&' : '?';
   process.env.DATABASE_URL = `${process.env.DATABASE_URL}${sep}connection_limit=${CONN_LIMIT}&pool_timeout=30`;
 }
-// Gradien cuaca koridor Tangguh–Nusa Tenggara (jam Hs≥2 m atau angin≥21 kn): 2008 terberat, 2013 menengah, 2022 ringan.
+// Tahun cuaca sama dengan matriks Bontang. Tahun terberat koridor Tangguh–Nusa Tenggara = 2008 (tambahkan lewat --years=2008).
 // Hitung ulang peringkat tahun: npm run bench:l1:weather-years
-const YEARS = opt('years', '2008,2013,2022').split(',').map((x) => x.trim()).filter(Boolean);
+const YEARS = opt('years', '2013,2017,2022').split(',').map((x) => x.trim()).filter(Boolean);
 const DEMAND = opt('demand', '5,10,20,30,40,50,60,70,80,90,100,125,150,175,200').split(',').map(Number).filter((x) => x > 0);
 // Paket sumber; namanya menjadi akhiran file agregat (funnel_<version>.csv, results_l2_<version>.jsonl).
 const VERSION = (opt('version', 'tangguh') || 'tangguh').toLowerCase();
@@ -72,9 +72,10 @@ const TOPOS = opt('topos', 'point-to-point,milk-run,hub-spoke,hybrid').split(','
 const SUBNET_SIZES = opt('subnetSizes', '2,4,6,8').split(',').map((x) => parseInt(x, 10)).filter((n) => n >= 1);
 const NOMINAL = Number(opt('nominal', 10)) || 10; // BBTUD per lokasi pada demand 100% bila tidak ada di RUPTL
 const SL_TARGET = Number(opt('sl', 0.8)) || 0.8; // target service level 80% (dapat ditimpa via --sl=0.9)
-// Uji sensitivitas tangki hub: --hubBuffer=1 menambah satu kargo feeder pada storage hub (hanya hub-spoke), folder terpisah agar tidak tercampur.
-const HUB_BUFFER = Math.max(0, Number(opt('hubBuffer', 0)) || 0);
-const OUT = path.resolve(opt('out', path.join(__dirname, '..', 'logs', `benchmark_l1${HUB_BUFFER ? `_hub${HUB_BUFFER}` : ''}`)));
+// Cadangan tangki hub (kargo feeder, hanya hub-spoke): bawaan 1 seperti aplikasi. --hubBuffer=0 = tangki hub Layer 1 apa adanya, folder terpisah.
+const HUB_BUFFER = Math.min(3, Math.max(0, Number(opt('hubBuffer', 1))));
+const RSS_LIMIT_MB = Number(opt('rssLimitMb', 2500)) || 2500; // proses pekerja diganti di atas batas ini
+const OUT = path.resolve(opt('out', path.join(__dirname, '..', 'logs', `benchmark_l1${HUB_BUFFER === 1 ? '' : `_hub${HUB_BUFFER}`}`)));
 const COMBOS_DIR = path.join(OUT, 'combos');
 let LOGIC_VERSION = null; // diisi saat mulai (memuat modul engine butuh DATABASE_URL di atas)
 
@@ -165,25 +166,25 @@ const SUMMARY_COLS = ['comboKey', 'scenarioId', 'terminalName', 'groupLabel', 't
 
 function csvRow(obj) { return SUMMARY_COLS.map((k) => { const v = obj[k]; return v == null ? '' : `"${String(v).replace(/"/g, '""')}"`; }).join(','); }
 
-function runChild(dir) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(__dirname, 'benchmarkOne.js'), dir], { cwd: path.join(__dirname, '..') });
-    let kpiLine = null, stdoutBuf = '';
-    const logStream = fs.createWriteStream(path.join(dir, 'stdout.log'));
-    const timer = setTimeout(() => { child.kill('SIGKILL'); }, TIMEOUT_MS);
-    child.stdout.on('data', (b) => { const s = b.toString(); stdoutBuf += s; logStream.write(s); const m = s.split('\n').find((l) => l.startsWith('KPI ')); if (m) kpiLine = m.slice(4); });
-    child.stderr.on('data', (b) => logStream.write(b));
-    child.on('close', (code) => {
-      clearTimeout(timer); logStream.end();
-      let kpi = null;
-      try { kpi = kpiLine ? JSON.parse(kpiLine) : JSON.parse(fs.readFileSync(path.join(dir, 'kpi.json'), 'utf8')); } catch (_) { /* */ }
-      resolve({ code, kpi });
-    });
+/** Satu slot paralel = satu proses pekerja yang tetap hidup; diganti bila macet, mati, atau memorinya melewati RSS_LIMIT_MB. */
+function createSlot() {
+  let child = null;
+  const stop = () => { const c = child; child = null; if (c) c.kill('SIGKILL'); };
+  const run = (dir) => new Promise((resolve) => {
+    if (!child) child = fork(path.join(__dirname, 'benchmarkOne.js'), ['--worker'], { cwd: path.join(__dirname, '..'), silent: true });
+    const c = child; let done = false;
+    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); c.removeAllListeners('message'); c.removeAllListeners('exit'); resolve(r); };
+    const timer = setTimeout(() => { stop(); finish({ code: 'timeout', kpi: null }); }, TIMEOUT_MS);
+    c.once('message', ({ kpi, rssMb }) => { if (rssMb > RSS_LIMIT_MB) stop(); finish({ code: kpi.status === 'RUN_ERROR' ? 1 : 0, kpi }); });
+    c.once('exit', (code) => { if (child === c) child = null; finish({ code: code ?? 'mati', kpi: null }); });
+    c.stdout?.resume(); c.stderr?.resume();
+    c.send({ dir });
   });
+  return { run, stop };
 }
 
 const FUNNEL_COLS = ['runUid', 'scenarioId', 'logicVersion', 'outputClass', 'terminalName', 'scopeLabel', 'numNodes', 'topology', 'designTopology',
-  'demandPct', 'demandBbtud', 'year', 'vessel', 'capacityM3', 'units', 'hub', 'feeders', 'tankTotalM3', 'tankCoverDays',
+  'demandPct', 'demandBbtud', 'year', 'vessel', 'capacityM3', 'units', 'hub', 'feeders', 'hubStorageM3', 'hubBufferM3', 'hubBufferUsdMmbtu', 'tankTotalM3', 'tankCoverDays',
   'l1Rank', 'l1CostUsdMmbtu', 'l1ServiceLevelPct', 'calmServiceLevelPct', 'serviceLevelPct', 'energyServiceLevelPct', 'weatherSlDropPct', 'serviceLevelTargetPct',
   'l2RawStatus', 'funnelStatus', 'weakestSite', 'fillRatePct', 'supplyAvailabilityPct', 'vesselAvailPct', 'utilizationPct',
   'shelterH', 'shelterHPerShip', 'shelterPctSea', 'downtimePctFleet', 'weatherDowntimeH', 'waitBerthH', 'stops', 'shelters', 'reroutes', 'rerouteNm', 'maxHs',
@@ -339,7 +340,7 @@ async function finish(rows) {
 
   // Proses 1 combo: resume-skip → tulis combo.json → jalankan (auto-retry) → catat csv. Aman dipanggil paralel:
   // tiap combo menulis folder sendiri dan semua bookkeeping JS 1-thread (hanya child yang paralel).
-  async function processCombo(c, i) {
+  async function processCombo(c, i, slot) {
     const dir = path.join(COMBOS_DIR, c.comboKey);
     fs.mkdirSync(dir, { recursive: true });
     const kpiPath = path.join(dir, 'kpi.json');
@@ -369,7 +370,7 @@ async function finish(rows) {
     let code, kpi, attempt = 0;
     for (;;) {
       attempt++;
-      ({ code, kpi } = await runChild(dir));
+      ({ code, kpi } = await slot.run(dir));
       const crashed = !kpi || code !== 0 || kpi.status === 'RUN_ERROR' || kpi.status === 'NO_KPI';
       if (!crashed || attempt > MAX_RETRY) break;
       console.log(`     ↻ retry ${attempt}/${MAX_RETRY} (crash/timeout · exit ${code})`);
@@ -383,10 +384,11 @@ async function finish(rows) {
   // Worker pool: hingga JOBS combo berjalan serentak; tiap worker ambil indeks berikutnya sampai habis.
   let nextIdx = 0;
   async function worker() {
+    const slot = createSlot();
     for (;;) {
       const i = nextIdx++;
-      if (i >= toRun.length) return;
-      const row = await processCombo(toRun[i], i);
+      if (i >= toRun.length) { slot.stop(); return; }
+      const row = await processCombo(toRun[i], i, slot);
       allRows.push(row);
       finished++;
       if (row.status === 'OK') done++; else failed++;

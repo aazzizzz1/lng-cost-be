@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { designOf, candidateName, vesselsOf } = require('../services/layered/l1Design');
+const { hubBufferPlan, bufferParcelsOf } = require('../services/layered/hubBuffer');
 const { simulateHorizon, transferredWithinHorizon } = require('../services/layered/tom/horizonSimulator');
 const { needsDispatch, fleetWeatherRates } = require('../services/layered/tom/fleetOps');
 
@@ -57,6 +58,19 @@ test('hub-spoke fisik: massa kekal, armada = mother + feeder, satelit dilayani f
   assert.ok(Math.abs(r.energyBalanceM3.systemResidual) <= 2, `residual ${r.energyBalanceM3.systemResidual}`);
   assert.equal(r.sites.find((s) => s.name === 'S1').servedBy, 'Kecil');
   assert.ok(r.serviceLevel > 0.95, `service level ${r.serviceLevel}`);
+});
+
+test('cadangan tangki hub: satu muatan feeder, dibatasi tangki satelit, modul 500 m³, dan berbiaya', () => {
+  const tankCost = (m3) => ({ targetCapexUSD: m3 * 1000, targetAnnualOpexUSD: m3 * 30 });
+  const base = { parcels: 1, l1HubM3: 18000, hubTankM3: 18000, feeders: [{ vessel: { capacityM3: 7500 }, spokes: ['A', 'B'] }], tankByLoc: { A: 2000, B: 3200 }, params: { filling_pct: 0.98, unpumpable_pct: 0.05, Penyaluran: 20 }, annualDemandMmbtu: 1e6, tankCost };
+  const p = hubBufferPlan(base);
+  assert.equal(p.parcelM3, 4836); // ruang kerja satelit 5.200 × 0,93 < kapasitas feeder
+  assert.equal(p.addedM3, 5500);
+  assert.equal(p.storageM3, 23500);
+  assert.equal(p.usdMmbtu, 0.44); // (5,5 jt / 20 + 165 rb) / 1 jt
+  assert.equal(hubBufferPlan({ ...base, hubTankM3: 30000 }).addedM3, 0, 'terminal terapung yang sudah cukup besar tidak ditambah');
+  assert.equal(hubBufferPlan({ ...base, parcels: 0 }), null);
+  assert.deepEqual([undefined, '', 0, 2, 9].map(bufferParcelsOf), [1, 1, 0, 2, 3]);
 });
 
 test('metrik cuaca dinormalkan terhadap jumlah kapal', () => {

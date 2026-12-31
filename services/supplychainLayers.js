@@ -554,7 +554,10 @@ async function weatherRerun(body, l1, weatherWindow) {
 }
 
 // persistRoutes: simpan rute 3 jam tiap kapal ke SpatialRouteCache. Hanya dari UI; skrip benchmark tidak memenuhi database.
-async function runLayers(upTo, body = {}, { persistRoutes = false } = {}) {
+// headless: untuk benchmark (upTo ≤ 2). Melewati peta/tabel Layer 1, sub-engine kurva biaya dan telemetri, yang hanya untuk tampilan;
+// kandidat, uji operability dan peringkatnya sama. Hasil run tidak disimpan di memori proses.
+async function runLayers(upTo, body = {}, { persistRoutes = false, headless = false } = {}) {
+  if (headless && upTo > 2) throw new Error('headless hanya untuk Layer 1 dan 2');
   const key = body.runId || null;
   if (key && !runs.has(key)) throw Object.assign(new Error('Hasil run kedaluwarsa atau tidak ditemukan; jalankan kembali Layer 1'), { statusCode: 409 });
   const rec = key ? runs.get(key) : { id: `sc${crypto.randomBytes(12).toString('hex')}`, l1: null, l2: null, l3: null, body };
@@ -567,7 +570,7 @@ async function runLayers(upTo, body = {}, { persistRoutes = false } = {}) {
     const l1 = await layer1(base);
     const hybridMode = !TOPOLOGIES.includes(base.topologyMode);
     let layeredRunId = null;
-    if (hybridMode) {
+    if (hybridMode && !headless) {
       let candidate = null, subBody;
       if (matrixSelection) {
         candidate = matrixCandidateForLayer2(l1.combinedHybridMatrix, matrixSelection, await loadScope(base));
@@ -585,7 +588,7 @@ async function runLayers(upTo, body = {}, { persistRoutes = false } = {}) {
       };
     }
     // Layer 1 juga mengembalikan hasil engine penuh (cuaca nominal, seluruh armada) untuk peta/tabel bersama; input sama = hasil Run.
-    try { l1.view = (await engineView(base, l1, { weather: false, restrict: false })).out; }
+    if (!headless) try { l1.view = (await engineView(base, l1, { weather: false, restrict: false })).out; }
     catch (e) { l1.viewError = e.message; }
     rec.l1 = l1; rec.layeredRunId = layeredRunId; rec.l2 = null; rec.l3 = null; done.push(1);
   }
@@ -600,10 +603,10 @@ async function runLayers(upTo, body = {}, { persistRoutes = false } = {}) {
     const engine = matrixSelection
       ? { scenario: matrixSelection.sc, method: 'hybrid', ranking: [], matrixHandoff: true }
       : await weatherRerun(base, rec.l1, weatherWindow);
-    const lb = await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan);
+    const lb = headless ? null : await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan);
     const restrictVessels = engine.passedVessels?.length ? engine.passedVessels : null;
     const l2SubT0 = Date.now();
-    const lay = await L.runLayer(2, { ...lb, ...wxBody, ...(restrictVessels ? { restrictVessels } : {}), ...(engine.engineRoutes && Object.keys(engine.engineRoutes).length ? { engineRoutes: engine.engineRoutes } : {}), ...(rec.layeredRunId ? { runId: rec.layeredRunId } : {}) });
+    const lay = headless ? {} : await L.runLayer(2, { ...lb, ...wxBody, ...(restrictVessels ? { restrictVessels } : {}), ...(engine.engineRoutes && Object.keys(engine.engineRoutes).length ? { engineRoutes: engine.engineRoutes } : {}), ...(rec.layeredRunId ? { runId: rec.layeredRunId } : {}) });
     if (rec.layeredRunId && lay.runId !== rec.layeredRunId) throw Object.assign(new Error('Hasil sub-engine Layer 1 kedaluwarsa; jalankan kembali Layer 1'), { statusCode: 409 });
     rec.layeredRunId = lay.runId;
     // Kelayakan operasional sepanjang horizon: VWRM (laut) dan TOM (port) dievaluasi dengan aturan masing-masing,
@@ -615,13 +618,13 @@ async function runLayers(upTo, body = {}, { persistRoutes = false } = {}) {
     l2log.kv('Durasi sub-engine', `${((Date.now() - l2SubT0) / 1000).toFixed(1)} s (A* + forecast + TOM per lokasi, sebelum log ini)`);
     if (weatherWindow) l2log.kv('Jendela cuaca engine & sub-engine', `${weatherWindow.timestamp} s.d. ${weatherWindow.forecastEnd}${weatherWindow.analog ? ' (analog history)' : ''}`);
     else l2log.warn('Frame grid untuk awal horizon tidak lengkap: engine & sub-engine memakai cuaca terbaru, bukan cuaca horizon');
-    try { L2LOG.logSubEngine(l2log, lay.layer2, engine); } catch (e) { l2log.warn(`log sub-engine gagal: ${e.message}`); }
+    if (!headless) try { L2LOG.logSubEngine(l2log, lay.layer2, engine); } catch (e) { l2log.warn(`log sub-engine gagal: ${e.message}`); }
     let operability = null;
     try {
       operability = await runLayer2Operability({
         base, l1: rec.l1, engine, prisma, W, runKey: rec.id, log: l2log, persistRoutes,
         onSeries: ({ series, horizon }) => {
-          if (!engine.view) return;
+          if (headless || !engine.view) return;
           engine.view = applyHorizonCorridor({ view: engine.view, series, horizon, body: base });
           engine.seaPassage = engine.view.report?.seaPassage || null;
           engine.seaPassageWeather = describeHorizonWeather(series, horizon);
@@ -641,7 +644,7 @@ async function runLayers(upTo, body = {}, { persistRoutes = false } = {}) {
     } : { Error: operability?.error || '-' });
     if (operability) operability.logId = rec.id;
     rec.l2 = { engine, tomInventory: lay.layer2, metrics: lay.metrics, operability, logId: rec.id, weatherWindow };
-    await persistLayer2Telemetry({ runKey: `${rec.id}-L2`, layer2: lay.layer2, topologyMode: base.topologyMode, routingAlgorithm: base.useAlnsRouting ? 'alns' : 'permutation' });
+    if (!headless) await persistLayer2Telemetry({ runKey: `${rec.id}-L2`, layer2: lay.layer2, topologyMode: base.topologyMode, routingAlgorithm: base.useAlnsRouting ? 'alns' : 'permutation' });
     rec.l3 = null; done.push(2);
   }
   if (upTo >= 3) {
@@ -674,7 +677,7 @@ async function runLayers(upTo, body = {}, { persistRoutes = false } = {}) {
     rec.l3 = { ...lay.layer3, metrics: lay.metrics, horizonPlayback };
     done.push(3);
   }
-  if (!key) runs.set(rec.id, rec);
+  if (!key && !headless) runs.set(rec.id, rec);
   while (runs.size > 20) runs.delete(runs.keys().next().value);
   return { runId: rec.id, layersExecuted: done, layer1: rec.l1, layer2: upTo >= 2 ? rec.l2 : null, layer3: upTo >= 3 ? rec.l3 : null };
 }

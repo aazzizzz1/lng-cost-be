@@ -1,26 +1,26 @@
 'use strict';
 /**
- * Worker SATU kombinasi benchmark (dipanggil child-process oleh benchmarkSweep.js).
- * Menjalankan Layer 1→2 untuk satu (sumber × jaringan × topologi × demand × tahun cuaca),
- * lalu menyimpan: result.json (ringkas), layer2-log.txt, dan Excel per kapal terpilih.
- * Mencetak satu baris "KPI {json}" ke stdout agar orchestrator bisa menyusun ringkasan.
+ * Pekerja benchmark: menjalankan Layer 1→2 untuk kombinasi (sumber × jaringan × topologi × demand × tahun cuaca) dan menulis
+ * kpi.json, funnel.jsonl, l1schema.jsonl, result.json (ringkas) ke folder tiap kombinasi.
  *
- * Pemakaian: node scripts/benchmarkOne.js <folderKombinasi>
- *   folder harus berisi combo.json (ditulis oleh orchestrator).
+ * Satu proses mengerjakan banyak kombinasi berturut-turut: data referensi, garis pantai, dermaga dan cuaca cukup dimuat sekali
+ * (simulasi cuaca hanya ±3 detik; sebagian besar waktu dulu habis untuk memuat ulang data di setiap kombinasi).
  *
- * Isolasi proses: tiap kombinasi dapat memori bersih; crash/OOM satu kombinasi tidak menjatuhkan seluruh sweep.
+ * Pemakaian: node scripts/benchmarkOne.js <folder> [<folder> ...]   (tiap folder berisi combo.json)
+ *            node scripts/benchmarkOne.js --worker                   (dipanggil benchmarkSweep.js, folder dikirim lewat IPC)
  */
 require('dotenv').config();
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
-const dir = process.argv[2];
-if (!dir) { console.error('ERR: folder kombinasi tidak diberikan'); process.exit(2); }
-const combo = JSON.parse(fs.readFileSync(path.join(dir, 'combo.json'), 'utf8'));
+const WORKER = process.argv.includes('--worker');
+const DIRS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+if (!WORKER && !DIRS.length) { console.error('ERR: folder kombinasi tidak diberikan'); process.exit(2); }
 
-// Log Layer 2 (±4 MB per run) ditulis ke folder kombinasi dan dibuang di akhir; hanya teks ringkasnya yang disimpan.
-const LOG_TMP = path.join(path.resolve(dir), 'l2log-tmp');
-process.env.LAYER2_LOG_DIR = LOG_TMP;
+// Log Layer 2 (±4 MB per run) ditulis ke folder sementara proses ini dan dibuang setelah tiap kombinasi.
+const LOG_TMP = process.env.LAYER2_LOG_DIR = path.join(os.tmpdir(), `energis-bench-${process.pid}`);
+process.env.LAYER2_WEATHER_CACHE = '1';
 
 // Bangun body persis seperti yang dikirim FE / dimuat controller dari scenario tersimpan.
 // topologyMode (top-level) yang memilih topologi: point-to-point | milk-run | hub-spoke | hybrid.
@@ -43,7 +43,7 @@ function buildBody(c) {
     siteWeatherEnabled: true,
     serviceLevelTarget: c.serviceLevelTarget,
     layer2CalmReference: true, // simulasi kedua dengan laut tenang → penurunan SL karena cuaca terpisah dari keterbatasan rancangan
-    layer2HubBufferParcels: c.hubBuffer || 0,
+    layer2HubBufferParcels: c.hubBuffer ?? 1,
     base_year: c.baseParams.base_year ?? 2022,
     demandTimeSeries: c.baseParams.demandTimeSeries,
     lngProperties: c.baseParams.lngProperties,
@@ -69,7 +69,7 @@ function weatherImpact(sim) {
     units: num(w.units ?? sim.fleetSize), utilizationPct: num(w.utilizationPct),
     shelterHPerShip: num(w.shelterHPerShip), shelterPctSea: num(w.shelterPctSea), shelterPctFleet: num(w.shelterPctFleet), downtimePctFleet: num(w.downtimePctFleet),
     tankTotalM3: Math.round(tankM3) || null, tankCoverDays: demandM3Day > 0 ? round(tankM3 / demandM3Day, 2) : null,
-    weakestSite: worst?.name || null, maxHs: num(sim.vwrmValidation?.maxHs),
+    hubStorageM3: num(sim.hub?.storageM3), weakestSite: worst?.name || null, maxHs: num(sim.vwrmValidation?.maxHs),
   };
 }
 
@@ -111,6 +111,7 @@ function extractFunnel(out, combo) {
       hub: sim.hub?.name || null, feeders: sim.hub ? (sim.hub.feederLoops || []).map((f) => `${String(f.feeder).replace(/ #\d+$/, '')} ${f.capacityM3} m³`).join(' + ') : null,
       demandPct: combo.demandPct, year: combo.year, vessel: r.vessel,
       l1Rank: num(r.l1?.rank), l1CostUsdMmbtu: num(r.l1?.costUsdMmbtu), l1ServiceLevelPct: num(design?.l1?.minSitePct ?? design?.l1?.serviceLevelPct),
+      hubBufferM3: num(r.hubBuffer?.addedM3), hubBufferUsdMmbtu: num(r.hubBuffer?.usdMmbtu),
       l2RawStatus: cmp?.l2?.status || r.status || null,
       funnelStatus: r.error ? 'L2_ERROR' : funnelStatus(sim, cmp?.l2?.status),
       // SL = lokasi terendah (basis kelulusan), availability = supplyAvailability (min-lokasi, pendamping)
@@ -193,7 +194,8 @@ function trimResult(out) {
 }
 function stripSim(s) {
   if (!s) return null;
-  const { playback, ...rest } = s; // buang playback (berisi track/segments besar)
+  const { playback, tomCalls, vwrmLegs, ...rest } = s; // buang deret per kunjungan/leg yang besar
+  if (Array.isArray(rest.sites)) rest.sites = rest.sites.map((x) => ({ ...x, daily: undefined }));
   return rest;
 }
 
@@ -451,14 +453,15 @@ function buildL1SchemaRecords(out, c) {
   });
 }
 
-(async () => {
+async function runCombo(dir) {
   const t0 = Date.now();
+  const combo = JSON.parse(fs.readFileSync(path.join(dir, 'combo.json'), 'utf8'));
   const { runLayers } = require('../services/supplychainLayers');
   const body = buildBody(combo);
   let out = null, kpi = null, err = null;
   try {
     combo.demandMmscfd = body.demand;
-    out = await runLayers(2, body);
+    out = await runLayers(2, body, { headless: true });
     kpi = extractKpi(out);
     fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(trimResult(out), null, 2));
     // Rule 1+2+3: broad pool funnel per kapal kandidat (join keys + status tegas) → funnel.jsonl
@@ -505,11 +508,41 @@ function buildL1SchemaRecords(out, c) {
     kpi = { status: infeasible ? 'NO_CANDIDATE' : 'RUN_ERROR', statusCode: (typeof sc === 'number' ? sc : null), error: msg };
     fs.writeFileSync(path.join(dir, infeasible ? 'infeasible.txt' : 'error.txt'), (e && e.stack) ? e.stack : String(e));
   }
-  try { fs.rmSync(LOG_TMP, { recursive: true, force: true }); } catch (_) { /* dibersihkan pada run berikutnya */ }
+  try { fs.rmSync(LOG_TMP, { recursive: true, force: true }); } catch (_) { /* dibersihkan pada kombinasi berikutnya */ }
   const durationS = +((Date.now() - t0) / 1000).toFixed(1);
   const line = { comboKey: combo.comboKey, logicVersion: combo.logicVersion, durationS, ...kpi };
   fs.writeFileSync(path.join(dir, 'kpi.json'), JSON.stringify(line, null, 2));
-  process.stdout.write('KPI ' + JSON.stringify(line) + '\n');
-  // exit 1 HANYA untuk crash asli (RUN_ERROR) agar di-retry; NO_CANDIDATE/OK/NO_SELECTION = exit 0 (hasil sah).
-  process.exit(kpi && kpi.status === 'RUN_ERROR' ? 1 : 0);
-})().catch((e) => { console.error('FATAL', e && e.stack ? e.stack : e); process.exit(3); });
+  return line;
+}
+
+// Log engine tidak ditampilkan; 300 baris terakhir disimpan ke stdout.log hanya bila kombinasi galat.
+const lastLines = [];
+const print = console.log.bind(console);
+function silence() {
+  const keep = (...a) => { lastLines.push(a.map((x) => (typeof x === 'string' ? x : x instanceof Error ? x.stack : (() => { try { return JSON.stringify(x); } catch (_) { return String(x); } })())).join(' ')); if (lastLines.length > 300) lastLines.shift(); };
+  for (const k of ['log', 'info', 'warn', 'error', 'debug']) console[k] = keep;
+}
+async function runLogged(dir) {
+  lastLines.length = 0;
+  const line = await runCombo(dir);
+  const f = path.join(dir, 'stdout.log');
+  if (line.status === 'RUN_ERROR') fs.writeFileSync(f, lastLines.join('\n')); else fs.rmSync(f, { force: true });
+  if (global.gc) global.gc();
+  return line;
+}
+
+silence();
+if (WORKER) {
+  process.on('message', async ({ dir }) => {
+    let kpi;
+    try { kpi = await runLogged(dir); } catch (e) { kpi = { status: 'RUN_ERROR', error: String(e.stack || e) }; }
+    process.send({ kpi, rssMb: Math.round(process.memoryUsage().rss / 1048576) });
+  });
+  process.on('disconnect', () => process.exit(0));
+} else {
+  (async () => {
+    let bad = false;
+    for (const d of DIRS) { const k = await runLogged(d); bad = bad || k.status === 'RUN_ERROR'; print(`KPI ${JSON.stringify(k)}`); }
+    process.exit(bad ? 1 : 0);
+  })().catch((e) => { print('FATAL', e && e.stack ? e.stack : e); process.exit(3); });
+}
