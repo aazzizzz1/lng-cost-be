@@ -71,6 +71,7 @@ function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFact
     start_date: horizon.startDate, horizon_days: horizon.days, sl_target: opts.serviceLevelTarget,
     topology: topology || 'milk-run',
     hub_location: hub?.location || hub?.name || null,
+    hub_contract: hub ? { location: hub.location || hub.name, storageM3: hub.storageM3, feeders: hub.feeders, motherCount: hub.motherCount } : null,
     storage_bor_pct_day: Number(p.storage_bor_pct_day ?? 0.04),
     warmup_days: Number(opts.warmupDays ?? common.warmupDays ?? 0),
     demand_profile: pad4([null, ...stops.map((s) => s.demandProfile || null)], null),
@@ -123,7 +124,7 @@ function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFact
   const v = sim.vwrm || {}, t = sim.tom || {};
   const app = [
     ['Kapal', vName], ['Armada di aplikasi', p2p ? p2p.fleet : fleetSize, (p2p ? p2p.fleet : fleetSize) > 1 ? 'workbook memodelkan 1 unit' : ''], ['Topologi', topology, p2p ? `workbook ini: unit dedicated Terminal → ${p2p.site} → Terminal` : ''],
-    ...(p2p ? [['Service level lokasi ini', appSite(0)?.availability ?? null, `hasil aplikasi untuk ${p2p.site}`]] : []),
+    ...(p2p ? [['Service level lokasi ini', appSite(0)?.serviceLevel ?? null, `hasil aplikasi untuk ${p2p.site}`]] : []),
     ['Service level', sim.serviceLevel], ['Fill rate', sim.fillRate], ['Availability kapal', sim.vesselAvailability], ['Lolos target', sim.pass ? 'LOLOS' : 'GAGAL'], ['Trip', sim.trips],
     ['Port call', t.calls], ['Tunggu sandar (j)', t.waitBerthH], ['Tunggu connect (j)', t.waitConnectH], ['Stop cargo (kali)', t.stops], ['Cargo berhenti (j)', t.stoppedH], ['Tunggu berangkat (j)', t.departureWaitH],
     ['Leg', v.legs], ['Shelter (j)', v.shelterH], ['Reroute (kali)', v.reroutes], ['Tunda berangkat (j)', v.delayDepartureH], ['Dibatasi Z2 (j)', v.restrictedH], ['Manuver (j)', v.maneuverH], ['Hs maks (m)', v.maxHs],

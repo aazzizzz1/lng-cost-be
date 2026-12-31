@@ -94,7 +94,7 @@ function buildConfig(inp, weather) {
     meta: { K, days, startDate, NS, act, limMode, topology },
     cfg: {
       horizonDays: days, startDate, params, serviceLevelTarget: num(inp.sl_target, 0.92), vessel, fleetSize: 1, topology,
-      hub: topology === 'hub-spoke' ? (inp.hub_location ? { location: inp.hub_location } : true) : undefined,
+      hub: topology === 'hub-spoke' ? (inp.hub_contract && inp.hub_contract.location === inp.hub_location ? inp.hub_contract : inp.hub_location ? { location: inp.hub_location } : true) : undefined,
       warmupDays: num(inp.warmup_days, 0),
       terminal, stops, legs, weather: wx, tomOptions, vwrmPolicy, vwrmOptions: { lookaheadH: 12, stepH: 0.5, maxDelayDepartureH: 168 }, profileFor, speedModel, recordTrack: false,
     },
@@ -125,7 +125,7 @@ function toRows(meta, sim) {
     ['tom_stopped_h', sim.tom.stoppedH], ['tom_restarts', sim.tom.restarts], ['tom_depwait_h', sim.tom.departureWaitH], ['tom_aborted', sim.tom.aborted],
     ['vwrm_hs_warn', sim.vwrm.policy?.limits?.hsWarn], ['vwrm_hs_avoid', sim.vwrm.policy?.limits?.hsAvoid], ['vwrm_wind_warn', sim.vwrm.policy?.limits?.windWarnKt], ['vwrm_wind_avoid', sim.vwrm.policy?.limits?.windAvoidKt ?? ''],
   ];
-  (sim.sites || []).forEach((s, k) => kpi.push([`site${k + 1}_availability`, s.availability], [`site${k + 1}_stockout_h`, s.stockoutH], [`site${k + 1}_delivered_m3`, s.deliveredM3], [`site${k + 1}_calls`, s.calls]));
+  (sim.sites || []).forEach((s, k) => kpi.push([`site${k + 1}_service_level`, s.serviceLevel], [`site${k + 1}_unserved_h`, +(s.stockoutH + s.preCommissioningH).toFixed(1)], [`site${k + 1}_delivered_m3`, s.deliveredM3], [`site${k + 1}_calls`, s.calls]));
 
   // ── Output P0-P1 (engine-truth; muncul di Hasil_Kode & KPI) ─────────────────────────────────────────────────────────
   const push = (k, v) => { if (v != null && (typeof v === 'string' || Number.isFinite(Number(v)))) kpi.push([k, typeof v === 'string' ? v : +Number(v).toFixed(4)]); };

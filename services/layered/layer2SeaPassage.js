@@ -87,7 +87,7 @@ function applyHorizonCorridor({ view, series, horizon, body = {}, analyze = requ
     const out = { ...row };
     for (const [k, legs] of Object.entries(row)) {
       const m = k.match(LEGS);
-      if (m && Array.isArray(legs)) out[k] = legs.map((leg) => (usable(leg) ? { ...leg, ...corridorOf(leg, row, m[1]) } : leg));
+      if (m && Array.isArray(legs)) out[k] = legs.map((leg) => (usable(leg) ? { ...leg, ...corridorOf(leg, row, m[1]), weatherBasis: 'HORIZON_3H' } : leg));
     }
     rowMemo.set(row, out);
     return out;

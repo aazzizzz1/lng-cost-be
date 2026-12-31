@@ -750,6 +750,7 @@ function hydrateCheckpointPayloadFromDb(payload) {
 }
 
 module.exports = {
+  compactSingleRowNoCatalog,
   compactResultsForStorage,
   compactVesselEvaluationsList,
   compactReportForStorage,

@@ -1,6 +1,7 @@
 'use strict';
 const { solvePartition, bits } = require('./optimizer');
 const { evaluateRC } = require('./terminalModel');
+const { demandBbtudOf } = require('./demandUnits');
 
 const invalid = (message) => Object.assign(new Error(message), { statusCode: 400 });
 const amount = (raw, label) => {
@@ -31,7 +32,7 @@ function validateHybridMatrixInput(input, locations) {
 async function buildLegacyHybridMatrix({ config, body, scenarios, levels, rcDefs, years, runSubset, siteCosts, vessels, rcEvaluator = evaluateRC }) {
   const names = body.locations, n = names.length, all = (1 << n) - 1;
   const vesselByName = new Map(vessels.map((v) => [v.name, v]));
-  const totalEnergy = names.reduce((s, name) => s + Number(body.demand[name]), 0) * 1000 * 365;
+  const totalEnergy = names.reduce((s, name) => s + demandBbtudOf(body, name), 0) * 1000 * 365;
   const matrix = [], scenarioStats = [];
   for (const scenario of scenarios) {
     const subsets = new Map();

@@ -186,16 +186,28 @@ function parsePipelineConfig(config) {
  * - 2.2 < Hs <= 4.0m -> SITE_5 / 'VERY BAD'
  * - Hs > 4.0m -> SITE_6 / 'EXTREME / WORST'
  */
-function resolveSiteConditionAndKey(weatherEnabled = false, waveHeightM = null, windSpeedKnots = null, explicitSite = null) {
+function resolveSiteConditionAndKey(weatherEnabled = false, waveHeightM = null, windSpeedKnots = null, explicitSite = null, coastalWeather = null) {
+  if (coastalWeather && coastalWeather.siteCondition) {
+    const rawCond = String(coastalWeather.siteCondition).trim();
+    const normCond = rawCond.toUpperCase() === 'EXTREME' ? 'EXTREME / WORST' : rawCond;
+    return {
+      siteKey: coastalWeather.siteKey || 'SITE_1',
+      siteCondition: normCond,
+      waveHeightM: coastalWeather.waveHeightM ?? waveHeightM ?? null,
+      windSpeedKnots: coastalWeather.windSpeedKnots ?? windSpeedKnots ?? null,
+      description: coastalWeather.description || `${normCond} (Sensitivitas Cuaca Pesisir)`,
+    };
+  }
+
   if (explicitSite) {
-    const s = String(explicitSite).toUpperCase();
-    if (['SITE_1', 'SAFE'].includes(s)) return { siteKey: 'SITE_1', siteCondition: 'SAFE', description: 'Explicit: Site 1 / SAFE' };
-    if (['SITE_2', 'MILD'].includes(s)) return { siteKey: 'SITE_2', siteCondition: 'MILD', description: 'Explicit: Site 2 / MILD' };
-    if (['SITE_3', 'MODERATE'].includes(s)) return { siteKey: 'SITE_3', siteCondition: 'MODERATE', description: 'Explicit: Site 3 / MODERATE' };
-    if (['SITE_4', 'BAD'].includes(s)) return { siteKey: 'SITE_4', siteCondition: 'BAD', description: 'Explicit: Site 4 / BAD' };
-    if (['SITE_5', 'VERY BAD'].includes(s)) return { siteKey: 'SITE_5', siteCondition: 'VERY BAD', description: 'Explicit: Site 5 / VERY BAD' };
-    if (['SITE_6', 'EXTREME', 'EXTREME / WORST'].includes(s)) return { siteKey: 'SITE_6', siteCondition: 'EXTREME / WORST', description: 'Explicit: Site 6 / EXTREME' };
-    if (['BASE', 'NO SITE'].includes(s)) return { siteKey: 'BASE', siteCondition: 'No Site', description: 'Explicit: BASE / No Site' };
+    const s = String(explicitSite).toUpperCase().trim();
+    if (['SITE 1', 'SITE_1', 'SAFE'].includes(s)) return { siteKey: 'SITE_1', siteCondition: 'SAFE', description: 'Explicit: Site 1 / SAFE' };
+    if (['SITE 2', 'SITE_2', 'MILD'].includes(s)) return { siteKey: 'SITE_2', siteCondition: 'MILD', description: 'Explicit: Site 2 / MILD' };
+    if (['SITE 3', 'SITE_3', 'MODERATE'].includes(s)) return { siteKey: 'SITE_3', siteCondition: 'MODERATE', description: 'Explicit: Site 3 / MODERATE' };
+    if (['SITE 4', 'SITE_4', 'BAD'].includes(s)) return { siteKey: 'SITE_4', siteCondition: 'BAD', description: 'Explicit: Site 4 / BAD' };
+    if (['SITE 5', 'SITE_5', 'VERY BAD', 'VERYBAD'].includes(s)) return { siteKey: 'SITE_5', siteCondition: 'VERY BAD', description: 'Explicit: Site 5 / VERY BAD' };
+    if (['SITE 6', 'SITE_6', 'EXTREME', 'EXTREME / WORST'].includes(s)) return { siteKey: 'SITE_6', siteCondition: 'EXTREME / WORST', description: 'Explicit: Site 6 / EXTREME' };
+    if (['BASE', 'NO SITE', 'NO_SITE'].includes(s)) return { siteKey: 'BASE', siteCondition: 'No Site', description: 'Explicit: BASE / No Site' };
   }
 
   if (!weatherEnabled) {
@@ -1404,71 +1416,7 @@ const DEFAULT_SITE_COORDINATES = {
   'pltmg alor': { lat: -8.216, lon: 124.516, name: 'PLTMG Alor' },
 };
 
-function resolveSiteConditionAndKey(weatherEnabled, waveHeightM, windSpeedKnots, siteCondition, coastalWeather) {
-  if (coastalWeather && coastalWeather.siteCondition) {
-    return {
-      siteKey: coastalWeather.siteKey || 'SITE_1',
-      siteCondition: coastalWeather.siteCondition,
-      description: coastalWeather.description || `${coastalWeather.siteCondition} (Sensitivitas Cuaca Pesisir)`,
-    };
-  }
-
-  if (siteCondition) {
-    const scUpper = String(siteCondition).toUpperCase().trim();
-    const map = {
-      'SITE 1': { siteKey: 'SITE_1', siteCondition: 'SAFE' },
-      'SITE_1': { siteKey: 'SITE_1', siteCondition: 'SAFE' },
-      'SAFE': { siteKey: 'SITE_1', siteCondition: 'SAFE' },
-      'SITE 2': { siteKey: 'SITE_2', siteCondition: 'MILD' },
-      'SITE_2': { siteKey: 'SITE_2', siteCondition: 'MILD' },
-      'MILD': { siteKey: 'SITE_2', siteCondition: 'MILD' },
-      'SITE 3': { siteKey: 'SITE_3', siteCondition: 'MODERATE' },
-      'SITE_3': { siteKey: 'SITE_3', siteCondition: 'MODERATE' },
-      'MODERATE': { siteKey: 'SITE_3', siteCondition: 'MODERATE' },
-      'SITE 4': { siteKey: 'SITE_4', siteCondition: 'BAD' },
-      'SITE_4': { siteKey: 'SITE_4', siteCondition: 'BAD' },
-      'BAD': { siteKey: 'SITE_4', siteCondition: 'BAD' },
-      'SITE 5': { siteKey: 'SITE_5', siteCondition: 'VERY BAD' },
-      'SITE_5': { siteKey: 'SITE_5', siteCondition: 'VERY BAD' },
-      'VERY BAD': { siteKey: 'SITE_5', siteCondition: 'VERY BAD' },
-      'VERYBAD': { siteKey: 'SITE_5', siteCondition: 'VERY BAD' },
-      'SITE 6': { siteKey: 'SITE_6', siteCondition: 'EXTREME' },
-      'SITE_6': { siteKey: 'SITE_6', siteCondition: 'EXTREME' },
-      'EXTREME': { siteKey: 'SITE_6', siteCondition: 'EXTREME' },
-    };
-    if (map[scUpper]) {
-      return {
-        ...map[scUpper],
-        description: `Manual Selection: ${map[scUpper].siteCondition}`,
-      };
-    }
-  }
-
-  if (!weatherEnabled) {
-    return {
-      siteKey: 'BASE',
-      siteCondition: 'No Site',
-      description: 'Cuaca OFF — Kondisi Dasar / Standar Lapangan (BASE / No Site)',
-    };
-  }
-
-  const hs = typeof waveHeightM === 'number' && !isNaN(waveHeightM) ? waveHeightM : 0.5;
-  const wind = typeof windSpeedKnots === 'number' && !isNaN(windSpeedKnots) ? windSpeedKnots : 15;
-
-  if (hs <= 0.3) {
-    return { siteKey: 'SITE_1', siteCondition: 'SAFE', description: `SAFE (Hs: ${hs}m, Angin: ${wind} kts)` };
-  } else if (hs <= 0.7) {
-    return { siteKey: 'SITE_2', siteCondition: 'MILD', description: `MILD (Hs: ${hs}m, Angin: ${wind} kts)` };
-  } else if (hs <= 1.5) {
-    return { siteKey: 'SITE_3', siteCondition: 'MODERATE', description: `MODERATE (Hs: ${hs}m, Angin: ${wind} kts)` };
-  } else if (hs <= 2.2) {
-    return { siteKey: 'SITE_4', siteCondition: 'BAD', description: `BAD (Hs: ${hs}m, Angin: ${wind} kts)` };
-  } else if (hs <= 4.0) {
-    return { siteKey: 'SITE_5', siteCondition: 'VERY BAD', description: `VERY BAD (Hs: ${hs}m, Angin: ${wind} kts)` };
-  } else {
-    return { siteKey: 'SITE_6', siteCondition: 'EXTREME', description: `EXTREME (Hs: ${hs}m, Angin: ${wind} kts)` };
-  }
-}
+// Note: resolveSiteConditionAndKey didefinisikan tunggal di bagian atas file (mendukung coastalWeather & SITE_6 = 'EXTREME / WORST').
 
 /**
  * 10. Master Reference Case Evaluator (RC-1 s/d RC-4)
@@ -2099,13 +2047,34 @@ function calculateReferenceCaseCapex(rcType, {
   }
 
   // Ringkasan Total Biaya & Annualized Cost (mengakomodir faktor risiko bila aktif)
+  // Selaras kalibrasi Excel P0-2 di supplychainEngine.js:
+  // - Pada RC-1, CAPEX Tangki Darat TIDAK dikali multCapex (P3); hanya aset non-tangki yang dikali multCapex.
+  // - OPEX 3% Darat & 5% Laut dihitung dari basis CAPEX setelah risiko lalu dikali multOpex (P1); OPEX charter floating hanya dikali multOpex.
   const multCapex = 1 + (Number(impactCapex) || 0);
   const multOpex = 1 + (Number(impactOpex) || 0);
 
-  breakdown.totalCapexIDR = breakdown.capexBreakdown.totalCapexIDR * multCapex;
-  breakdown.totalCapexUSD = breakdown.capexBreakdown.totalCapexUSD * multCapex;
-  breakdown.totalAnnualOpexIDR = breakdown.opexBreakdown.totalOpexAnnualIDR * multOpex;
-  breakdown.totalAnnualOpexUSD = breakdown.opexBreakdown.totalOpexAnnualUSD * multOpex;
+  if (multCapex === 1 && multOpex === 1) {
+    breakdown.totalCapexIDR = breakdown.capexBreakdown.totalCapexIDR;
+    breakdown.totalCapexUSD = breakdown.capexBreakdown.totalCapexUSD;
+    breakdown.totalAnnualOpexIDR = breakdown.opexBreakdown.totalOpexAnnualIDR;
+    breakdown.totalAnnualOpexUSD = breakdown.opexBreakdown.totalOpexAnnualUSD;
+  } else {
+    const tankCapexIDR = rc === 'RC-1' ? Number(breakdown.items?.tankStorage?.targetCapexIDR || 0) : 0;
+    const tankOpexIDR = rc === 'RC-1' ? Number(breakdown.items?.tankStorage?.targetAnnualOpexIDR || 0) : 0;
+    const nonTankCapexIDR = Math.max(0, breakdown.capexBreakdown.totalCapexIDR - tankCapexIDR);
+    const riskedTotalCapexIDR = tankCapexIDR + (nonTankCapexIDR * multCapex);
+
+    const nonTankOpexDaratIDR = Math.max(0, (breakdown.opexBreakdown.opexDaratAnnualIDR || 0) - tankOpexIDR);
+    const riskedOpexDaratIDR = (tankOpexIDR + (nonTankOpexDaratIDR * multCapex)) * multOpex;
+    const riskedOpexLautIDR = ((breakdown.opexBreakdown.opexLautAnnualIDR || 0) * multCapex) * multOpex;
+    const riskedOpexVesselIDR = (breakdown.opexBreakdown.opexVesselAnnualIDR || 0) * multOpex;
+    const riskedTotalOpexIDR = riskedOpexDaratIDR + riskedOpexLautIDR + riskedOpexVesselIDR;
+
+    breakdown.totalCapexIDR = riskedTotalCapexIDR;
+    breakdown.totalCapexUSD = riskedTotalCapexIDR / kursTarget;
+    breakdown.totalAnnualOpexIDR = riskedTotalOpexIDR;
+    breakdown.totalAnnualOpexUSD = riskedTotalOpexIDR / kursTarget;
+  }
 
   const pYears = projectYears > 0 ? projectYears : 20;
   breakdown.annualizedCapexIDR = breakdown.totalCapexIDR / pYears;
@@ -2168,7 +2137,7 @@ function calculateReferenceCaseCapex(rcType, {
     totalAnnualCostUSD: breakdown.totalAnnualCostUSD,
     totalAnnualCostIDR: breakdown.totalAnnualCostIDR,
     unitCostUSDperMMBTU: breakdown.unitCostUSDperMMBTU,
-    formulaCapex: `Total CAPEX ($${(breakdown.totalCapexUSD / 1e6).toFixed(2)}M) ÷ Total Kontrak (${pYears} thn @ ${Math.round(mmbtuPerDay * 365).toLocaleString()} MMBTU/thn = ${Math.round(totalEnergyContractMmbtu).toLocaleString()} MMBTU) = $${unitCapexUSDperMMBTU.toFixed(4)}/MMBTU`,
+    formulaCapex: `Total CAPEX ($${(breakdown.totalCapexUSD / 1e6).toFixed(2)}M) ÷ Total Kontrak (${pYears} thn @ ${Math.round(mmbtuPerDay * calDays).toLocaleString()} MMBTU/thn = ${Math.round(totalEnergyContractMmbtu).toLocaleString()} MMBTU) = $${unitCapexUSDperMMBTU.toFixed(4)}/MMBTU`,
     formulaUnitCapex: `Total CAPEX ($${Math.round(breakdown.totalCapexUSD).toLocaleString()}) ÷ Total Kontrak (${Math.round(totalEnergyContractMmbtu).toLocaleString()} MMBTU) = $${unitCapexUSDperMMBTU.toFixed(4)}/MMBTU`,
     formulaUnitOpex: `Periode OPEX ($${Math.round(periodOpexUSD).toLocaleString()}) ÷ Throughput Periode (${Math.round(annualMmbtu).toLocaleString()} MMBTU/${periodUnit}) = $${unitOpexUSDperMMBTU.toFixed(4)}/MMBTU`,
     formulaTotalCost: `Unit CAPEX ($${unitCapexUSDperMMBTU.toFixed(4)}) + Unit OPEX ($${unitOpexUSDperMMBTU.toFixed(4)}) = $${breakdown.unitCostUSDperMMBTU.toFixed(4)}/MMBTU`,

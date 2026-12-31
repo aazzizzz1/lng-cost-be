@@ -16,10 +16,10 @@
  *   combos/<key>/l1schema.jsonl : logisticsCostSL, logisticsCostCRF, totalCapexUsd, totalOpexUsd, annualizedCostUsd
  *   combos/<key>/kpi.json       : l2CostUsdMmbtu (kapal terpilih)
  *   combos/<key>/funnel.jsonl   : l2CostUsdMmbtu (tiap kapal kandidat)
- *   logs/benchmark/funnel*.jsonl: l2CostUsdMmbtu (agregat — dicocokkan via runUid)  ← dibaca benchmarkReport.js
+ *   logs/benchmark_l1/funnel*.jsonl: l2CostUsdMmbtu (agregat — dicocokkan via runUid)  ← dibaca benchmarkReport.js
  *
  * Pemakaian: node scripts/benchmarkReextract.js [--combos=<path>] [--dry]
- * Lanjut: node scripts/benchmarkSweep.js --version=v1 --limit=1 → node scripts/sensitivitasDashboard.js --version=v1
+ * Lanjut: node scripts/benchmarkSweep.js --aggregate-only → node scripts/sensitivitasDashboard.js
  *         + node scripts/benchmarkReport.js   (dashboard 7-tab report.html + docs)
  */
 const fs = require('fs');
@@ -27,8 +27,8 @@ const path = require('path');
 
 const arg = (n, d) => { const a = process.argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : d; };
 const DRY = process.argv.includes('--dry');
-const COMBOS_DIR = path.resolve(arg('combos', path.join(__dirname, '..', 'logs', 'benchmark', 'combos')));
-const OUT_DIR = path.dirname(COMBOS_DIR); // logs/benchmark — tempat funnel*.jsonl agregat
+const COMBOS_DIR = path.resolve(arg('combos', path.join(__dirname, '..', 'logs', 'benchmark_l1', 'combos')));
+const OUT_DIR = path.dirname(COMBOS_DIR); // logs/benchmark_l1 — tempat funnel*.jsonl agregat
 
 function firstNum(...vals) {
   for (const v of vals) { if (v != null && v !== '' && !Number.isNaN(Number(v))) return Number(v); }
@@ -146,7 +146,7 @@ let funnelComboFilled = 0, funnelComboRows = 0;
 const fld = { logisticsCostSL: 0, logisticsCostCRF: 0, totalCapexUsd: 0, totalOpexUsd: 0, annualizedCostUsd: 0 };
 const stillNull = { logisticsCostSL: 0, logisticsCostCRF: 0, totalCapexUsd: 0, totalOpexUsd: 0, annualizedCostUsd: 0 };
 let l1Rows = 0, l1SlFixed = 0, funnelSlFixed = 0;
-const globalByUid = new Map(); // runUid → biaya L2 (utk tambal funnel agregat di logs/benchmark)
+const globalByUid = new Map(); // runUid → biaya L2 (utk tambal funnel agregat di logs/benchmark_l1)
 const globalSlByUid = new Map(); // runUid → {sl,avail,target} (utk migrasi SL funnel agregat)
 
 for (const name of dirs) {
@@ -217,7 +217,7 @@ for (const name of dirs) {
   if (touched) combosTouched++;
 }
 
-// funnel agregat di logs/benchmark/ (dibaca duluan oleh benchmarkReport.js) — tambal via runUid.
+// funnel agregat di logs/benchmark_l1/ (dibaca duluan oleh benchmarkReport.js) — tambal via runUid.
 let aggReport = [];
 if (fs.existsSync(OUT_DIR)) {
   for (const fn of fs.readdirSync(OUT_DIR)) {

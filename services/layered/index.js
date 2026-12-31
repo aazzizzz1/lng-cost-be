@@ -43,10 +43,10 @@ function normLayer2(b = {}) {
   // Batas VWRM sub-engine: bawaan Rev.06 (profil P1–P6 dari Lpp); mode LEGACY = tabel kelas ukuran lama.
   const vwrmPolicy = require('./tom/layer2Operability').normalizeVwrmPolicy(b.vwrmOptions);
   const l1Params = { filling_pct: Number(b.l1Params?.filling_pct) || undefined, unpumpable_pct: b.l1Params?.unpumpable_pct != null ? Number(b.l1Params.unpumpable_pct) : undefined };
-  const layer2InitialFillPct = Number(b.layer2InitialFillPct) > 0 && Number(b.layer2InitialFillPct) <= 1 ? Number(b.layer2InitialFillPct) : undefined;
+  const layer2InitialFillPct = b.layer2InitialFillPct != null && Number(b.layer2InitialFillPct) >= 0 && Number(b.layer2InitialFillPct) <= 1 ? Number(b.layer2InitialFillPct) : undefined;
   return { serviceLevelTarget: sl, horizonDays, tomOptions, pairCompatibility, vwrmPolicy, l1Params, layer2InitialFillPct };
 }
-const layer2Key = (o) => JSON.stringify([o.serviceLevelTarget, o.horizonDays, o.tomOptions, o.pairCompatibility || null, o.vwrmPolicy || null, o.l1Params || null, o.layer2InitialFillPct || null]);
+const layer2Key = (o) => JSON.stringify([o.serviceLevelTarget, o.horizonDays, o.tomOptions, o.pairCompatibility || null, o.vwrmPolicy || null, o.l1Params || null, o.layer2InitialFillPct ?? null]);
 
 const runs = new LruCache('runs', 20);
 const BASELINE_DIR = path.join(__dirname, '../../data/layered/baselines');

@@ -67,7 +67,7 @@ async function main() {
   const file = process.argv[2];
   if (!file) { console.error('Pakai: node scripts/layer2ExcelValidate.js <workbook.xlsx | input.json>'); process.exit(1); }
   const data = file.toLowerCase().endsWith('.json') ? JSON.parse(fs.readFileSync(file, 'utf8')) : await readXlsx(file);
-  const { meta, sim } = run(data.input, data.weather);
+  const { meta, sim } = await run(data.input, data.weather);
   const base = file.replace(/\.(xlsx|json)$/i, '');
   fs.writeFileSync(`${base}_hasil_kode.tsv`, toTsv(meta, sim));
   fs.writeFileSync(`${base}_hasil_kode.json`, JSON.stringify({ meta, kpi: { serviceLevel: sim.serviceLevel, fillRate: sim.fillRate, vesselAvailability: sim.vesselAvailability, trips: sim.trips }, timeBudgetH: sim.timeBudgetH, vwrm: sim.vwrm, tom: sim.tom, sites: sim.sites.map((s) => ({ ...s, daily: undefined })), tomCalls: sim.tomCalls.map((c) => ({ ...c, milestones: undefined, envSeries: undefined })), vwrmLegs: sim.vwrmLegs }, null, 1));

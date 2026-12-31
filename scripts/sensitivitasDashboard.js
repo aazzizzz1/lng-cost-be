@@ -1,15 +1,15 @@
 'use strict';
 /**
- * Dashboard sensitivitas gaya Layer 1 di atas hasil sweep Layer 2 — per PAKET (v1/v2).
- * 1) salin logs/benchmark/results_l2_<ver>.jsonl → "<SENS_ROOT>/data/results_l2<ver>.jsonl"
+ * Dashboard sensitivitas gaya Layer 1 di atas hasil sweep Layer 2 — per PAKET sweep (default 'tangguh').
+ * 1) salin logs/benchmark_l1/results_l2_<ver>.jsonl → "<SENS_ROOT>/data/results_l2<ver>.jsonl"
  * 2) jalankan generator Python (ADA DI REPO: scripts/sensitivitas/) 04_analyze_results.py lalu
  *    05_build_charts_and_dashboard.py (--version l2<ver>), dgn env SENS_ROOT = folder kerja.
  *
  * Skrip Python ikut git (scripts/sensitivitas/). DEFAULT folder kerja (data/, output/, config/, .env)
  * = DI DALAM repo: scripts/sensitivitas/ (self-contained; data & output di-gitignore). Override via env
- * SENS_ROOT bila mau pakai folder lain (mis. "Sensitivitas Layer 1" eksternal lama).
+ * SENS_ROOT bila mau pakai folder lain (mis. "Sensitivitas Layer 1" lama; TIDAK wajib ada).
  * Output: "<SENS_ROOT>/output/Dashboard_Sensitivitas_Interaktif_l2<ver>.html" + charts_png_l2<ver>/ dst.
- * Pemakaian: node scripts/sensitivitasDashboard.js --version=v1   (atau v2)
+ * Pemakaian: node scripts/sensitivitasDashboard.js --version=tangguh
  * Prasyarat: Python 3 + lib (pandas numpy matplotlib scipy scikit-learn openpyxl pillow).
  */
 const fs = require('fs');
@@ -17,12 +17,11 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const arg = (n, d) => { const a = process.argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : d; };
-const VER = (arg('version', 'v2') || 'v2').toLowerCase();
-const TAG = `l2${VER}`; // tag versi untuk generator Python L1 (hindari tabrakan dgn v1/v2 asli L1)
+const VER = (arg('version', 'tangguh') || 'tangguh').toLowerCase();
+const TAG = `l2${VER}`; // tag versi untuk generator Python (hindari tabrakan dengan v1/v2 asli Layer 1)
 
-// Folder hasil sweep. DEFAULT logs/benchmark; override via --out= agar bisa baca folder run terpisah
-// (mis. --out=logs/benchmark_l1 untuk paket persis-L1 tanpa menyentuh hasil p2p per-node lama).
-const OUT = path.resolve(arg('out', path.join(__dirname, '..', 'logs', 'benchmark')));
+// Folder hasil sweep. DEFAULT logs/benchmark_l1; override via --out= untuk folder run lain.
+const OUT = path.resolve(arg('out', path.join(__dirname, '..', 'logs', 'benchmark_l1')));
 const SRC_JSONL = path.join(OUT, `results_l2_${VER}.jsonl`);
 // Skrip Python versi-terkontrol ADA DI REPO (ikut git push/pull), bukan di folder kerja eksternal.
 const PY_SCRIPTS_DIR = path.join(__dirname, 'sensitivitas');
@@ -82,6 +81,11 @@ function runPy(script, label) {
   if (r.error) die(`Gagal menjalankan Python (${r.error.message}). Set env PYTHON ke interpreter yang benar, atau jalankan manual.`);
   if (r.status !== 0) die(`${script} keluar dengan kode ${r.status}.`);
 }
+
+// Laporan Layer 1 vs Layer 2 (Winner Matrix, grafik, uji hipotesis) → tab 7 dashboard, satu folder dengan dashboard-nya.
+const L1L2 = path.join(SENS_DIR, 'output', `Laporan_Layer1_vs_Layer2_${TAG}.html`);
+const rep = spawnSync(process.execPath, [path.join(__dirname, 'benchmarkReport.js'), `--out=${OUT}`, `--docs=${L1L2}`], { stdio: 'inherit' });
+if (rep.status !== 0) die('benchmarkReport.js gagal membuat laporan Layer 1 vs Layer 2.');
 
 runPy('04_analyze_results.py', '2/3');
 runPy('05_build_charts_and_dashboard.py', '3/3');

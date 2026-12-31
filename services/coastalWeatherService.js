@@ -145,11 +145,14 @@ function loadExtremesData() {
  * Mencari sel cuaca Copernicus 39k terdekat dalam hitungan < 0.1 ms (O(1))
  */
 function findNearestCell(lat, lon) {
+  const normLon = _normLon180(lon);
+  if (!isWithinSeaWeatherBounds(lat, normLon)) return null;
+
   load39kDataset();
   if (!_cached39kData || !_spatialIndex) return null;
 
   const cLat = Math.round(lat * 5);
-  const cLon = Math.round(lon * 5);
+  const cLon = Math.round(normLon * 5);
   const coords = _cached39kData.coords;
 
   let bestIdx = -1;
@@ -164,7 +167,7 @@ function findNearestCell(lat, lon) {
         const idx = _spatialIndex.get(k);
         if (idx !== undefined) {
           const pt = coords[idx];
-          const dKm = haversineDistanceKm(lat, lon, pt[0], pt[1]);
+          const dKm = haversineDistanceKm(lat, normLon, pt[0], pt[1]);
           if (dKm < minKm) {
             minKm = dKm;
             bestIdx = idx;
@@ -175,16 +178,20 @@ function findNearestCell(lat, lon) {
     if (bestIdx !== -1 && r >= 1) break;
   }
 
-  // Fallback scan jika berada di luar radius ring
+  // Fallback scan khusus di dalam cakupan Asia Tenggara saja
   if (bestIdx === -1) {
     for (let i = 0; i < coords.length; i++) {
       const pt = coords[i];
-      const dKm = haversineDistanceKm(lat, lon, pt[0], pt[1]);
+      const dKm = haversineDistanceKm(lat, normLon, pt[0], pt[1]);
       if (dKm < minKm) {
         minKm = dKm;
         bestIdx = i;
       }
     }
+  }
+
+  if (bestIdx === -1 || minKm > SEA_WEATHER_BOUNDS.maxNearestKm) {
+    return null;
   }
 
   return { index: bestIdx, distanceKm: minKm, coords: coords[bestIdx] };
@@ -285,14 +292,18 @@ function resolveCoastalWeatherSite(latOrOptions, lonArg, timeHorizonArg, analysi
 
   const nearest = findNearestCell(lat, lon);
   if (!nearest || nearest.index === -1) {
+    const outOfCoverage = !isWithinSeaWeatherBounds(lat, lon);
     return {
-      siteWeatherEnabled: true,
-      siteKey: 'SITE_2',
-      siteCondition: 'MILD',
-      waveHeightM: 0.5,
-      windSpeedKnots: 10,
-      windSpeedMs: 5.14,
-      description: 'Titik sel tidak ditemukan: Fallback Site 2 / MILD',
+      siteWeatherEnabled: false,
+      outOfSeaCoverage: true,
+      siteKey: 'BASE',
+      siteCondition: outOfCoverage ? 'No Site (Non-ASEAN)' : 'No Site',
+      waveHeightM: 0,
+      windSpeedKnots: 0,
+      windSpeedMs: 0,
+      description: outOfCoverage
+        ? 'Di luar cakupan cuaca Asia Tenggara (Copernicus 39k): Site Condition non-aktif (BASE)'
+        : 'Titik di luar radius sel Copernicus (> 150 km): Site Condition non-aktif (BASE)',
       nearestPoint: null,
       distanceKm: null,
     };

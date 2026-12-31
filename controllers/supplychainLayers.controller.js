@@ -4,6 +4,7 @@ const { runLayers } = require('../services/supplychainLayers');
 const { createJob, runWithProgressJob, completeJob, failJob } = require('../services/runProgressService');
 const S = require('../services/layered/siteData');
 const layerResultStore = require('../services/layered/layerResultStore');
+const WRS = require('../services/layered/weatherRouteStore');
 
 const sendError = (res, e) => {
   console.error('[supplychain-layers]', e);
@@ -34,9 +35,13 @@ const handle = (fn) => async (req, res) => {
 // Hasil run hanya hidup di memori proses: simpan ke file agar UI dapat memuat ulang hasil Layer 2/3, bukan run engine
 // Layer 1. Dilakukan di sini (bukan di runLayers) supaya skrip benchmark tidak menggusur hasil milik UI.
 const runAndSave = async (n, body) => {
-  const result = await runLayers(n, body);
+  const result = await runLayers(n, body, { persistRoutes: true });
   if (n < 2) return result;
-  try { await layerResultStore.save(result); return { ...result, saved: true }; }
+  try {
+    const evicted = await layerResultStore.save(result);
+    await WRS.removeRuns(require('../config/db'), evicted).catch((e) => console.warn(`[Layer ${n}] rute run lama tidak terhapus: ${e.message}`));
+    return { ...result, saved: true };
+  }
   catch (e) { console.warn(`[Layer ${n}] hasil tidak tersimpan: ${e.message}`); return { ...result, saved: false }; }
 };
 
@@ -311,7 +316,13 @@ exports.layer2Playback = async (req, res) => {
     const all = id ? L2LOG.playbacks(id) : null;
     if (!all) return res.status(404).json({ error: 'Playback Layer 2 tidak ditemukan untuk run ini — jalankan ulang Layer 2' });
     if (!req.query.vessel) return res.json({ runId: id, vessels: Object.values(all).map((e) => ({ vessel: e.vessel, status: e.status, serviceLevel: e.serviceLevel, selected: !!e.selected })) });
-    const pb = require('../services/layered/tom/layer2Operability').horizonPlaybackOf(all[req.query.vessel]);
+    let entry = Object.hasOwn(all, req.query.vessel) ? all[req.query.vessel] : null;
+    if (entry?.routesInDb) {
+      const prisma = require('../config/db');
+      const of = (scenario, playback) => WRS.attachVoyages(prisma, { runId: id, scenario, vessel: entry.vessel, playback });
+      entry = { ...entry, playback: await of('nominal', entry.playback), stress: entry.stress ? { ...entry.stress, playback: await of('stress', entry.stress.playback) } : null };
+    }
+    const pb = require('../services/layered/tom/layer2Operability').horizonPlaybackOf(entry);
     if (!pb) return res.status(404).json({ error: `Playback kapal ${req.query.vessel} tidak ada di run ini` });
     res.json(pb);
   } catch (e) { sendError(res, e); }

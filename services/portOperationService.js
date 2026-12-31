@@ -407,11 +407,9 @@ function solveVoyageScheduleAndPortOperations({
   const termFixedNonCargo = termBaseDurations.non_cargo_hours;
   const termRampOverhead = termBaseDurations.ramp_overhead_hours;
 
-  // Evaluasi Risk Factors bila ada
+  // Evaluasi Risk Factors bila ada (Selaras Excel Kalibrasi Simulasi Plus Risk [U5]/[U6]: Muat = II.2 P2, Bongkar = II.5 P2)
   const riskLoadFactor = (getRiskImpact && riskDB) ? (getRiskImpact(riskDB, 'P2_Durasi', 'II.2') || 0) : 0;
-  const riskUnloadFactor = (getRiskImpact && riskDB) ? (
-    (getRiskImpact(riskDB, 'P2_Durasi', 'II.5') || 0) + (getRiskImpact(riskDB, 'P2_Durasi', 'II.4') || 0)
-  ) : 0;
+  const riskUnloadFactor = (getRiskImpact && riskDB) ? (getRiskImpact(riskDB, 'P2_Durasi', 'II.5') || 0) : 0;
 
   const portCallsBreakdown = [];
 

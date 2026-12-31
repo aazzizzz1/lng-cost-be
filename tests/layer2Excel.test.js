@@ -36,7 +36,7 @@ test('Layer 2 → snapshot per kapal → workbook Excel berisi rumus simulasi + 
   log.finish();
   assert.ok(op.results[0].excelAvailable, 'kapal punya snapshot Excel');
   assert.deepStrictEqual(X.listLayer2Excel('uji-excel').vessels, ['Small LNGC']);
-  const out = X.generateLayer2Excel('uji-excel', 'Small LNGC');
+  const out = await X.generateLayer2Excel('uji-excel', 'Small LNGC');
   assert.ok(out && out.buffer.slice(0, 2).toString() === 'PK');
   const wbXml = unzipEntry(out.buffer, 'xl/workbook.xml');
   for (const s of ['Input', 'Cuaca_3jam', 'Grid', 'Sim', 'TOM_Kunjungan', 'VWRM_Leg', 'KPI', 'Hasil_Kode', 'Pembanding']) assert.ok(wbXml.includes(`name="${s}"`), `sheet ${s}`);
@@ -45,7 +45,7 @@ test('Layer 2 → snapshot per kapal → workbook Excel berisi rumus simulasi + 
   assert.ok(/<f t="shared" ref="[A-Z]+5:[A-Z]+\d+" si="\d+">/.test(sim), 'trace Sim memakai rumus bersama');
   const hk = unzipEntry(out.buffer, 'xl/worksheets/sheet11.xml');
   assert.ok(hk.includes('service_level'), 'Hasil_Kode terisi');
-  assert.strictEqual(X.generateLayer2Excel('tidak-ada'), null);
+  assert.strictEqual(await X.generateLayer2Excel('tidak-ada'), null);
   // Protected View tidak menghitung rumus: KPI punya nilai cache (hasil kode) + petunjuk Enable Editing
   const kpi = unzipEntry(out.buffer, 'xl/worksheets/sheet10.xml');
   assert.ok(/<f>[^<]+<\/f><v>/.test(kpi), 'sel KPI punya nilai cache');

@@ -404,7 +404,8 @@ function simulateInventory({ stop, tank, dailyM3, cargoM3, intervalDays, delaysD
 function inventoryBalance({ stop, tank, dailyM3, intervalDays, bor, arrivals, horizonDays = 365, fillPct = 0.98, heelPct = 0.05, initialPct = fillPct }) {
   const H = Math.max(1, Math.round(horizonDays));
   const usable = tank * fillPct, heel = tank * heelPct, safety = heel;
-  let inv = tank * Math.min(initialPct, fillPct), minInv = inv, sum = 0, stockoutDays = 0, belowSafety = 0, delivered = 0, unmet = 0, spill = 0;
+  let inv = tank * Math.min(initialPct, fillPct), minInv = inv, sum = 0, stockoutDays = 0, belowSafety = 0, delivered = 0, unmet = 0, spill = 0, commissioningUnmet = 0;
+  let commissioned = inv > heel;
   const dailySeries = [];
   for (let day = 0; day < H; day++) {
     const openingM3 = inv;
@@ -412,18 +413,24 @@ function inventoryBalance({ stop, tank, dailyM3, intervalDays, bor, arrivals, ho
     const acceptedM3 = Math.min(offeredM3, Math.max(0, usable - inv));
     const refusedM3 = offeredM3 - acceptedM3;
     spill += refusedM3; inv += acceptedM3; delivered += acceptedM3;
+    if (inv > heel) commissioned = true;
     const boilOffM3 = inv * bor;
     inv *= 1 - bor;
     const need = dailyM3, take = Math.min(Math.max(0, inv - heel), need);
-    inv -= take; unmet += need - take;
-    if (take < need - 1e-9) stockoutDays++;
-    if (inv <= safety + 1e-6) belowSafety++;
+    inv -= take;
+    // Startup: sebelum kargo pertama = commissioning, mengurangi service level tetapi bukan stockout dan tidak kena penalti
+    if (!commissioned) commissioningUnmet += need;
+    else {
+      unmet += need - take;
+      if (take < need - 1e-9) stockoutDays++;
+      if (inv <= safety + 1e-6) belowSafety++;
+    }
     minInv = Math.min(minInv, inv); sum += inv;
     dailySeries.push({ day, openingM3, offeredM3, acceptedM3, refusedM3, boilOffM3, demandM3: need, suppliedM3: take, unmetM3: need - take, closingM3: inv });
   }
   return {
     stopId: stop.id, stop: stop.name, horizonDays: H, tankM3: Math.round(tank), minInventoryM3: Math.round(minInv), avgInventoryM3: Math.round(sum / H), utilisationAvg: +(sum / H / tank).toFixed(3),
-    stockoutDays, daysBelowSafety: belowSafety, serviceLevel: +(1 - unmet / Math.max(1e-9, dailyM3 * H)).toFixed(4), availability: +(1 - stockoutDays / H).toFixed(4), unmetM3: Math.round(unmet), deliveredM3: Math.round(delivered), refusedM3: Math.round(spill), intervalDays: +intervalDays.toFixed(2),
+    stockoutDays, daysBelowSafety: belowSafety, serviceLevel: +(1 - (unmet + commissioningUnmet) / Math.max(1e-9, dailyM3 * H)).toFixed(4), availability: +(1 - stockoutDays / H).toFixed(4), unmetM3: Math.round(unmet), commissioningUnmetM3: Math.round(commissioningUnmet), deliveredM3: Math.round(delivered), refusedM3: Math.round(spill), intervalDays: +intervalDays.toFixed(2),
     capacityExactM3: tank, dailyDemandM3: dailyM3, dailySeries, fillPct, heelPct, initialPct: Math.min(initialPct, fillPct),
   };
 }
@@ -758,7 +765,7 @@ async function runLayer2(ctx) {
         const lp = ctx.l1Params || {};
         const fillPct = Number(lp.filling_pct) > 0 && Number(lp.filling_pct) <= 1 ? Number(lp.filling_pct) : 0.98;
         const heelPct = Number(lp.unpumpable_pct) >= 0 && Number(lp.unpumpable_pct) < 1 ? Number(lp.unpumpable_pct) : 0.05;
-        const initialPct = Number(ctx.layer2InitialFillPct) > 0 ? Number(ctx.layer2InitialFillPct) : fillPct;
+        const initialPct = ctx.layer2InitialFillPct ?? fillPct;
         invRows.push(simulateInventory({ stop, tank: t.storageM3, dailyM3: daily, cargoM3: Math.min(v.capacityM3 * (fillPct - heelPct), daily * interval), intervalDays: interval, delaysDays: deliveryDelaysByStop.get(stop.id) || [], rng, horizonDays, fillPct, heelPct, initialPct }));
       }
       const penalty = invRows.reduce((s, r) => s + r.unmetM3 * mmbtuPerM3 * STOCKOUT_PENALTY_USD_PER_MMBTU, 0);

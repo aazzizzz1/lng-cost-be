@@ -9,6 +9,8 @@ const {
   getJobSnapshot,
 } = require('../services/runProgressService');
 const { saveByRunKey, withPrismaRetry } = require('../utils/prismaSaveHelper');
+const { LAYER1_ONLY } = require('../services/layered/weatherRouteStore'); // rute 3 jam Layer 2 bukan rute nominal
+const { BATNAS_BOUNDS, isWithinBatnasBounds } = require('../services/bathymetryService');
 const { buildScenarioRecordFromBody } = require('./supplychainScenario.controller');
 const {
   compactResultsForStorage,
@@ -136,43 +138,14 @@ async function markCheckpointFailed(runKey, err) {
 /**
  * Resolve horizon days consistently from demandTimeSeries date bounds, timeHorizon {startDate, endDate},
  * numeric horizonDays/charter_days, or fallback 365.
+ * D01: Menghapus +1 saat rentang berujung di 00:00 (2028-01-01 s/d 2029-01-01 = 366 hari tepat).
  */
 function resolveHorizonDaysFromRequest(body = {}, params = {}) {
-  const ts = body?.demandTimeSeries || params?.demandTimeSeries;
-  if (Array.isArray(ts) && ts.length > 0) {
-    const rawDates = ts
-      .map(r => r?.date || r?.['Tanggal'] || (r?.['Timestamp'] ? String(r['Timestamp']).split(' ')[0] : null))
-      .filter(d => d && typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d))
-      .sort();
-    if (rawDates.length > 0) {
-      const minD = new Date(rawDates[0]);
-      const maxD = new Date(rawDates[rawDates.length - 1]);
-      if (!isNaN(minD.getTime()) && !isNaN(maxD.getTime()) && maxD >= minD) {
-        const diffDays = Math.round((maxD.getTime() - minD.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-        if (diffDays > 0) return diffDays;
-      }
-    }
-  }
-  const th = body?.timeHorizon || params?.timeHorizon;
-  if (th && typeof th === 'object' && th.startDate && th.endDate) {
-    const sDate = new Date(th.startDate);
-    const eDate = new Date(th.endDate);
-    if (!isNaN(sDate.getTime()) && !isNaN(eDate.getTime()) && eDate >= sDate) {
-      return Math.max(1, Math.round((eDate.getTime() - sDate.getTime()) / (1000 * 60 * 60 * 24)) + 1);
-    }
-  }
-  const numCandidate = Number(
-    (typeof th === 'number' || typeof th === 'string' ? th : null) ??
-    params?.charter_days ??
-    params?.time_horizon ??
-    body?.horizonDays ??
-    params?.horizonDays ??
-    365
-  );
-  return Number.isFinite(numCandidate) && numCandidate > 0 ? numCandidate : 365;
+  return resolveHorizonMeta({ ...(body || {}), params }, params).effectiveHorizonDays;
 }
 
 const {
+  ENGINE_VERSION,
   runSupplyChainModel,
   runTwoVesselProbabilityModel,
   buildRiskDB,
@@ -191,7 +164,11 @@ const {
   // NEW: helpers
   runSensitivityAnalysis,
   hitungBiayaPelabuhan,
+  resolveEngineLngContext,
+  resolveHorizonMeta,
+  resolveCalendarYearDays,
 } = require('../engine/supplychainEngine');
+const { LAYER1_DEFAULT_PRICES } = require('../utils/lngEnergyHelper');
 const {
   evaluateAllReferenceCases,
   getTankStorageCapex,
@@ -402,6 +379,7 @@ async function getByKey(req, res) {
 
     return res.json({
       runKey,
+      engineVersion: cached.topResult?.engineVersion || ENGINE_VERSION,
       cached: true,
       method: cachedMethod,
       numVessels: cachedNumVessels,
@@ -825,25 +803,29 @@ async function executeRunUnified(req, res) {
       console.log(`   • Time Horizon: ${params.timeHorizon.startDate} s/d ${params.timeHorizon.endDate}`);
     }
 
-    // Detail Transparan Konversi Laju Demand
-    const hvAudit = Number(params?.heating_value) || 1050;
+    // Detail Transparan Konversi Laju Demand (D02 dinamis sesuai terminal)
+    const ctrlLngCtx = resolveEngineLngContext(lngProperties?.[terminals[0]] || lngProperties, params, terminals[0]);
+    const hvAudit = (params?.heating_value != null && Number(params.heating_value) > 0)
+      ? Number(params.heating_value)
+      : ctrlLngCtx.ghvBtuScf;
+    const edAudit = ctrlLngCtx.mmbtuPerM3;
     const totDemandMmscfdAudit = (typeof demand === 'object' && demand !== null)
       ? Object.values(demand).reduce((a, b) => a + Number(b || 0), 0)
       : 0;
     const totDemandBbtudAudit = (totDemandMmscfdAudit * hvAudit) / 1000;
-    const totDemandM3DayAudit = (totDemandBbtudAudit * 1000) / 24.04;
+    const totDemandM3DayAudit = edAudit > 0 ? ((totDemandBbtudAudit * 1000) / edAudit) : 0;
     const totDemandM3_3HAudit = totDemandM3DayAudit / 8;
-    console.log(`   • Laju Kebutuhan Gas & Konversi LNG Cair:`);
+    console.log(`   • Laju Kebutuhan Gas & Konversi LNG Cair (${ctrlLngCtx.energyFactors.terminalName}):`);
     console.log(`     - Gas Alam Pembangkit : ${totDemandMmscfdAudit.toFixed(2)} MMSCFD (~${(totDemandMmscfdAudit / 8).toFixed(2)} MMSC / 3-Jam)`);
-    console.log(`     - Kandungan Energi    : ${totDemandBbtudAudit.toFixed(2)} BBTUD (Gross Heating Value = ${hvAudit} BTU/SCF)`);
+    console.log(`     - Kandungan Energi    : ${totDemandBbtudAudit.toFixed(2)} BBTUD (Gross Heating Value = ${hvAudit.toFixed(2)} BTU/SCF)`);
     console.log(`     - Volume Cairan LNG   : ${totDemandM3DayAudit.toFixed(1)} m³/hari (~${totDemandM3_3HAudit.toFixed(1)} m³ / 3-Jam)`);
-    console.log(`     - Formula Perhitungan : V_LNG (m³/3-jam) = (MMSC/3-Jam × GHV BTU/SCF) / 24.04 MMBTU/m³`);
+    console.log(`     - Formula Perhitungan : V_LNG (m³/3-jam) = (MMSC/3-Jam × GHV BTU/SCF) / ${edAudit.toFixed(4)} MMBTU/m³`);
     console.log(`${'─'.repeat(80)}`);
 
     // ======================
     // 1. Cek CACHE
     // ======================
-    const isForceRerun = Boolean(req?.body?.forceRerun || req?.body?.refresh || req?.query?.fresh);
+    const isForceRerun = Boolean(req?.body?.forceRerun || req?.body?.forceRecompute || req?.body?.refresh || req?.query?.fresh);
     const cached = isForceRerun
       ? null
       : await withPrismaRetry(() => prisma.supplyChainRun.findUnique({ where: { runKey } }), { label: 'supplyChainRun.findUnique' });
@@ -888,6 +870,7 @@ async function executeRunUnified(req, res) {
       return res.json({
         runKey,
         cached: true,
+        engineVersion: cached.topResult?.engineVersion || ENGINE_VERSION,
         method: cachedMethod,
         numVessels: cachedNumVessels,
         mode: cachedNumVessels > 1 ? 'multi-vessel' : 'single',
@@ -975,6 +958,15 @@ async function executeRunUnified(req, res) {
 
     const inflationFactor = Math.pow(1 + params.inflation_rate, params.analysis_year - baseYear);
     const terminal = terminals[0];
+    // W01: Resolve weatherEnabled BEFORE building riskDB agar R22 otomatis dikecualikan bila Holtrop ON
+    const isHoltropWeatherActive = Boolean(req.body.weatherEnabled ?? params.weatherEnabled ?? params.weather_enabled ?? (typeof req.body.weatherTimestamp === 'string'));
+    params.weather_enabled = isHoltropWeatherActive;
+    params.weatherEnabled = isHoltropWeatherActive;
+    // E04: Harga default resmi Layer 1 (LNG = 656 USD/ton, MDO = 1.198 USD/ton)
+    if (!(Number(params.harga_bbm) > 0)) params.harga_bbm = LAYER1_DEFAULT_PRICES.mdoUsdPerTon;
+    if (!(Number(params.harga_lng) > 0)) params.harga_lng = LAYER1_DEFAULT_PRICES.lngUsdPerTon;
+    if (!params.harga_lng_unit && !params.hargaLngUnit) params.harga_lng_unit = LAYER1_DEFAULT_PRICES.lngPriceUnit;
+
     const hasRisk = Boolean(
       risk && (
         (Array.isArray(risk.selectedCodes) && risk.selectedCodes.length > 0) ||
@@ -982,15 +974,22 @@ async function executeRunUnified(req, res) {
         (Array.isArray(risk) && risk.length > 0)
       )
     );
-    const riskDB = hasRisk ? buildRiskDB(risk, riskRows) : null;
+    const riskDB = hasRisk ? buildRiskDB(risk, riskRows, { weatherEnabled: isHoltropWeatherActive }) : null;
+    if (hasRisk && isHoltropWeatherActive) {
+      console.log('[Proteksi Cuaca W01] Holtrop Speed Loss aktif -> R22 dikecualikan otomatis dari Risk Matrix untuk mencegah double-penalty cuaca.');
+    }
 
     // Hitung peak demand per lokasi jika time-series demand tersedia
     const peakDemandMmscfdMap = {};
     if (Array.isArray(req.body.demandTimeSeries) && req.body.demandTimeSeries.length > 0) {
       for (const row of req.body.demandTimeSeries) {
         const loc = row['Nama Lokasi Penerima'] || row.location || row.targetLoc;
-        const dVal = Number(row['Demand (MMSCFD)'] ?? row.demand ?? 0);
-        if (loc && !isNaN(dVal)) {
+        let dVal = Number(row['Demand (MMSCFD)'] ?? row.demand ?? NaN);
+        if (!Number.isFinite(dVal) || dVal <= 0) {
+          const raw3h = Number(row['Demand (MMSC / 3-Jam)'] ?? row['Demand (MMSCF / 3-Jam)'] ?? NaN);
+          if (Number.isFinite(raw3h) && raw3h > 0) dVal = raw3h * 8;
+        }
+        if (loc && Number.isFinite(dVal) && dVal > 0) {
           if (!peakDemandMmscfdMap[loc] || dVal > peakDemandMmscfdMap[loc]) {
             peakDemandMmscfdMap[loc] = dVal;
           }
@@ -998,22 +997,43 @@ async function executeRunUnified(req, res) {
       }
     }
     if (req.body.demandPeak && typeof req.body.demandPeak === 'object') {
-      Object.assign(peakDemandMmscfdMap, req.body.demandPeak);
+      for (const [k, v] of Object.entries(req.body.demandPeak)) {
+        const nv = Number(v);
+        if (Number.isFinite(nv) && nv > 0) peakDemandMmscfdMap[k] = nv;
+      }
     }
     if (params.demandPeak && typeof params.demandPeak === 'object') {
-      Object.assign(peakDemandMmscfdMap, params.demandPeak);
+      for (const [k, v] of Object.entries(params.demandPeak)) {
+        const nv = Number(v);
+        if (Number.isFinite(nv) && nv > 0) peakDemandMmscfdMap[k] = nv;
+      }
     }
     params.demandPeak = peakDemandMmscfdMap;
+    const rawInitModeCtrl = String(req.body.initial_inventory_mode || params.initial_inventory_mode || 'startup').trim().toLowerCase();
+    const isSteadyCtrl = rawInitModeCtrl === 'steady_state' || rawInitModeCtrl === 'steady-state' || rawInitModeCtrl === 'steady' || rawInitModeCtrl === 'steady_state_pct';
+    params.initial_inventory_mode = isSteadyCtrl ? 'steady_state' : 'startup';
+    const rawInitPctCtrl = req.body.initial_tank_pct ?? params.initial_tank_pct;
+    params.initial_tank_pct = isSteadyCtrl
+      ? (rawInitPctCtrl != null && rawInitPctCtrl !== '' && Number.isFinite(Number(rawInitPctCtrl)) ? Number(rawInitPctCtrl) : 50)
+      : 0;
+    params.fuelEngineVersion = params.fuelEngineVersion || 'BBM Engine V2';
+    params.searchSpacePolicy = params.searchSpacePolicy || 'Best-Found Feasible Solution (Beam Search + Exact Held-Karp TSP)';
     // A 3-hour forecast timestamp (Layer 2 weather re-run / 3-hour Copernicus grid in PostgreSQL) also switches weather on.
     const weatherTimestamp = typeof req.body.weatherTimestamp === 'string' && req.body.weatherEnabled !== false ? req.body.weatherTimestamp : null;
     params.weather_enabled = Boolean(req.body.weatherEnabled ?? params.weatherEnabled ?? weatherTimestamp);
     params.weatherEnabled = params.weather_enabled;
     params.siteWeatherEnabled = Boolean(req.body.siteWeatherEnabled ?? params.siteWeatherEnabled ?? true);
+    if (req.body.outerChannelHs !== undefined || params.outerChannelHs !== undefined) {
+      const rawOuterHs = parseFloat(req.body.outerChannelHs ?? params.outerChannelHs);
+      params.outerChannelHs = Number.isFinite(rawOuterHs) ? Math.max(0, Math.min(15, rawOuterHs)) : 1.5;
+    } else if (params.siteWeatherEnabled === false) {
+      params.outerChannelHs = 1.5;
+    }
     if (req.body.pipeDiameterOffshore !== undefined) params.pipeDiameterOffshore = req.body.pipeDiameterOffshore;
     if (req.body.pipeDiameterOnshore !== undefined) params.pipeDiameterOnshore = req.body.pipeDiameterOnshore;
     if (req.body.pipeDiameterByLoc !== undefined) params.pipeDiameterByLoc = req.body.pipeDiameterByLoc;
-    params.bottomTypeInner = req.body.bottomTypeInner || 'mud';
-    params.bottomTypeOuter = req.body.bottomTypeOuter || 'mud';
+    params.bottomTypeInner = req.body.bottomTypeInner || params.bottomTypeInner || 'mud';
+    params.bottomTypeOuter = req.body.bottomTypeOuter || params.bottomTypeOuter || 'mud';
     if (req.body.bottomTypeByLoc !== undefined) params.bottomTypeByLoc = req.body.bottomTypeByLoc;
     params.bathyEngine = req.body.bathyEngine || params.bathyEngine || 'gebco';
     params.maxJettyM = req.body.maxJettyM !== undefined ? (parseFloat(req.body.maxJettyM) || 0) : (params.maxJettyM ?? 0);
@@ -1026,6 +1046,24 @@ async function executeRunUnified(req, res) {
     params.base_year = baseYear;
     if (rawGeo) params.geo = rawGeo;
     params.timeHorizon = timeHorizon || req.body.timeHorizon || params.timeHorizon || undefined;
+    if (Array.isArray(demandTimeSeries) && demandTimeSeries.length > 0) {
+      params.demandTimeSeries = demandTimeSeries;
+    }
+    const horizonMeta = resolveHorizonMeta({
+      demandTimeSeries,
+      timeHorizon: params.timeHorizon,
+      horizonDays: req.body.horizonDays ?? params.horizonDays,
+      params,
+    });
+    params.rawHorizonDays = horizonMeta.rawInputDays;
+    params.calendarYearDays = horizonMeta.calendarYearDays;
+    params.isSubAnnual = horizonMeta.isSubAnnual;
+    params.effectiveHorizonDays = horizonMeta.effectiveHorizonDays;
+    params.repetitionFactor = horizonMeta.repetitionFactor;
+    params.horizonDays = horizonMeta.effectiveHorizonDays;
+    if (horizonMeta.isSubAnnual) {
+      console.log(`[Horizon D05 & I03] Input ${horizonMeta.rawInputDays} hari (< ${horizonMeta.calendarYearDays} hari) -> direpetisi otomatis menjadi ${horizonMeta.effectiveHorizonDays} hari (faktor ${horizonMeta.repetitionFactor.toFixed(3)}x) untuk output tahunan konsisten.`);
+    }
 
     // Resolusi Cuaca Pesisir Maritim Dinamis (Nearest Point & Worst-Case Time Horizon)
     const { resolveCoastalWeatherSite } = require('../services/coastalWeatherService');
@@ -1034,11 +1072,30 @@ async function executeRunUnified(req, res) {
     const locWindSpeed = { ...(params.locWindSpeed || {}) };
     const allUniqueLocs = [...new Set([...terminals, ...(Array.isArray(locations) ? locations : [])])];
 
+    if (params.bathyEngine === 'batnas') {
+      const outOfBatnasLocs = [];
+      for (const lName of allUniqueLocs) {
+        const g = geoMap[lName];
+        const latVal = Number(g?.latitude ?? g?.lat);
+        const lonVal = Number(g?.longitude ?? g?.lon);
+        if (g && Number.isFinite(latVal) && Number.isFinite(lonVal)) {
+          if (!isWithinBatnasBounds(latVal, lonVal)) {
+            outOfBatnasLocs.push(`${lName} (${latVal.toFixed(2)}°, ${lonVal.toFixed(2)}°)`);
+          }
+        }
+      }
+      if (outOfBatnasLocs.length > 0) {
+        const msg = `Lokasi ${outOfBatnasLocs.join(', ')} berada di luar cakupan peta BATNAS (${BATNAS_BOUNDS.minLon}°E–${BATNAS_BOUNDS.maxLon}°E, ${Math.abs(BATNAS_BOUNDS.minLat)}°S–${BATNAS_BOUNDS.maxLat}°N). Harap ganti opsi Batimetri ke GEBCO (Global).`;
+        await markCheckpointFailed(req.runKey, new Error(msg));
+        return res.status(400).json({ error: msg, code: 'BATNAS_OUT_OF_BOUNDS', outOfBatnasLocs });
+      }
+    }
+
     for (const lName of allUniqueLocs) {
       const g = geoMap[lName] || {};
       const cRes = resolveCoastalWeatherSite({
-        lat: g.latitude,
-        lon: g.longitude,
+        lat: g.latitude ?? g.lat,
+        lon: g.longitude ?? g.lon,
         timeHorizon: params.timeHorizon,
         analysisYear: params.analysis_year || 2026,
         siteWeatherEnabled: params.siteWeatherEnabled,
@@ -1058,11 +1115,12 @@ async function executeRunUnified(req, res) {
     // ======================
     let oru = [];
     const oruProvince = resolvedOruProvince;
-    const heatingValue = params.heating_value || 1050;
+    const heatingValue = (params.heating_value != null && Number(params.heating_value) > 0)
+      ? Number(params.heating_value)
+      : ctrlLngCtx.ghvBtuScf;
 
     // Sinkronisasi Satuan: Frontend mengirim demand dalam satuan MMSCFD.
-    // Konversikan MMSCFD -> BBTUD: BBTUD = MMSCFD * heatingValue / 1000
-    // (Contoh: 1.20 MMSCFD * 1050 / 1000 = 1.26 BBTUD)
+    // Konversikan MMSCFD -> BBTUD dengan GHV terminal dinamis (tanpa 24.04)
     const demandMmscfd = { ...(demand || {}) };
     const demandBbtud = {};
     for (const [locName, val] of Object.entries(demand || {})) {
@@ -1128,7 +1186,7 @@ async function executeRunUnified(req, res) {
       demandTimeSeries: demandTimeSeries || undefined,
       lngProperties: lngProperties || undefined,
     };
-    const riskSummary = hasRisk ? buildRiskSelectionSummary(risk, riskRows) : [];
+    const riskSummary = hasRisk ? buildRiskSelectionSummary(risk, riskRows, { weatherEnabled: isHoltropWeatherActive }) : [];
 
     // Helper: save and respond
     async function saveAndRespond({ resultsObj, topResult, mode, finalNumVessels }) {
@@ -1151,7 +1209,9 @@ async function executeRunUnified(req, res) {
       const report = {};
 
       // 1. Onshore Facilities CAPEX breakdown per demand location (Database 2025: Modular Tank, Regas & Pump, ORF)
-      const heatingValue = params.heating_value || 1050;
+      const heatingValue = (params.heating_value != null && Number(params.heating_value) > 0)
+        ? Number(params.heating_value)
+        : ctrlLngCtx.ghvBtuScf;
       const oruCapexItems = [];
       const analysisYear = params.analysis_year || 2025;
       const inflationPct = (params.inflation_rate != null ? Number(params.inflation_rate) * 100 : 2.5);
@@ -1163,22 +1223,36 @@ async function executeRunUnified(req, res) {
         const peakMmscfd = (params.demandPeak && params.demandPeak[locName]) ? Number(params.demandPeak[locName]) : mmscfd;
 
         let storageM3 = 500;
+        let matchedFeederStore = null;
+        if (topResult) {
+          for (let fi = 1; fi <= 10; fi++) {
+            const fLocMap = topResult[`F${fi}_storage_per_loc`] || topResult[`F${fi}_storage_per_location`];
+            if (fLocMap && fLocMap[locName]) { matchedFeederStore = Number(fLocMap[locName]); break; }
+            const fComp = topResult[`F${fi}_strategyComparison`];
+            if (fComp) {
+              const fWin = topResult[`F${fi}_winningStrategy`] || fComp.selected || 'A';
+              const fStrat = fComp[`strategy${fWin}`] || fComp.strategyC || fComp.strategyA;
+              if (fStrat?.storage_per_loc?.[locName]) { matchedFeederStore = Number(fStrat.storage_per_loc[locName]); break; }
+            }
+          }
+        }
         if (topResult && topResult.storage_per_location && topResult.storage_per_location[locName]) {
           storageM3 = Number(topResult.storage_per_location[locName]);
         } else if (topResult && (topResult.selected_storage || topResult['selected_storage Total']) && locName === (topResult['Skenario Hub'] || topResult.hub)) {
           storageM3 = Number(topResult.selected_storage || topResult['selected_storage Total']);
-        } else if (topResult && topResult.F1_storage_per_loc && topResult.F1_storage_per_loc[locName]) {
-          storageM3 = Number(topResult.F1_storage_per_loc[locName]);
-        } else if (topResult && topResult.F1_strategyComparison) {
-          const fWin = topResult.F1_winningStrategy || topResult.F1_strategyComparison.selected || 'A';
-          const fStrat = topResult.F1_strategyComparison[`strategy${fWin}`] || topResult.F1_strategyComparison.strategyC || topResult.F1_strategyComparison.strategyA;
-          if (fStrat?.storage_per_loc?.[locName]) storageM3 = Number(fStrat.storage_per_loc[locName]);
+        } else if (matchedFeederStore != null && matchedFeederStore > 0) {
+          storageM3 = matchedFeederStore;
         } else {
-          const dailyLngM3 = (mmscfd * heatingValue) / 24.04;
+          const dailyLngM3 = ((mmscfd * heatingValue) / 1000) / (ctrlLngCtx.mmbtuPerM3 / 1000);
           const rtdVal = Number(topResult?.RTD || 4.5);
-          const localHorizon = resolveHorizonDaysFromRequest(req.body, params);
-          const bufVal = ((params.maintenance_days !== undefined ? Number(params.maintenance_days) : 15) / localHorizon) * rtdVal;
-          const grossPct = Number(params.gross_storage_pct) || 1.1;
+          const localHorizon = horizonMeta.effectiveHorizonDays;
+          const calYearDaysRef = horizonMeta.calendarYearDays;
+          const bufVal = ((params.maintenance_days !== undefined ? Number(params.maintenance_days) : 10) / calYearDaysRef) * rtdVal;
+          const unpumpPctRef = Number(params.unpumpable_pct ?? 0.05);
+          const fillPctRef = Number(params.filling_pct ?? 0.98);
+          const grossPct = (params.useExplicitGrossStoragePct && Number(params.gross_storage_pct) > 1)
+            ? Number(params.gross_storage_pct)
+            : (1 / Math.max(0.1, fillPctRef - unpumpPctRef));
           storageM3 = Math.max(500, Math.ceil(((dailyLngM3 * rtdVal + bufVal * dailyLngM3) * grossPct) / 500) * 500);
         }
 
@@ -1457,7 +1531,8 @@ async function executeRunUnified(req, res) {
                       { origin, destination },
                       { origin: destination, destination: origin }
                     ],
-                    draft: numDraft
+                    draft: numDraft,
+                    ...LAYER1_ONLY,
                   },
                   orderBy: { createdAt: 'desc' }
                 });
@@ -1468,7 +1543,8 @@ async function executeRunUnified(req, res) {
                     OR: [
                       { origin, destination },
                       { origin: destination, destination: origin }
-                    ]
+                    ],
+                    ...LAYER1_ONLY,
                   },
                   orderBy: { createdAt: 'desc' }
                 });
@@ -1497,11 +1573,16 @@ async function executeRunUnified(req, res) {
           const locBottomType = req.body.bottomTypeByLoc?.[destination] || req.body.bottomTypeByLoc?.[origin];
           const bInner = locBottomType?.inner || req.body.bottomTypeInner || 'mud';
           const bOuter = locBottomType?.outer || req.body.bottomTypeOuter || 'mud';
+          const isSiteWxOff = (req.body.siteWeatherEnabled === false) || (params.siteWeatherEnabled === false);
+          const userOuterHs = (req.body.outerChannelHs ?? params.outerChannelHs) !== undefined
+            ? Math.max(0, Math.min(15, parseFloat(req.body.outerChannelHs ?? params.outerChannelHs) || 1.5))
+            : 1.5;
           const piancSea = calculatePiancUKC({
             draft: topDraft,
             speedKts: topSpeed,
-            hs: isTraversingOpenSea ? (legMaxWave > 0 ? legMaxWave : 1.5) : Math.min(1.0, legMaxWave || 0.5),
+            hs: isSiteWxOff ? userOuterHs : (isTraversingOpenSea ? (legMaxWave > 0 ? legMaxWave : userOuterHs) : Math.min(1.0, legMaxWave || 0.5)),
             isAtBerth: false,
+            isOuterChannel: isSiteWxOff || isTraversingOpenSea,
             bottomTypeInner: bInner,
             bottomTypeOuter: bOuter
           });
@@ -1521,6 +1602,7 @@ async function executeRunUnified(req, res) {
                 bottomTypeInner: bInner,
                 bottomTypeOuter: bOuter,
                 siteWeatherEnabled: req.body.siteWeatherEnabled !== false,
+                outerChannelHs: req.body.outerChannelHs ?? params.outerChannelHs,
                 weatherEnabled: req.body.weather_enabled === true || req.body.weatherEnabled === true,
                 weatherField: wField,
                 timeHorizon: req.body.timeHorizon,
@@ -1537,7 +1619,7 @@ async function executeRunUnified(req, res) {
           // Evaluasi Kelayakan Navigasi Terintegrasi: Jika koridor multi-segmen tersedia, kelayakan ditentukan oleh seluruh segmen koridor
           // (menghindari kerancuan titik kolam dermaga terlindung yang salah dibandingkan dengan kriteria laut lepas terbuka)
           const safe = (Array.isArray(legCorridor) && legCorridor.length > 0)
-            ? legCorridor.every(s => s.isSafe !== false)
+            ? legCorridor.every(s => s.depthStatus !== 'RAWAN_KANDAS')
             : ((maxDepth != null && requiredDepth != null) ? (maxDepth <= requiredDepth) : null);
           const realSegCount = legTotalReal
             || (legFullCells ? legFullCells.length : null)
@@ -1581,8 +1663,9 @@ async function executeRunUnified(req, res) {
           if (topVessel) {
             try {
               const effects = await computeWeatherLegReport(legsWithWaypoints, topVessel, weatherCacheByZone, {
-                weatherEnabled: params.weatherEnabled === true,
+                weatherEnabled: req.body.weather_enabled === true || req.body.weatherEnabled === true,
                 siteWeatherEnabled: req.body.siteWeatherEnabled !== false,
+                outerChannelHs: req.body.outerChannelHs ?? params.outerChannelHs,
                 timeHorizon: req.body.timeHorizon,
                 analysisYear: req.body.analysisYear,
                 bottomTypeInner: req.body.bottomTypeInner,
@@ -1620,13 +1703,24 @@ async function executeRunUnified(req, res) {
       // 5. Reference Cases Optimizer & Comparative Evaluation (RC-1 s/d RC-4) per destination location
       const refCasesPerLoc = [];
       const demandLocs = Array.isArray(locations) ? locations : [];
-      const heatingVal = params.heating_value || 1050;
+      const heatingVal = (params.heating_value != null && Number(params.heating_value) > 0)
+        ? Number(params.heating_value)
+        : ctrlLngCtx.ghvBtuScf;
       const targetYr = params.analysis_year || params.targetYear || 2026;
       const projYrs = params.Penyaluran || 20;
       const futKurs = params.futureKurs || params.kurs || 16500;
-      const futInf = typeof params.futureInflationPct === 'number' ? params.futureInflationPct : (params.inflation_rate ? params.inflation_rate * 100 : 2.5);
+      const futInf = typeof params.futureInflationPct === 'number'
+        ? params.futureInflationPct
+        : (params.inflation_rate != null ? Number(params.inflation_rate) * 100 : 2.5);
 
-      const horizonDays = resolveHorizonDaysFromRequest({ ...req.body, timeHorizon: timeHorizon || req.body.timeHorizon }, params);
+      const horizonMetaRef = resolveHorizonMeta({
+        demandTimeSeries,
+        timeHorizon: timeHorizon || req.body.timeHorizon,
+        horizonDays: req.body.horizonDays ?? params.horizonDays,
+        params,
+      });
+      const horizonDays = horizonMetaRef.effectiveHorizonDays;
+      const calendarYearDaysRef = horizonMetaRef.calendarYearDays;
 
       const activeVesselName = vesselSpecs?.name || (topResult ? (topResult['Nama Kapal'] || topResult.vesselName) : 'Shinju Maru No. 2');
       const activeVesselCap = vesselSpecs?.capacityM3 || (topResult ? Number(topResult['Kapasitas Kapal (m3)'] || topResult['Kapasitas (m3)'] || 2536) : 2536);
@@ -1686,14 +1780,30 @@ async function executeRunUnified(req, res) {
         const tLen = bData && bData.jettyM != null ? bData.jettyM : (jInfo && jInfo.jettyM != null ? jInfo.jettyM : 300);
         const onMeters = bData && typeof bData.landKm === 'number' ? bData.landKm * 1000 : (jInfo && typeof jInfo.landKm === 'number' ? jInfo.landKm * 1000 : 5000);
         const peakMmscfd = peakDemandMmscfdMap[locName] || mmscfd;
-        // Rekomendasi 1: Storage sizing based on Peak Demand (menjamin tangki tidak pernah habis stok saat beban puncak)
-        const sizingDemandMmscfd = peakMmscfd > 0 ? Math.max(mmscfd, peakMmscfd) : mmscfd;
-        const dailyLngM3 = (sizingDemandMmscfd * (heatingVal || 1050)) / 24.04;
+        // D06: Tangki darat memakai beban RATA-RATA siklus RTD; ORF & Regas Pump pakai Peak
+        const dailyLngM3 = ((mmscfd * (heatingVal || ctrlLngCtx.ghvBtuScf)) / 1000) / (ctrlLngCtx.mmbtuPerM3 / 1000);
         const rtdVal = Number(topResult?.RTD || topResult?.['RTD'] || 4.5);
-        const bufferDayVal = ((params.maintenance_days !== undefined ? Number(params.maintenance_days) : 15) / (horizonDays || 365)) * rtdVal;
-        const grossPct = Number(params.gross_storage_pct) || 1.1;
+        const bufferDayVal = ((params.maintenance_days !== undefined ? Number(params.maintenance_days) : 10) / (calendarYearDaysRef || 365)) * rtdVal;
+        const unpumpPctRC = (params.unpumpable_pct != null && Number.isFinite(Number(params.unpumpable_pct))) ? Number(params.unpumpable_pct) : 0.05;
+        const fillPctRC = (params.filling_pct != null && Number.isFinite(Number(params.filling_pct)) && Number(params.filling_pct) > 0) ? Number(params.filling_pct) : 0.98;
+        const grossPct = (params.useExplicitGrossStoragePct && Number(params.gross_storage_pct) > 1)
+          ? Number(params.gross_storage_pct)
+          : (1 / Math.max(0.1, fillPctRC - unpumpPctRC));
 
         // Tangki: jika lokasi adalah Terminal Hub, gunakan kapasitas tangki Hub dari Skenario Terpilih (misal 5,500 m³), bukan hitungan lokal 2,500 m³!
+        let matchedFeederStoreRC = null;
+        if (topResult && !isThisLocHub) {
+          for (let fi = 1; fi <= 10; fi++) {
+            const fLocMap = topResult[`F${fi}_storage_per_loc`] || topResult[`F${fi}_storage_per_location`];
+            if (fLocMap && fLocMap[locName]) { matchedFeederStoreRC = Number(fLocMap[locName]); break; }
+            const fComp = topResult[`F${fi}_strategyComparison`];
+            if (fComp) {
+              const fWin = topResult[`F${fi}_winningStrategy`] || fComp.selected || 'A';
+              const fStrat = fComp[`strategy${fWin}`] || fComp.strategyC || fComp.strategyA;
+              if (fStrat?.storage_per_loc?.[locName]) { matchedFeederStoreRC = Number(fStrat.storage_per_loc[locName]); break; }
+            }
+          }
+        }
         let storeM3 = 1000;
         if (isThisLocHub) {
           storeM3 = Number(
@@ -1705,12 +1815,8 @@ async function executeRunUnified(req, res) {
           );
         } else if (topResult?.storage_per_location && topResult.storage_per_location[locName]) {
           storeM3 = Number(topResult.storage_per_location[locName]);
-        } else if (topResult?.F1_storage_per_loc && topResult.F1_storage_per_loc[locName]) {
-          storeM3 = Number(topResult.F1_storage_per_loc[locName]);
-        } else if (topResult?.F1_strategyComparison) {
-          const fWin = topResult.F1_winningStrategy || topResult.F1_strategyComparison.selected || 'A';
-          const fStrat = topResult.F1_strategyComparison[`strategy${fWin}`] || topResult.F1_strategyComparison.strategyC || topResult.F1_strategyComparison.strategyA;
-          if (fStrat?.storage_per_loc?.[locName]) storeM3 = Number(fStrat.storage_per_loc[locName]);
+        } else if (matchedFeederStoreRC != null && matchedFeederStoreRC > 0) {
+          storeM3 = matchedFeederStoreRC;
         } else {
           storeM3 = Math.max(1000, Math.ceil(((dailyLngM3 * rtdVal + bufferDayVal * dailyLngM3) * grossPct) / 500) * 500);
         }
@@ -1745,9 +1851,10 @@ async function executeRunUnified(req, res) {
           siteWeatherEnabled: isSiteWeatherActive,
         });
 
-        let locWaveHeight = locCoastalWeather.waveHeightM;
-        let locWindSpeed = locCoastalWeather.windSpeedKnots;
-        if (!isSiteWeatherActive && jInfo) {
+        const effectiveSiteWeatherActive = isSiteWeatherActive && !locCoastalWeather.outOfSeaCoverage && locCoastalWeather.siteWeatherEnabled !== false;
+        let locWaveHeight = effectiveSiteWeatherActive ? locCoastalWeather.waveHeightM : 0;
+        let locWindSpeed = effectiveSiteWeatherActive ? locCoastalWeather.windSpeedKnots : 0;
+        if (!isSiteWeatherActive && !locCoastalWeather.outOfSeaCoverage && jInfo) {
           if (jInfo.waveHeight != null) locWaveHeight = jInfo.waveHeight;
           if (jInfo.windSpeed != null) locWindSpeed = jInfo.windSpeed;
         }
@@ -1784,16 +1891,18 @@ async function executeRunUnified(req, res) {
             onshorePipelineDiameterInch: onshorePipeDia,
             trestleFunction: userTrestleFunction,
             pileType: userPileType,
-            weatherEnabled: isSiteWeatherActive,
+            weatherEnabled: effectiveSiteWeatherActive,
             waveHeightM: locWaveHeight,
             windSpeedKnots: locWindSpeed,
-            siteCondition: isSiteWeatherActive ? locCoastalWeather.siteKey : 'BASE',
+            siteCondition: effectiveSiteWeatherActive ? locCoastalWeather.siteKey : 'BASE',
             coastalWeather: locCoastalWeather,
             targetYear: targetYr,
             projectYears: projYrs,
             futureKurs: futKurs,
             futureInflationPct: futInf,
             horizonDays,
+            calendarYearDays: calendarYearDaysRef,
+            terminalName: terminals[0],
             impactCapex: topResult?.riskImpacts?.impact_capex_start || 0,
             impactOpex: topResult?.riskImpacts?.impact_opex_start || 0,
           });
@@ -1861,6 +1970,26 @@ async function executeRunUnified(req, res) {
       if (topResult?.fuelAnalysis) {
         report.fuelAnalysis = topResult.fuelAnalysis;
       }
+      if (topResult?.crfSummary) {
+        report.crfSummary = topResult.crfSummary;
+      }
+      report.horizonMeta = horizonMeta;
+      if (topResult?.optimizationPolicy) {
+        report.optimizationPolicy = topResult.optimizationPolicy;
+      }
+      if (topResult?.maintenanceSchedule) {
+        report.maintenanceSchedule = topResult.maintenanceSchedule;
+      }
+      if (isHoltropWeatherActive && hasRisk) {
+        report.w01WeatherProtection = {
+          active: true,
+          excludedCodes: ['R22'],
+          note: 'R22 otomatis dikecualikan dari Risk Matrix karena Holtrop Speed Loss cuaca aktif.',
+        };
+      }
+      if (userNumVessels >= 4) {
+        report.fleetWarning = `Mode Manual ${userNumVessels} kapal/feeder dijalankan: waktu tunggu optimasi lebih lama namun seluruh partisi tetap diproses tanpa error.`;
+      }
 
       // ── LOG DETAIL TRANSPARAN KE TERMINAL BACKEND ────────────────────────────
       console.log('\n' + '═'.repeat(110));
@@ -1881,9 +2010,14 @@ async function executeRunUnified(req, res) {
         console.log(`   • Total CAPEX Rantai  : $${Number(topResult['Total CAPEX (USD)'] || 0).toLocaleString()} USD`);
         console.log(`   • Total OPEX Rantai   : $${Number(topResult['Total OPEX (USD/year)'] || 0).toLocaleString()} USD/${horizonDays >= 365 ? 'tahun' : `${horizonDays} hari`}`);
         const utilFactor = Number(topResult['Utilitasi_Factor_LNGC'] || 0);
-        const maxUtilFactor = Number(topResult['Batas_Maksimum_Utilisasi_LNGC'] || ((1 - (Number(params?.maintenance_days) || 10) / horizonDays) * 100));
+        const maxUtilFactor = Number(topResult['Batas_Maksimum_Utilisasi_LNGC'] || ((1 - (Number(params?.maintenance_days ?? 10) / (calendarYearDaysRef || 365))) * 100));
+        const slEnergyLog = topResult?.service_level_energy_pct ?? topResult?.tankSimSummary?.serviceLevelEnergyPct ?? topResult?.deliveredMetrics?.service_level_energy_pct;
+        const availLog = topResult?.vessel_availability_pct ?? topResult?.tankSimSummary?.vesselAvailabilityPct ?? topResult?.deliveredMetrics?.vessel_availability_pct ?? maxUtilFactor;
+        const blkNormLog = Number(topResult?.tankSimSummary?.normalBlackoutHours ?? 0);
+        const blkMaintLog = Number(topResult?.tankSimSummary?.maintBlackoutHours ?? 0);
         console.log(`   • Pola & Jadwal Rute  : ${topResult['Rute'] || terminalLabel + ' ➔ ' + demandLocs.join(', ')} (RTD: ${Number(topResult['RTD'] || 0).toFixed(2)} hari, ${Math.round(topResult['voyages_year'] || 0)} voyages/${horizonDays >= 365 ? 'thn' : `${horizonDays}h`})`);
         console.log(`   • Utilisasi Kapal     : ${utilFactor.toFixed(1)}% (Batas Maksimum: ${maxUtilFactor.toFixed(1)}% | Status: ${utilFactor <= maxUtilFactor ? '✓ Aman' : '⚠️ Over-utilisasi'})`);
+        console.log(`   • Service Level Energi: ${slEnergyLog != null ? `${Number(slEnergyLog).toFixed(2)}%` : '-'} | Vessel Availability: ${Number(availLog).toFixed(2)}% | Blackout Normal: ${blkNormLog.toFixed(1)} jam | Maint: ${blkMaintLog.toFixed(1)} jam`);
 
         if (topResult.fuelAnalysis) {
           const fa = topResult.fuelAnalysis;
@@ -1896,7 +2030,7 @@ async function executeRunUnified(req, res) {
             console.log(`      • Cash Bunker/Trip    : ${Math.round(fa.fuelPerTrip.fuelCashUsd || 0).toLocaleString()} USD/trip`);
           }
           if (fa.financialSummary) {
-            console.log(`      • Dual Unit Cost (CRF): Logistics Cost: ${fa.financialSummary.logisticsCostUsdMmbtu?.toFixed(4) || '-'} / MMBTU | Delivered Cost: ${fa.financialSummary.deliveredCostUsdMmbtu?.toFixed(4) || '-'} / MMBTU`);
+            console.log(`      • Unit Cost (CRF)     : Logistics Cost: ${fa.financialSummary.logisticsCostUsdMmbtu?.toFixed(4) || '-'} / MMBTU`);
           }
           if (fa.fleetMetrics) {
             console.log(`      • Kebutuhan Armada    : ${fa.fleetMetrics.requiredFleetSize || 1} Kapal (Frekuensi: ${fa.fleetMetrics.requiredTrips || topResult.voyages_year || '-'} trip/periode)`);
@@ -2073,6 +2207,7 @@ async function executeRunUnified(req, res) {
       });
       return res.json({
         runKey,
+        engineVersion: ENGINE_VERSION,
         cached: false,
         method,
         numVessels: activeNumVessels,
@@ -2120,9 +2255,9 @@ async function executeRunUnified(req, res) {
     };
 
     const userNumVessels = Number(req.body.numVessels) || 0; // 0 = Auto / AI Smart Engine
-    const horizonDays = resolveHorizonDaysFromRequest(req.body, params);
+    const horizonDays = horizonMeta.effectiveHorizonDays;
     const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
-    const dynamicAvailability = Math.max(0.1, Math.min(1.0, 1 - (maintDays / horizonDays)));
+    const dynamicAvailability = Math.max(0.1, Math.min(1.0, 1 - (maintDays / horizonMeta.calendarYearDays)));
     if (params) params.vessel_availability = dynamicAvailability;
     const healthyThreshold = dynamicAvailability * 100;
 
@@ -2149,7 +2284,15 @@ async function executeRunUnified(req, res) {
         : (resObj.rankings?.[0] || resObj.system?.[0] || resObj.total?.[0] || null);
       if (!top) return { topResult: null, cost: Infinity, util: 100 };
       const rawCost = Number(top['System Cost (USD/MMBTU)'] ?? top['Total Cost (USD/MMBTU)'] ?? top['Total Cost USD/MMBTU']);
-      const rawUtil = Number(top['F1_Utilitasi_Factor_LNGC'] ?? top['Utilitasi_Factor_LNGC'] ?? 100);
+      const feederUtils = [];
+      for (let fi = 1; fi <= 10; fi++) {
+        const fu = Number(top[`F${fi}_Utilitasi_Factor_LNGC`]);
+        if (Number.isFinite(fu) && fu > 0) feederUtils.push(fu);
+      }
+      const avgFeederUtil = feederUtils.length > 0
+        ? feederUtils.reduce((s, v) => s + v, 0) / feederUtils.length
+        : null;
+      const rawUtil = Number(top['Utilitasi_Factor_LNGC'] ?? avgFeederUtil ?? 100);
       return {
         topResult: top,
         cost: Number.isFinite(rawCost) && rawCost > 0 ? rawCost : Infinity,
@@ -2160,6 +2303,7 @@ async function executeRunUnified(req, res) {
     const runUCurveFleetOptimizer = async ({ label, minK = 1, maxK, evaluateK }) => {
       const trials = [];
       let best = null;
+      let consecutiveWorse = 0;
       for (let k = minK; k <= maxK; k++) {
         const hadFeasibleBefore = best !== null;
         const resultsObj = await evaluateK(k);
@@ -2171,11 +2315,15 @@ async function executeRunUnified(req, res) {
         );
         if (metrics.topResult && metrics.cost < (best?.cost ?? Infinity)) {
           best = { k, ...metrics, resultsObj };
+          consecutiveWorse = 0;
+        } else if (hadFeasibleBefore) {
+          consecutiveWorse += 1;
+          // O01: Jangan berhenti di local trough pertama — berhenti hanya jika 2 kenaikan beruntun, lonjakan >15%, atau tak layak
+          const jumpedOverMargin = metrics.cost > best.cost * 1.15;
+          if (consecutiveWorse >= 2 || metrics.cost === Infinity || jumpedOverMargin) {
+            console.log(`[AI Cost Optimizer ${label}] Kurva biaya berbalik naik di k=${k} (${consecutiveWorse}x kenaikan / ${metrics.cost === Infinity ? 'infeasible' : 'margin >15%'}); berhenti dan pilih k=${best.k} ($${best.cost.toFixed(4)}/MMBTU).`);
+            break;
         }
-        // U-Curve early stop: begitu kita sudah punya pemenang sebelumnya dan biaya k ini mulai naik (atau gagal), hentikan eksplorasi lanjutan
-        if (hadFeasibleBefore && metrics.cost > best.cost) {
-          console.log(`[AI Cost Optimizer ${label}] Kurva biaya berbalik naik di k=${k}; berhenti dan pilih k=${best.k} ($${best.cost.toFixed(4)}/MMBTU).`);
-          break;
         }
       }
       return { best, trials };
@@ -2198,23 +2346,29 @@ async function executeRunUnified(req, res) {
             vessels, routes, oru, terminal,
             selectedLocations: locations, demandBBTUD: demandBbtud,
             params, inflationFactor, riskDB, geoMap,
-            weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+            weatherCacheByZone, spatialWaypointsMap,
+            ...engineConfig,
           })
           : await runHubSpokeSingleModel({
             vessels, routes, oru, terminal,
             selectedLocations: locations, demandBBTUD: demandBbtud,
             params, inflationFactor, geoMap,
-            weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+            weatherCacheByZone, spatialWaypointsMap,
+            ...engineConfig,
           });
         const topResult = results.rankings?.[0] || results.system?.[0] || null;
         if (topResult) topResult.method = 'hub-spoke';
         return await saveAndRespond({ resultsObj: results, topResult, mode: 'single', finalNumVessels: 1 });
       }
 
-      // CASE B: User secara eksplisit menentukan multi-feeder (>= 2)
+      // CASE B: User secara eksplisit menentukan multi-feeder (>= 2, termasuk Manual 4, 5+)
       if (userNumVessels >= 2) {
         const targetFeeders = Math.min(maxPossibleFeeders, userNumVessels);
+        if (targetFeeders >= 4) {
+          console.log(`[Hub-Spoke Multi-Feeder WARNING C-01] Menjalankan Manual ${targetFeeders} feeder — waktu tunggu optimasi bisa sangat lama, namun sistem memproses stabil dengan checkpoint.`);
+        } else {
         console.log(`[Hub-Spoke Multi-Feeder] Menjalankan ${targetFeeders} feeder atas pilihan user...`);
+        }
         const cpOptsHs = await makeEngineCheckpointOpts('hub-spoke', targetFeeders);
         const results = hasRisk
           ? await runHubSpokeNVesselModelRisk({
@@ -2255,13 +2409,15 @@ async function executeRunUnified(req, res) {
                 vessels, routes, oru, terminal,
                 selectedLocations: locations, demandBBTUD: demandBbtud,
                 params, inflationFactor, riskDB, geoMap,
-                weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+                weatherCacheByZone, spatialWaypointsMap,
+                ...engineConfig,
               })
               : await runHubSpokeSingleModel({
                 vessels, routes, oru, terminal,
                 selectedLocations: locations, demandBBTUD: demandBbtud,
                 params, inflationFactor, geoMap,
-                weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+                weatherCacheByZone, spatialWaypointsMap,
+                ...engineConfig,
               });
           } else {
             const cpOptsUcHs = await makeEngineCheckpointOpts('hub-spoke', k);
@@ -2384,10 +2540,14 @@ async function executeRunUnified(req, res) {
       return await saveAndRespond({ resultsObj: results, topResult, mode: 'single', finalNumVessels: 1 });
     }
 
-    // CASE B: User secara eksplisit menentukan multi-kapal (>= 2)
+    // CASE B: User secara eksplisit menentukan multi-kapal (>= 2, termasuk Manual 4, 5+)
     if (userNumVessels >= 2) {
       const targetVessels = Math.min(locations.length, userNumVessels);
+      if (targetVessels >= 4) {
+        console.log(`[Milk-Run Multi-Vessel WARNING C-01] Menjalankan Manual ${targetVessels} kapal — waktu tunggu optimasi bisa sangat lama, namun sistem memproses stabil dengan checkpoint.`);
+      } else {
       console.log(`[Milk-Run Multi-Vessel] Menjalankan ${targetVessels} kapal atas pilihan user...`);
+      }
       const cpOptsMR = await makeEngineCheckpointOpts(method, targetVessels);
       const results = hasRisk
         ? await runNVesselProbabilityModelRisk({
@@ -2410,12 +2570,12 @@ async function executeRunUnified(req, res) {
           ...engineConfig,
           ...cpOptsMR,
         });
-      const topResult = results.system?.[0] || results.total?.[0] || null;
+      const topResult = results.rankings?.[0] || results.system?.[0] || results.total?.[0] || null;
       return await saveAndRespond({ resultsObj: results, topResult, mode: 'multi-vessel', finalNumVessels: targetVessels });
     }
 
-    // CASE C: Mode Otomatis (AI Smart U-Curve Milk-Run)
-    const aiMaxVesselsMR = Math.min(locations.length, 4);
+    // CASE C: Mode Otomatis (AI Smart U-Curve Milk-Run - O02/C-01 disamakan max 3 kapal)
+    const aiMaxVesselsMR = Math.min(locations.length, 3);
     console.log(`[AI Cost Optimizer Milk-Run] Evaluasi bertahap U-Curve (1 s/d ${aiMaxVesselsMR} kapal) untuk ${locations.length} lokasi...`);
     const { best: bestMR, trials: trialsMR } = await runUCurveFleetOptimizer({
       label: 'Milk-Run',
@@ -2487,8 +2647,15 @@ async function runSensitivity(req, res) {
   try {
     const { locations, params, demand, terminal, base_year, testVars, variations } = req.body;
 
-    if (!terminal || !locations || !params || !demand) {
-      return res.status(400).json({ error: 'terminal, locations, params, demand wajib diisi' });
+    if (!terminal || !Array.isArray(locations) || locations.length < 1 || !params || !demand || typeof demand !== 'object' || Array.isArray(demand)) {
+      return res.status(400).json({ error: 'terminal, locations[], params, demand wajib diisi' });
+    }
+    const invalidSensDemands = locations.filter((loc) => {
+      const n = Number(demand[loc]);
+      return !Number.isFinite(n) || n <= 0;
+    });
+    if (invalidSensDemands.length > 0) {
+      return res.status(400).json({ error: `Setiap lokasi aktif wajib memiliki demand > 0 (D04): ${invalidSensDemands.join(', ')}` });
     }
 
     const baseYear = base_year ?? 2022;
@@ -2506,12 +2673,20 @@ async function runSensitivity(req, res) {
       }
     }
     const geoMap = req.body.geo ? { ...dbGeo, ...req.body.geo } : dbGeo;
-    const inflationFactor = Math.pow(1 + params.inflation_rate, params.analysis_year - baseYear);
+    const inflationFactor = Math.pow(1 + (params.inflation_rate ?? 0.025), (params.analysis_year || 2028) - baseYear);
+    const sensLngCtx = resolveEngineLngContext(params?.lngProperties?.[terminal] || params?.lngProperties, params, terminal);
+    const sensHv = (params?.heating_value != null && Number(params.heating_value) > 0)
+      ? Number(params.heating_value)
+      : sensLngCtx.ghvBtuScf;
+    const demandBBTUD = {};
+    for (const [loc, val] of Object.entries(demand)) {
+      demandBBTUD[loc] = (Number(val) * sensHv) / 1000;
+    }
 
     const baseInput = {
       vessels, routes, oru, terminal,
       selectedLocations: locations,
-      demandBBTUD: demand,
+      demandBBTUD,
       params, inflationFactor, geoMap,
     };
 

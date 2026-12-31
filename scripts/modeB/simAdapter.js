@@ -20,6 +20,7 @@
  *   A3. H&S (outputClass 'H&S'): fleetPartitions kosong (format rute berbeda) → armada homogen dari selectedVessels
  *       + cfg.hub (selectedHub). Parser rute H&S terpisah = item terbuka.
  */
+const { LAYER1_ONLY } = require('../../services/layered/weatherRouteStore');
 const { resolveHorizon, LNG_M3_PER_BBTUD_DAY } = require('../../services/layered/tom/horizonSimulator');
 const { mmbtuPerM3For } = require('../../utils/lngEnergyHelper');
 const { nmBetween } = require('../../services/layered/tom/vwrmEngine');
@@ -86,7 +87,7 @@ async function resolveLegs(prisma, locNames) {
   const names = [...new Set(locNames.filter(Boolean))];
   const legs = {};
   let cacheRows = 0, distRows = 0;
-  const rows = await prisma.spatialRouteCache.findMany({ where: { origin: { in: names }, destination: { in: names } } }).catch(() => []);
+  const rows = await prisma.spatialRouteCache.findMany({ where: { origin: { in: names }, destination: { in: names }, ...LAYER1_ONLY } }).catch(() => []);
   cacheRows = rows.length;
   for (const r of rows) {
     const k = `${r.origin}|${r.destination}`;

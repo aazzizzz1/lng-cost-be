@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Worker SATU kombinasi benchmark (dipanggil child-process oleh benchmarkSweep.js).
- * Menjalankan Layer 1→2→3 penuh untuk satu (sumber × tujuan × topologi × demand × tahun cuaca),
+ * Menjalankan Layer 1→2 untuk satu (sumber × jaringan × topologi × demand × tahun cuaca),
  * lalu menyimpan: result.json (ringkas), layer2-log.txt, dan Excel per kapal terpilih.
  * Mencetak satu baris "KPI {json}" ke stdout agar orchestrator bisa menyusun ringkasan.
  *
@@ -18,38 +18,60 @@ const dir = process.argv[2];
 if (!dir) { console.error('ERR: folder kombinasi tidak diberikan'); process.exit(2); }
 const combo = JSON.parse(fs.readFileSync(path.join(dir, 'combo.json'), 'utf8'));
 
+// Log Layer 2 (±4 MB per run) ditulis ke folder kombinasi dan dibuang di akhir; hanya teks ringkasnya yang disimpan.
+const LOG_TMP = path.join(path.resolve(dir), 'l2log-tmp');
+process.env.LAYER2_LOG_DIR = LOG_TMP;
+
 // Bangun body persis seperti yang dikirim FE / dimuat controller dari scenario tersimpan.
 // topologyMode (top-level) yang memilih topologi: point-to-point | milk-run | hub-spoke | hybrid.
 function buildBody(c) {
-  // GHV terminal sumber (BTU/SCF) → BBTUD↔MMSCFD sama persis L1; fallback ke template lalu default engine 1050.
-  const heatingValue = c.heatingValue ?? c.baseParams?.heatingValue ?? null;
-  // bathyEngine DIPAKSA 'batnas' (bukan default controller 'gebco'): Layer 1 memakai batnas
-  // (rebuildRouteCache.js "L1=batnas"), jadi L2 wajib batnas agar routing bit-identik dgn L1
-  // DAN agar tidak jatuh ke GEBCO .nc (yang bisa absen di mesin runner). BATNAS mencakup
-  // seluruh lokasi RUPTL [lon 90–150, lat −20–20].
+  // bathyEngine 'batnas' sama dengan Layer 1 (rebuildRouteCache.js) agar rute identik; BATNAS mencakup seluruh lokasi RUPTL.
   const params = { ...c.baseParams, timeHorizon: c.timeHorizon, weatherEnabled: true, siteWeatherEnabled: true, bathyEngine: 'batnas' };
-  if (heatingValue != null) params.heatingValue = heatingValue;
+  // Demand RUPTL dalam BBTUD; engine membaca body.demand dalam MMSCFD → konversi dengan GHV yang dipakai engine sendiri.
+  const { ghvBtuScfFor } = require('../services/layered/demandUnits');
+  const ghv = ghvBtuScfFor({ params, terminal: c.terminalName });
   return {
     terminal: c.terminalName,
     locations: c.locations,
-    demand: c.demand,
+    demand: Object.fromEntries(Object.entries(c.demandBbtud).map(([n, bbtud]) => [n, +((bbtud * 1000) / ghv).toFixed(5)])),
     params,
+    vesselConfig: params.vesselConfig,
     bathyEngine: 'batnas',
     topologyMode: c.topology,
     timeHorizon: c.timeHorizon,
     weatherEnabled: true,
     siteWeatherEnabled: true,
     serviceLevelTarget: c.serviceLevelTarget,
+    layer2CalmReference: true, // simulasi kedua dengan laut tenang → penurunan SL karena cuaca terpisah dari keterbatasan rancangan
+    layer2HubBufferParcels: c.hubBuffer || 0,
     base_year: c.baseParams.base_year ?? 2022,
-    ...(heatingValue != null ? { heatingValue } : {}),
     demandTimeSeries: c.baseParams.demandTimeSeries,
     lngProperties: c.baseParams.lngProperties,
   };
 }
+const totalBbtudOf = (c) => Object.values(c.demandBbtud).reduce((a, b) => a + (Number(b) || 0), 0);
 
 // Ambil KPI penting secara defensif dari hasil (bila nama field berubah → '-'; result.json tetap menyimpan detail).
 function num(v) { return (v == null || Number.isNaN(Number(v))) ? null : Number(v); }
 function pct(v) { return (v == null || Number.isNaN(Number(v))) ? null : +(Number(v) * 100).toFixed(2); }
+const round = (v, d = 1) => (num(v) == null ? null : +Number(v).toFixed(d));
+
+/** Ukuran yang sebanding antar topologi: dinormalkan per kapal / per jam armada, plus SL laut tenang vs cuaca nyata. */
+function weatherImpact(sim) {
+  const w = sim.weatherRates || {}, sites = sim.sites || [];
+  const calm = pct(sim.calmReference?.serviceLevel), sl = pct(sim.serviceLevel);
+  const demandM3Day = sites.reduce((a, x) => a + (Number(x.demandM3Day) || 0), 0), tankM3 = sites.reduce((a, x) => a + (Number(x.tankCapM3) || 0), 0);
+  const worst = sites.reduce((m, x) => (m == null || x.serviceLevel < m.serviceLevel ? x : m), null);
+  return {
+    energyServiceLevelPct: pct(sim.kpi?.energyServiceLevel),
+    calmServiceLevelPct: calm, calmEnergyServiceLevelPct: pct(sim.calmReference?.energyServiceLevel),
+    weatherSlDropPct: calm != null && sl != null ? round(calm - sl, 2) : null,
+    units: num(w.units ?? sim.fleetSize), utilizationPct: num(w.utilizationPct),
+    shelterHPerShip: num(w.shelterHPerShip), shelterPctSea: num(w.shelterPctSea), shelterPctFleet: num(w.shelterPctFleet), downtimePctFleet: num(w.downtimePctFleet),
+    tankTotalM3: Math.round(tankM3) || null, tankCoverDays: demandM3Day > 0 ? round(tankM3 / demandM3Day, 2) : null,
+    weakestSite: worst?.name || null, maxHs: num(sim.vwrmValidation?.maxHs),
+  };
+}
 
 // Rule 3 (handoff): kunci join L1→L2→L3 + kelas output topologi.
 const OUTPUT_CLASS = { 'point-to-point': 'P2P', 'milk-run': 'MR', 'hub-spoke': 'H&S', 'hybrid': 'HYB' };
@@ -71,30 +93,30 @@ function funnelStatus(sim, l2status) {
 function extractFunnel(out, combo) {
   const op = out?.layer2?.operability || null;
   if (!op) return [];
-  const shortlist = out?.layer1?.shortlist || [];
-  const rankOf = new Map(shortlist.map((s, i) => [s.vessel, { rank: i + 1, cost: num(s.bestCostUsdMmbtu) }]));
   const cmpByV = new Map((op.comparison || []).map((r) => [r.vessel, r]));
   const targetPct = pct(op.serviceLevelTarget ?? 0.9);
   const classBase = OUTPUT_CLASS[combo.topology] || combo.topology;
   const scenarioId = combo.scenarioId;
-  const versionTag = `e${out?.layer1?.configVersion ?? '?'}`;
   return (op.results || []).map((r) => {
     const sim = r.sim || {};
     const cmp = cmpByV.get(r.vessel) || {};
     const nV = num(sim.numVessels ?? sim.fleetSize);
     const outputClass = nV ? `${classBase}-${nV}V` : classBase;
-    const rk = rankOf.get(r.vessel) || {};
+    const design = r.l1?.design || null;
     return {
       runUid: `${scenarioId}::${combo.topology}::${r.vessel}`,
-      scenarioId, versionTag, outputClass,
-      terminalName: combo.terminalName, scopeLabel: combo.groupLabel, topology: combo.topology,
+      scenarioId, logicVersion: combo.logicVersion, outputClass,
+      terminalName: combo.terminalName, scopeLabel: combo.groupLabel, numNodes: combo.locations.length, topology: combo.topology, designTopology: design?.topology || r.l1?.topology || null,
+      demandBbtud: round(totalBbtudOf(combo), 2), capacityM3: num(sim.capacityM3),
+      hub: sim.hub?.name || null, feeders: sim.hub ? (sim.hub.feederLoops || []).map((f) => `${String(f.feeder).replace(/ #\d+$/, '')} ${f.capacityM3} m³`).join(' + ') : null,
       demandPct: combo.demandPct, year: combo.year, vessel: r.vessel,
-      l1Rank: rk.rank ?? null, l1CostUsdMmbtu: rk.cost ?? null,
+      l1Rank: num(r.l1?.rank), l1CostUsdMmbtu: num(r.l1?.costUsdMmbtu), l1ServiceLevelPct: num(design?.l1?.minSitePct ?? design?.l1?.serviceLevelPct),
       l2RawStatus: cmp?.l2?.status || r.status || null,
       funnelStatus: r.error ? 'L2_ERROR' : funnelStatus(sim, cmp?.l2?.status),
-      // SL = energyServiceLevel (basis kelulusan), availability = supplyAvailability (min-lokasi, pendamping)
-      serviceLevelPct: pct(sim.kpi?.energyServiceLevel ?? sim.fillRate ?? sim.serviceLevel), serviceLevelTargetPct: targetPct,
+      // SL = lokasi terendah (basis kelulusan), availability = supplyAvailability (min-lokasi, pendamping)
+      serviceLevelPct: pct(sim.serviceLevel), serviceLevelTargetPct: targetPct,
       supplyAvailabilityPct: pct(sim.kpi?.supplyAvailability ?? sim.serviceLevel),
+      ...weatherImpact(sim),
       fillRatePct: pct(sim.fillRate), vesselAvailPct: pct(sim.vesselAvailability),
       reroutes: num(sim.vwrm?.reroutes), rerouteNm: num(sim.vwrm?.rerouteNm),
       shelters: num(sim.vwrm?.shelters), shelterH: num(sim.vwrm?.shelterH),
@@ -122,10 +144,11 @@ function extractKpi(out) {
     operabilityError: op?.error || null,
     l1BestVessel: l1best?.vessel || null,
     l1CostUsdMmbtu: num(l1best?.bestCostUsdMmbtu),
+    ...weatherImpact(sim),
     selectedVessel: selName,
     l2Status: l2.status || null,
     l2CostUsdMmbtu: num(l2.costUsdMmbtuActual != null ? l2.costUsdMmbtuActual : (l2.costUsdMmbtuIndicative != null ? l2.costUsdMmbtuIndicative : l2.costUsdMmbtu)),
-    serviceLevelPct: num(sim.kpi?.energyServiceLevel != null ? sim.kpi.energyServiceLevel * 100 : (sim.fillRate != null ? sim.fillRate * 100 : (sim.serviceLevel != null ? sim.serviceLevel * 100 : (l2.serviceLevel != null ? l2.serviceLevel * 100 : null)))),
+    serviceLevelPct: num(sim.serviceLevel != null ? pct(sim.serviceLevel) : (l2.serviceLevel != null ? l2.serviceLevel * 100 : null)),
     supplyAvailabilityPct: num(sim.kpi?.supplyAvailability != null ? sim.kpi.supplyAvailability * 100 : (sim.serviceLevel != null ? sim.serviceLevel * 100 : null)),
     serviceLevelTargetPct: num((op?.serviceLevelTarget ?? 0.9) * 100),
     fillRatePct: num(sim.fillRate != null ? sim.fillRate * 100 : null),
@@ -216,7 +239,7 @@ function computeNetworkMetrics(out, c) {
   if (!src) { const t = locs.find((l) => /terminal|source|origin/i.test(String(l.type || ''))); src = (t && valid.find((l) => l.name === t.name)) || valid[0]; }
   const nodes = valid.filter((l) => l.name !== src.name);
   if (!nodes.length) return {};
-  const demand = c.demand || {};
+  const demand = c.demandBbtud || {};
   const sourceDistByLoc = {};
   let wNum = 0, wDen = 0;
   for (const nd of nodes) {
@@ -289,31 +312,25 @@ function computeRcSummary(out, c, bbtud) {
   };
 }
 
-// --- Working-storage autonomy agregat (hari) — rumus identik supplychainEngine (fillPct - unpumpPct) ----------
-function computeAutonomyDays(sim, c, bbtud) {
-  const totalStorageM3 = pickN(sim.totalStorageM3, sim.storageM3);
-  if (totalStorageM3 == null || !(Number(bbtud) > 0)) return { autonomyDays: null, autonomyToRtd: null };
+// --- Ketahanan tangki (hari) = volume kerja ÷ demand harian; rumus sama dengan supplychainEngine (fillPct − unpumpPct) ---
+function computeAutonomyDays(sim, c) {
+  const { tankTotalM3, tankCoverDays } = weatherImpact(sim);
+  if (!(tankCoverDays > 0)) return { totalStorageM3: tankTotalM3, autonomyDays: null, autonomyToRtd: null };
   const p = c.baseParams || {};
   let fillPct = Number(p.filling_pct); if (fillPct > 1) fillPct /= 100; if (!(fillPct > 0)) fillPct = 0.98;
   let unpump = Number(p.unpumpable_pct); if (unpump > 1) unpump /= 100; if (!(unpump >= 0)) unpump = 0.05;
-  const workingFrac = Math.max(0.05, fillPct - unpump);
-  const demM3Day = (Number(bbtud) * 1000) / 23.785; // mmbtuPerM3 default engine
-  if (!(demM3Day > 0)) return { autonomyDays: null, autonomyToRtd: null };
-  const autonomyDays = (totalStorageM3 * workingFrac) / demM3Day;
-  const rtd = pickN(sim.rtdDays, sim.rtd);
-  return { autonomyDays: +autonomyDays.toFixed(2), autonomyToRtd: rtd ? +(autonomyDays / rtd).toFixed(3) : null };
+  const autonomyDays = tankCoverDays * Math.max(0.05, fillPct - unpump);
+  const rtd = sim.bindingActualCycleH > 0 ? sim.bindingActualCycleH / 24 : null;
+  return { totalStorageM3: tankTotalM3, autonomyDays: +autonomyDays.toFixed(2), autonomyToRtd: rtd ? +(autonomyDays / rtd).toFixed(3) : null };
 }
 
 // --- Service Level vs Availability ------------------------------------------------------------------------
-// LULUS Layer 2 diputuskan atas energyServiceLevel (energi terlayani/demand), BUKAN supplyAvailability
-// (1 − jam stockout/jam horizon, MIN antar-lokasi). Dulu emitter salah pakai sim.serviceLevel (=availability)
-// sebagai "service level" → dashboard menampilkan SL rendah (mis. 2%) di baris LOLOS. Emit KEDUANYA terpisah.
-function energySlPct(sim, l2) {
+// LULUS Layer 2 diputuskan atas sim.serviceLevel = service level lokasi terendah (energi terlayani ÷ demand per lokasi).
+// supplyAvailability (1 − jam stockout/jam horizon) dikeluarkan terpisah.
+function siteSlPct(sim, l2) {
   return pickN(
-    sim?.kpi?.energyServiceLevel != null ? sim.kpi.energyServiceLevel * 100 : null,
-    sim?.fillRate != null ? sim.fillRate * 100 : null,
-    l2?.serviceLevel != null ? l2.serviceLevel * 100 : null,
     sim?.serviceLevel != null ? sim.serviceLevel * 100 : null,
+    l2?.serviceLevel != null ? l2.serviceLevel * 100 : null,
   );
 }
 function availabilityPct(sim, l2) {
@@ -332,9 +349,8 @@ function buildL1SchemaRecords(out, c) {
   let nm = out?.layer1?.networkMetrics || out?.layer1?.infraPlan?.networkMetrics || {};
   if (!nm || !Object.keys(nm).length || nm.rdMstRatio == null) nm = computeNetworkMetrics(out, c);
   const classBase = OUTPUT_CLASS[c.topology] || c.topology;
-  const mmscfd = Object.values(c.demand || {}).reduce((a, b) => a + (Number(b) || 0), 0);
-  const hv = Number(c.baseParams?.heatingValue) || 1050; // BTU/scf (indikatif) → bbtud = mmscfd·hv/1000
-  const bbtud = +(mmscfd * hv / 1000).toFixed(2);
+  const bbtud = +totalBbtudOf(c).toFixed(3);
+  const mmscfd = Object.values(c.demandMmscfd || {}).reduce((a, b) => a + b, 0);
   const rcInfo = computeRcSummary(out, c, bbtud); // ringkasan RC per-run (sama utk semua kandidat scenario)
   const rcSummaryStr = rcInfo.rcSummaryJson ? JSON.stringify(rcInfo.rcSummaryJson) : null;
   const nowIso = new Date().toISOString();
@@ -352,7 +368,7 @@ function buildL1SchemaRecords(out, c) {
     const l2 = cmp.l2 || {};
     const t3 = sim.toLayer3 || {};
     const nV = pickN(sim.numVessels, sim.fleetSize);
-    const slPct = energySlPct(sim, l2);           // KPI kelulusan (energi terlayani / demand)
+    const slPct = siteSlPct(sim, l2);             // KPI kelulusan (lokasi terendah)
     const availPct = availabilityPct(sim, l2);    // ketersediaan min-lokasi (jam non-stockout) — pendamping
     const slTargetPct = pickN(
       sim.serviceLevelTarget != null ? sim.serviceLevelTarget * 100 : null,
@@ -362,11 +378,11 @@ function buildL1SchemaRecords(out, c) {
     const fstat = r.error ? 'L2_ERROR' : funnelStatus(sim, l2.status);
     // status 'OK' HANYA bila benar lolos L2; selain itu simpan kode sebab → baris gagal tetap ada di Master_All_Runs.
     const status = fstat === 'L2_PASS' ? 'OK' : fstat;
-    const auto = computeAutonomyDays(sim, c, bbtud); // fallback autonomy (engine tak emit sim.storageAutonomyDays)
+    const auto = computeAutonomyDays(sim, c);
     return {
       id: null,
       runUid: `${c.scenarioId}::${c.topology}::${r.vessel}`,
-      versionTag: 'l2',
+      versionTag: 'l2', logicVersion: c.logicVersion,
       scenarioId: c.scenarioId,
       blok: 'L2 Sweep Sensitivitas',
       subEksperimen: `${classBase} · demand ${c.demandPct}%`,
@@ -409,9 +425,9 @@ function buildL1SchemaRecords(out, c) {
       blackoutHours: pickN(sim.weatherDowntimeH, sim.blackoutHours),
       deficitVolM3: pickN(sim.unmetM3, sim.deficitVolM3),
       selectedVessels: r.vessel || null,
-      selectedHub: op.selectedHub || sim.hub || null,
+      selectedHub: sim.hub?.name || null,
       winningTankStrategy: sim.tankStrategy || null,
-      totalStorageM3: pickN(sim.totalStorageM3, sim.storageM3),
+      totalStorageM3: auto.totalStorageM3,
       bathyEngine: c.baseParams?.bathyEngine || 'batnas',
       bottomType: c.baseParams?.bottomType || null,
       siteCondition: c.baseParams?.siteWeatherEnabled === false ? 'OFF' : 'ON',
@@ -424,8 +440,8 @@ function buildL1SchemaRecords(out, c) {
       mstNm: pickN(nm.mstNm, sim.mstNm),
       demandWeightedDistNm: pickN(nm.demandWeightedDistNm, sim.demandWeightedDistNm),
       rdMstRatio: pickN(nm.rdMstRatio),
-      storageAutonomyDays: pickN(sim.storageAutonomyDays, auto.autonomyDays),
-      autonomyToRtdRatio: pickN(sim.autonomyToRtdRatio, auto.autonomyToRtd),
+      storageAutonomyDays: auto.autonomyDays,
+      autonomyToRtdRatio: auto.autonomyToRtd,
       networkMetricsJson: Object.keys(nm).length ? JSON.stringify(nm) : null,
       // DULU: JSON.stringify(stripSim(sim)) → embed seluruh sim (deret waktu per-3-jam setahun) ~215KB/baris
       // → results_l2 agregat >512MB (ERR_STRING_TOO_LONG) & TIDAK dipakai Python 04/05. Provenans penuh tetap di result.json.
@@ -441,7 +457,8 @@ function buildL1SchemaRecords(out, c) {
   const body = buildBody(combo);
   let out = null, kpi = null, err = null;
   try {
-    out = await runLayers(3, body);
+    combo.demandMmscfd = body.demand;
+    out = await runLayers(2, body);
     kpi = extractKpi(out);
     fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(trimResult(out), null, 2));
     // Rule 1+2+3: broad pool funnel per kapal kandidat (join keys + status tegas) → funnel.jsonl
@@ -451,7 +468,6 @@ function buildL1SchemaRecords(out, c) {
       const fc = funnel.reduce((a, f) => { a.funnelPool++; a[f.funnelStatus] = (a[f.funnelStatus] || 0) + 1; return a; }, { funnelPool: 0 });
       kpi = {
         ...kpi, scenarioId: combo.scenarioId, outputClass: OUTPUT_CLASS[combo.topology] || combo.topology,
-        versionTag: `e${out?.layer1?.configVersion ?? '?'}`,
         funnelPool: fc.funnelPool, l2Pass: fc.L2_PASS || 0, l2FailSL: fc.L2_FAIL_SL || 0,
         l2FailTOM: fc.L2_FAIL_TOM || 0, l2FailCompat: fc.L2_FAIL_COMPAT || 0, l2Err: fc.L2_ERROR || 0,
       };
@@ -489,8 +505,9 @@ function buildL1SchemaRecords(out, c) {
     kpi = { status: infeasible ? 'NO_CANDIDATE' : 'RUN_ERROR', statusCode: (typeof sc === 'number' ? sc : null), error: msg };
     fs.writeFileSync(path.join(dir, infeasible ? 'infeasible.txt' : 'error.txt'), (e && e.stack) ? e.stack : String(e));
   }
+  try { fs.rmSync(LOG_TMP, { recursive: true, force: true }); } catch (_) { /* dibersihkan pada run berikutnya */ }
   const durationS = +((Date.now() - t0) / 1000).toFixed(1);
-  const line = { comboKey: combo.comboKey, durationS, ...kpi };
+  const line = { comboKey: combo.comboKey, logicVersion: combo.logicVersion, durationS, ...kpi };
   fs.writeFileSync(path.join(dir, 'kpi.json'), JSON.stringify(line, null, 2));
   process.stdout.write('KPI ' + JSON.stringify(line) + '\n');
   // exit 1 HANYA untuk crash asli (RUN_ERROR) agar di-retry; NO_CANDIDATE/OK/NO_SELECTION = exit 0 (hasil sah).

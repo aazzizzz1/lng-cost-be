@@ -29,7 +29,8 @@ const base = { locations: ['Jeranjang', 'Maumere'], demand: { Jeranjang: 1.2, Ma
 
 test('Orkestrator Layer 2: horizon dari input, target 92%, komparasi & playback', async () => {
   const out = await runLayer2Operability({ base, l1, engine: { passedVessels: ['Small LNGC', 'Mini LNGC'], vesselFilter: { dropped: [] } }, prisma, W: null, runKey: 't' });
-  assert.strictEqual(out.horizon.days, 181); assert.strictEqual(out.serviceLevelTarget, 0.92);
+  assert.strictEqual(out.horizon.days, 180); // aturan Layer 1 (D01): tanpa +1
+  assert.strictEqual(out.serviceLevelTarget, 0.92);
   assert.strictEqual(out.comparison.length, 3);
   for (const r of out.comparison) console.log(`  ${r.vessel}: ${r.transition} | SL ${r.l2.serviceLevel} | ${r.failures.map((f) => f.code).join(', ')}`);
   assert.strictEqual(out.comparison[2].l2.status, 'GAGAL L2');

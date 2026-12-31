@@ -20,7 +20,8 @@ const path = require('path');
 const MAX_RUNS = 30;
 const MAX_LINES = 200000;
 const store = new Map(); // runId -> { lines, meta, startedAt, finishedAt, file }
-const LOG_DIR = path.join(__dirname, '..', '..', 'logs', 'layer2');
+// LAYER2_LOG_DIR: dipakai benchmark agar ribuan run-nya tidak menumpuk di log aplikasi
+const LOG_DIR = process.env.LAYER2_LOG_DIR || path.join(__dirname, '..', '..', 'logs', 'layer2');
 const QUIET = String(process.env.LAYER2_LOG || '').toLowerCase() === 'quiet';
 const FULL = String(process.env.LAYER2_LOG_DETAIL || '').toLowerCase() === 'full';
 
@@ -150,7 +151,7 @@ function logCandidate(log, out, i, total, extra = {}) {
     const sd = sim.horizon?.startDate;
     log.sub(`Simulasi horizon ${label} — ${sim.horizon?.days} hari, ${sim.fleetSize} kapal, ${sim.trips} trip, respons batas ${sim.exceedAction}`);
     log.kv('Cuaca', `${sim.weather?.mode || '-'} · sampel per sumber ${JSON.stringify(sim.weather?.stats?.bySource || {})}`);
-    log.calc('Service level', `MIN availability lokasi (${(sim.sites || []).map((s) => `${s.name} ${n(s.availability * 100, 1)}%`).join(', ')})`, `${n(sim.serviceLevel * 100, 2)}% vs target ${n(sim.serviceLevelTarget * 100, 0)}% → ${sim.pass ? 'LOLOS' : 'GAGAL'}`);
+    log.calc('Service level', `MIN lokasi, terlayani ÷ demand (${(sim.sites || []).map((s) => `${s.name} ${n(s.serviceLevel * 100, 1)}%`).join(', ')})`, `${n(sim.serviceLevel * 100, 2)}% vs target ${n(sim.serviceLevelTarget * 100, 0)}% → ${sim.pass ? 'LOLOS' : 'GAGAL'}`);
     log.calc('Fill rate', 'konsumsi ÷ demand', `${n(sim.fillRate * 100, 2)}%`);
     const db = sim.downtimeBreakdownH;
     if (db) {
@@ -190,11 +191,12 @@ function logCandidate(log, out, i, total, extra = {}) {
     const legs = sim.vwrmLegs || [];
     const shownLegs = new Set((FULL ? legs : legs.filter((l) => l.status !== 'NORMAL' || l.n <= 2)).map((l) => l.n));
     log.sub(`VWRM per leg (${legs.length} leg${FULL ? '' : `; terminal ${shownLegs.size}: tidak normal + 2 pertama · file unduhan: semua leg + cuaca per 3 jam`})`);
+    if (out.routesInDb) log.kv('Posisi & cuaca per 3 jam', `tabel SpatialRouteCache, routeKey L2|${log.id}|${label === 'STRESS' ? 'stress' : 'nominal'}|${out.vessel}|<asal>|<tujuan>`);
     for (const l of legs) {
       const out1 = shownLegs.has(l.n) ? log.line : log.detail;
       out1(`   #${pad(l.n, 4)} ${pad(l.unit, 18)} ${pad(`${l.from} → ${l.to}`, 34)} ${Hfmt(l.startH, sd)} → ${Hfmt(l.endH, sd)} · ${n(l.sailedNm, 0)} NM · ${n(l.durationH, 1)} j (nominal ${n(l.nominalH, 1)}, +${n(l.extraH, 1)}) · ${l.status} · Hs maks ${n(l.stats.maxHs)} m / ${n(l.stats.maxWindKt, 1)} kn`);
       for (const e of l.events || []) out1(`         ${Hfmt(e.tH, sd)} ${pad(e.mode, 16)} ${pad(e.zone || '', 4)} Hs ${n(e.hs)} m · ${n(e.windKt, 1)} kn @ ${e.lat},${e.lon}${e.note ? ` — ${e.note}` : ''}`);
-      logTrack(log, l.track, sd);
+      if (!out.routesInDb) logTrack(log, l.track, sd);
     }
 
     // ── TOM per kunjungan: terminal = tidak BERHASIL + 2 pertama; file = semua + milestone + cuaca lokal per 3 jam ──

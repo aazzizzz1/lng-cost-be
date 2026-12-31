@@ -1,17 +1,14 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-
-// Provenance Layer 1 (selaras Code Layer 1 Rev.9.2.x). Dimasukkan ke runKey agar
-// hasil lama di SupplyChainRun tidak dipakai ulang saat versi engine/DB berubah.
-const SUPPLYCHAIN_LAYER1_ENGINE_VERSION = 'layer1-rev9.2.1-20261215';
+const { normalizeInitialInventoryConfig } = require('../utils/tankSimulationCore');
+const { ENGINE_VERSION: SUPPLYCHAIN_LAYER1_ENGINE_VERSION } = require('../engine/supplychainEngine');
+// Revisi penggabungan lokal: naikkan setiap perilaku Layer 1 berubah tanpa perubahan ENGINE_VERSION, supaya hasil lama di SupplyChainRun tidak dipakai ulang.
+const LOCAL_ENGINE_REVISION = 'l1-rev931-m2';
 const SUPPLYCHAIN_FUEL_ENGINE_VERSION = 'BBM Engine V2';
 const SUPPLYCHAIN_SEARCH_SPACE_POLICY = 'Best-Found Feasible Solution (Beam Search + Exact Held-Karp TSP)';
 
-// Checksum master-DB disesuaikan dengan layout lng-cost-be: sumber kebenaran Layer 1
-// ada di prisma/seedData/layer1/*.json (di-seed ke PostgreSQL) + utils/lngEnergyHelper.js.
-// Nilai ini TIDAK akan sama dengan checksum Code Layer 1 (path/berkas berbeda) — murni jejak provenance,
-// tidak mempengaruhi hasil komputasi Layer 1.
+// Sumber kebenaran Layer 1 di lng-cost-be: prisma/seedData/layer1/*.json (di-seed ke PostgreSQL) + utils/lngEnergyHelper.js.
 function computeMasterDbChecksum() {
   const backendRoot = path.resolve(__dirname, '..');
   const seedDir = path.join(backendRoot, 'prisma', 'seedData', 'layer1');
@@ -53,27 +50,30 @@ function validateSupplyChainInput(req, res, next) {
   const b = req.body || {};
 
   // Default values for automated/engineering params if omitted
+  // NOTE: heating_value sengaja TIDAK diberi default 1050 agar controller menyelesaikan GHV GIIGNL dinamis per terminal.
   const defaultParams = {
     loading_hour: 12,
-    scf_lng: 0.13,
-    scf_mgo: 0.18,
+    scf_lng: 165,
+    scf_mgo: 190,
     unpumpable_pct: 0.05,
     bog_pct: 0.0015,
     filling_pct: 0.98,
     gross_storage_pct: 1.1,
     analysis_year: 2028,
     inflation_rate: 0.025,
-    heating_value: 1050,
-    vessel_availability: 0.9726,
     allow_forced_lng: true,
   };
 
   if (b.params && typeof b.params === 'object') {
-    b.params = { ...defaultParams, ...b.params };
+    const mergedParams = { ...defaultParams, ...b.params };
+    if (mergedParams.heating_value === undefined || mergedParams.heating_value === null || mergedParams.heating_value === '') {
+      delete mergedParams.heating_value;
+    }
+    b.params = mergedParams;
   }
 
   // Harga referensi tunggal BBM (USD/ton), semua layer: satu harga untuk LNG, MDO, BOG dan bunker.
-  // Kosong = harga Code Layer 1 (MDO 543 / LNG 350) untuk engine dan harga database untuk sub-engine.
+  // Kosong = harga bawaan Layer 1 (LAYER1_DEFAULT_PRICES) untuk engine dan harga database untuk sub-engine.
   let singleFuelUsdPerTon = null;
   if (b.layer2FuelUsdPerTon === '' || b.layer2FuelUsdPerTon === null) delete b.layer2FuelUsdPerTon;
   if (b.layer2FuelUsdPerTon !== undefined && b.layer2FuelUsdPerTon !== null && b.layer2FuelUsdPerTon !== '') {
@@ -84,6 +84,8 @@ function validateSupplyChainInput(req, res, next) {
     if (b.params && typeof b.params === 'object') {
       b.params.harga_bbm = singleFuelUsdPerTon;
       b.params.harga_lng = singleFuelUsdPerTon;
+      // Harga tunggal selalu USD/ton, apa pun satuan harga LNG di form
+      b.harga_lng_unit = 'USD_PER_TON';
     }
   }
 
@@ -135,11 +137,11 @@ function validateSupplyChainInput(req, res, next) {
     return res.status(400).json({ error: 'layer2WeatherScenario harus nominal, stress atau both' });
   }
 
-  // Core required structure
+  // Core required structure (heating_value opsional: kosong = auto GIIGNL per terminal)
   const requiredParams = [
     'harga_bbm','harga_lng','scf_lng','scf_mgo','loading_hour','maintenance_days',
     'unpumpable_pct','bog_pct','filling_pct','gross_storage_pct',
-    'analysis_year','inflation_rate','Penyaluran','heating_value',
+    'analysis_year','inflation_rate','Penyaluran',
   ];
 
   // NEW: dukung terminal string atau array
@@ -159,12 +161,27 @@ function validateSupplyChainInput(req, res, next) {
     return res.status(400).json({ error: 'terminal (string atau array) dan locations[] wajib diisi' });
   }
 
-  if (!b.params || requiredParams.some((p) => typeof b.params[p] !== 'number')) {
-    const missing = requiredParams.filter(p => !b.params || typeof b.params[p] !== 'number');
+  if (!b.params || requiredParams.some((p) => typeof b.params[p] !== 'number' || !Number.isFinite(b.params[p]))) {
+    const missing = requiredParams.filter(p => !b.params || typeof b.params[p] !== 'number' || !Number.isFinite(b.params[p]));
     console.warn('[Validation Error] params tidak lengkap. Missing / non-numeric:', missing);
     return res.status(400).json({ error: 'params is incomplete', missing });
   }
-  if (!b.demand || typeof b.demand !== 'object') {
+
+  // Validasi optional override heating_value bila dikirim eksplisit oleh user
+  const rawHv = b.params?.heating_value ?? b.heating_value;
+  let normHeatingValue = null;
+  if (rawHv !== undefined && rawHv !== null && rawHv !== '') {
+    const parsedHv = Number(rawHv);
+    if (!Number.isFinite(parsedHv) || parsedHv <= 0) {
+      return res.status(400).json({ error: `heating_value harus berupa angka > 0 (diterima: ${rawHv})` });
+    }
+    normHeatingValue = parsedHv;
+    b.params.heating_value = parsedHv;
+  } else if (b.params) {
+    delete b.params.heating_value;
+  }
+
+  if (!b.demand || typeof b.demand !== 'object' || Array.isArray(b.demand)) {
     console.warn('[Validation Error] demand object wajib diisi');
     return res.status(400).json({ error: 'demand object is required' });
   }
@@ -179,6 +196,30 @@ function validateSupplyChainInput(req, res, next) {
   );
   if (normLocations.length < 1) {
     return res.status(400).json({ error: 'locations[] must contain at least one destination different from terminal(s)' });
+  }
+
+  // D04: Fail-fast validation — setiap lokasi destinasi aktif wajib memiliki demand angka finite > 0
+  const invalidDemands = [];
+  const normDemand = {};
+  for (const loc of normLocations) {
+    const rawVal = b.demand[loc];
+    const numVal = typeof rawVal === 'number'
+      ? rawVal
+      : (typeof rawVal === 'string' && rawVal.trim() !== '' ? Number(rawVal) : NaN);
+    if (!Number.isFinite(numVal) || numVal <= 0) {
+      invalidDemands.push({ location: loc, value: rawVal === undefined ? null : rawVal });
+    } else {
+      b.demand[loc] = numVal;
+      normDemand[loc] = numVal;
+    }
+  }
+  if (invalidDemands.length > 0) {
+    console.warn('[Validation Error D04] demand lokasi aktif tidak valid (<= 0 / NaN / kosong):', invalidDemands);
+    return res.status(400).json({
+      error: `Setiap lokasi aktif wajib memiliki demand angka > 0 (D04): ${invalidDemands.map(d => `${d.location}=${d.value}`).join(', ')}`,
+      code: 'INVALID_DEMAND_D04',
+      invalidDemands,
+    });
   }
 
   // normalize method (milk-run | hub-spoke | point-to-point)
@@ -284,6 +325,20 @@ function validateSupplyChainInput(req, res, next) {
     'bottomTypeOuter',
     'bottomTypeByLoc',
     'twin',
+    'outerChannelHs',
+    'harga_lng_unit',
+    'hargaLngUnit',
+    'heating_value',
+    'maintenance_replacement_mode',
+    'maintenanceReplacementMode',
+    'spot_charter_multiplier',
+    'spotCharterMultiplier',
+    'initial_inventory_mode',
+    'initialInventoryMode',
+    'initial_tank_pct',
+    'initialTankPct',
+    'fuelEngineVersion',
+    'searchSpacePolicy',
     // Layer 2 operability (TOM/VWRM/inventori) — tidak mengubah hasil engine Layer 1
     'serviceLevelTarget',
     'tomOptions',
@@ -301,13 +356,86 @@ function validateSupplyChainInput(req, res, next) {
     ? Object.fromEntries(Object.entries(b.params).filter(([k]) => !RUNTIME_EPHEMERAL_PARAM_KEYS.has(k)))
     : b.params;
 
-  const vcSrc = b.vesselConfig || b.params?.vesselConfig;
+  // FAIL-01: Normalize demandPeak so explicit peak overrides (e.g. ORF/Regas sizing) enter RunKey hash consistently
+  const rawTsArr = (Array.isArray(b.demandTimeSeries) && b.demandTimeSeries.length > 0)
+    ? b.demandTimeSeries
+    : (Array.isArray(b.params?.demandTimeSeries) && b.params.demandTimeSeries.length > 0 ? b.params.demandTimeSeries : null);
+  const tsPeakByLoc = {};
+  if (rawTsArr) {
+    for (const row of rawTsArr) {
+      const rLoc = row?.['Nama Lokasi Penerima'] || row?.location || row?.targetLoc;
+      let dVal = Number(row?.['Demand (MMSCFD)'] ?? row?.demand ?? NaN);
+      if (!Number.isFinite(dVal) || dVal <= 0) {
+        const raw3h = Number(row?.['Demand (MMSC / 3-Jam)'] ?? row?.['Demand (MMSCF / 3-Jam)'] ?? NaN);
+        if (Number.isFinite(raw3h) && raw3h > 0) dVal = raw3h * 8;
+      }
+      if (rLoc && Number.isFinite(dVal) && dVal > 0) {
+        if (!tsPeakByLoc[rLoc] || dVal > tsPeakByLoc[rLoc]) tsPeakByLoc[rLoc] = dVal;
+      }
+    }
+  }
+  const normDemandPeak = {};
+  for (const loc of [...normLocations].sort()) {
+    const paramPeak = Number(b.params?.demandPeak?.[loc]);
+    const bodyPeak = Number(b.demandPeak?.[loc]);
+    const tsPeak = Number(tsPeakByLoc[loc]);
+    const baseDemand = Number(normDemand[loc]);
+    let chosenPeak = baseDemand;
+    if (Number.isFinite(tsPeak) && tsPeak > 0) chosenPeak = Math.max(chosenPeak, tsPeak);
+    if (Number.isFinite(bodyPeak) && bodyPeak > 0) chosenPeak = bodyPeak;
+    if (Number.isFinite(paramPeak) && paramPeak > 0) chosenPeak = paramPeak;
+    normDemandPeak[loc] = Number(chosenPeak.toFixed(6));
+  }
+
+  // A03: Normalize initial tank inventory mode ('startup' 0% vs 'steady_state' user % default 50%)
+  const initInvCfg = normalizeInitialInventoryConfig({
+    params: b.params || {},
+    initialInventoryMode: b.initialInventoryMode,
+    initial_inventory_mode: b.initial_inventory_mode,
+    initialTankPct: b.initialTankPct,
+    initial_tank_pct: b.initial_tank_pct,
+    fillingPct: b.params?.filling_pct,
+    unpumpablePct: b.params?.unpumpable_pct,
+  });
+
+  const vcSrc = b.vesselConfig || b.params?.vesselConfig || b.twin;
   const rawBulan = b.bulan ?? b.params?.bulan;
   const rawWeatherMode = b.weatherMode || b.params?.weatherMode;
   const rawMaxJetty = b.maxJettyM ?? b.params?.maxJettyM;
   const rawBathy = b.bathyEngine || b.params?.bathyEngine;
+  const normBathyEngine = (rawBathy === 'batnas' ? 'batnas' : 'gebco');
+  const normSiteWeatherEnabled = b.siteWeatherEnabled !== undefined
+    ? Boolean(b.siteWeatherEnabled)
+    : (b.params?.siteWeatherEnabled !== undefined ? Boolean(b.params.siteWeatherEnabled) : true);
+  const rawOuterHs = b.outerChannelHs ?? b.params?.outerChannelHs;
+  const parsedOuterHs = (rawOuterHs !== undefined && rawOuterHs !== null && rawOuterHs !== '') ? Number(rawOuterHs) : NaN;
+  const normOuterChannelHs = normSiteWeatherEnabled
+    ? null
+    : (Number.isFinite(parsedOuterHs) ? Math.max(0, Math.min(15, parsedOuterHs)) : 1.5);
+  const rawLngUnit = String(
+    b.harga_lng_unit ?? b.hargaLngUnit ?? b.params?.harga_lng_unit ?? b.params?.hargaLngUnit ?? 'USD_PER_TON'
+  ).trim().toUpperCase();
+  const normHargaLngUnit = rawLngUnit === 'USD_PER_MMBTU' ? 'USD_PER_MMBTU' : 'USD_PER_TON';
+  const rawReliefMode = String(
+    b.maintenance_replacement_mode ?? b.maintenanceReplacementMode ?? b.params?.maintenance_replacement_mode ?? b.params?.maintenanceReplacementMode ?? 'deficit'
+  ).trim().toLowerCase();
+  const normReliefMode = (rawReliefMode === 'relief_vessel' || rawReliefMode === 'relief' || rawReliefMode === 'replace')
+    ? 'relief_vessel'
+    : 'deficit';
+  const rawSpotMult = b.spot_charter_multiplier ?? b.spotCharterMultiplier ?? b.params?.spot_charter_multiplier ?? b.params?.spotCharterMultiplier;
+  const parsedSpotMult = (rawSpotMult !== undefined && rawSpotMult !== null && rawSpotMult !== '') ? Number(rawSpotMult) : NaN;
+  const normSpotMult = (Number.isFinite(parsedSpotMult) && parsedSpotMult >= 0)
+    ? Number(Math.min(10, parsedSpotMult).toFixed(4))
+    : 2;
+  const normVesselConfig = {
+    enforceSameVessel: vcSrc ? (vcSrc.enforceSameVessel !== false) : true,
+    vesselNames: vcSrc && Array.isArray(vcSrc.vesselNames)
+      ? [...new Set(vcSrc.vesselNames.filter((n) => typeof n === 'string').map((n) => n.trim()).filter(Boolean))].sort()
+      : undefined,
+    shareTerminalORU: vcSrc ? (vcSrc.shareTerminalORU !== false) : true,
+  };
 
-  // canonical body for hashing (sertakan engineVersion + dbChecksum untuk provenance Layer 1)
+  // canonical body for hashing (Q02 / Q03: include engineVersion, dbChecksum, outerChannelHs, harga_lng_unit)
   const canonical = stableStringify({
     engineVersion: SUPPLYCHAIN_LAYER1_ENGINE_VERSION,
     dbChecksum: MASTER_DB_CHECKSUM,
@@ -315,21 +443,15 @@ function validateSupplyChainInput(req, res, next) {
     terminal_primary: primaryTerminal,
     locations: [...normLocations].sort(),
     params: canonicalParams,
-    demand: Object.keys(b.demand).sort().reduce((acc, k) => { acc[k] = b.demand[k]; return acc; }, {}),
+    demand: Object.keys(normDemand).sort().reduce((acc, k) => { acc[k] = normDemand[k]; return acc; }, {}),
+    demandPeak: normDemandPeak,
     base_year: b.base_year ?? b.params?.base_year ?? 2022,
     method: rawMethod,
     numVessels,
-    // Naikkan revisi ini setiap perilaku engine Layer 1 berubah agar hasil lama di SupplyChainRun tidak dipakai ulang.
-    engineRevision: 'l1-ref-v1',
+    engineRevision: LOCAL_ENGINE_REVISION,
     routingAlgorithm,
     ...(singleFuelUsdPerTon != null ? { layer2FuelUsdPerTon: singleFuelUsdPerTon } : {}),
-    vesselConfig: vcSrc ? {
-      enforceSameVessel: !!vcSrc.enforceSameVessel,
-      vesselNames: Array.isArray(vcSrc.vesselNames)
-        ? [...new Set(vcSrc.vesselNames.filter((n) => typeof n === 'string').map((n) => n.trim()).filter(Boolean))].sort()
-        : undefined,
-      shareTerminalORU: !!vcSrc.shareTerminalORU,
-    } : undefined,
+    vesselConfig: normVesselConfig,
     risk: b.risk || b.params?.risk || undefined,
     geo,
     vessels: normVessels,
@@ -338,12 +460,23 @@ function validateSupplyChainInput(req, res, next) {
     weatherEnabled: Boolean(b.weatherEnabled ?? b.params?.weatherEnabled ?? b.params?.weather_enabled),
     // Jendela prakiraan 3-jam (hitung ulang cuaca Layer 2); hanya masuk hash bila ada sehingga runKey Layer 1 tidak berubah.
     ...(typeof b.weatherTimestamp === 'string' ? { weatherTimestamp: b.weatherTimestamp } : {}),
-    siteWeatherEnabled: b.siteWeatherEnabled !== undefined ? Boolean(b.siteWeatherEnabled) : (b.params?.siteWeatherEnabled !== undefined ? Boolean(b.params.siteWeatherEnabled) : true),
+    siteWeatherEnabled: normSiteWeatherEnabled,
+    outerChannelHs: normOuterChannelHs,
+    harga_lng_unit: normHargaLngUnit,
+    heating_value: normHeatingValue,
+    ...(initInvCfg.mode === 'steady_state' ? {
+      initialInventoryMode: 'steady_state',
+      initialTankPct: initInvCfg.initialPct,
+    } : {}),
+    ...(normReliefMode === 'relief_vessel' ? {
+      maintenanceReplacementMode: 'relief_vessel',
+      spotCharterMultiplier: normSpotMult,
+    } : {}),
     timeHorizon: b.timeHorizon || b.params?.timeHorizon || undefined,
     demandTimeSeries: (Array.isArray(b.demandTimeSeries) && b.demandTimeSeries.length > 0) ? b.demandTimeSeries : ((Array.isArray(b.params?.demandTimeSeries) && b.params.demandTimeSeries.length > 0) ? b.params.demandTimeSeries : undefined),
     maxJettyM: (typeof rawMaxJetty === 'number' ? rawMaxJetty : 0),
     // bathyEngine: pilih sumber data batimetri (hanya salah satu, bukan kombinasi)
-    bathyEngine: (rawBathy === 'batnas' ? 'batnas' : 'gebco'),
+    bathyEngine: normBathyEngine,
     lngProperties: b.lngProperties || b.params?.lngProperties || undefined,
     pipeDiameterOffshore: b.pipeDiameterOffshore ?? b.params?.pipeDiameterOffshore,
     pipeDiameterOnshore: b.pipeDiameterOnshore ?? b.params?.pipeDiameterOnshore,
@@ -367,29 +500,40 @@ function validateSupplyChainInput(req, res, next) {
   req.body.locations = normLocations;
   req.body.numVessels = numVessels;
   req.body.vessels = normVessels; // attach normalized vessels
-  req.body.bathyEngine = (b.bathyEngine === 'batnas' ? 'batnas' : 'gebco');
+  req.body.bathyEngine = normBathyEngine;
+  req.body.siteWeatherEnabled = normSiteWeatherEnabled;
+  if (!normSiteWeatherEnabled) {
+    req.body.outerChannelHs = normOuterChannelHs;
+    req.body.params.outerChannelHs = normOuterChannelHs;
+  } else {
+    delete req.body.outerChannelHs;
+    if (req.body.params) delete req.body.params.outerChannelHs;
+  }
+  req.body.harga_lng_unit = normHargaLngUnit;
+  req.body.params.harga_lng_unit = normHargaLngUnit;
+  req.body.demandPeak = normDemandPeak;
+  req.body.params.demandPeak = normDemandPeak;
+  req.body.initial_inventory_mode = initInvCfg.mode;
+  req.body.initial_tank_pct = initInvCfg.initialPct;
+  req.body.params.initial_inventory_mode = initInvCfg.mode;
+  req.body.params.initial_tank_pct = initInvCfg.initialPct;
+  req.body.params.fuelEngineVersion = SUPPLYCHAIN_FUEL_ENGINE_VERSION;
+  req.body.params.searchSpacePolicy = SUPPLYCHAIN_SEARCH_SPACE_POLICY;
+  req.body.params.maintenance_replacement_mode = normReliefMode;
+  req.body.params.spot_charter_multiplier = normSpotMult;
   req.body.trestleFunction = b.trestleFunction || b.params?.trestleFunction || 'auto';
   req.body.pileType = b.pileType || b.params?.pileType || 'auto';
-  req.body.trestleByLoc = b.trestleByLoc;
-  req.body.bottomTypeInner = b.bottomTypeInner || 'mud';
-  req.body.bottomTypeOuter = b.bottomTypeOuter || 'mud';
-  req.body.bottomTypeByLoc = b.bottomTypeByLoc || undefined;
+  req.body.trestleByLoc = b.trestleByLoc ?? b.params?.trestleByLoc;
+  req.body.bottomTypeInner = b.bottomTypeInner || b.params?.bottomTypeInner || 'mud';
+  req.body.bottomTypeOuter = b.bottomTypeOuter || b.params?.bottomTypeOuter || 'mud';
+  req.body.bottomTypeByLoc = b.bottomTypeByLoc || b.params?.bottomTypeByLoc || undefined;
 
   // vesselConfig (pengganti twin)
-  if (b.vesselConfig) {
-    req.body.vesselConfig = {
-      enforceSameVessel: !!b.vesselConfig.enforceSameVessel,
-      vesselNames: Array.isArray(b.vesselConfig.vesselNames) ? b.vesselConfig.vesselNames : undefined,
-      shareTerminalORU: !!b.vesselConfig.shareTerminalORU,
-    };
-  } else if (b.twin) {
-    // backward compat
-    req.body.vesselConfig = {
-      enforceSameVessel: !!b.twin.enforceSameVessel,
-      vesselNames: Array.isArray(b.twin.vesselNames) ? b.twin.vesselNames : undefined,
-      shareTerminalORU: !!b.twin.shareTerminalORU,
-    };
-  }
+  req.body.vesselConfig = {
+    enforceSameVessel: normVesselConfig.enforceSameVessel,
+    vesselNames: normVesselConfig.vesselNames,
+    shareTerminalORU: normVesselConfig.shareTerminalORU,
+  };
 
   next();
 }

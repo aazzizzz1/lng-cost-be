@@ -426,6 +426,7 @@ function evaluateMarineFuelAndVoyageEconomics({
   shoreStorageCapexUsd = 0,
   portCostPerTripUsd = 0,
   shoreAnnualOpexUsd = 0,
+  shoreOpexAlreadyProrated = false,
   numVessels,
   voyagesCount,
 }) {
@@ -600,7 +601,9 @@ function evaluateMarineFuelAndVoyageEconomics({
 
   const charterCostPeriodUsd = fleetRequired * (Number(vessel?.rentPerDayUSD) || 8000) * effectiveHorizonDays;
   const portCostPeriodUsd = effectiveTripsPeriod * portCostPerTripUsd;
-  const shoreOpexPeriodUsd = Number(shoreAnnualOpexUsd || 0) * (effectiveHorizonDays / calendarYearDays);
+  const shoreOpexPeriodUsd = shoreOpexAlreadyProrated
+    ? Number(shoreAnnualOpexUsd || 0)
+    : Number(shoreAnnualOpexUsd || 0) * (effectiveHorizonDays / calendarYearDays);
   const fuelCashPeriodUsd = effectiveTripsPeriod * fuelCashPerTripUsd;
   const bogUsedPeriodUsd = effectiveTripsPeriod * bogUsedPerTripUsd;
   const gcuPeriodUsd = effectiveTripsPeriod * gcuPerTripUsd;

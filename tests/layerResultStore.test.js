@@ -20,7 +20,7 @@ test('hasil dapat dimuat lewat runId maupun runKey, dan hasil lama dibuang', asy
     assert.equal((await store.load(key)).layer2.engine.seaPassage[0].weatherBasis, 'HORIZON_3H');
   }
   await store.save(result('run2', 'a2', 'b2'));
-  await store.save(result('run3', 'a3', 'b3'));
+  assert.deepEqual(await store.save(result('run3', 'a3', 'b3')), ['run1']);
   assert.equal(await store.load('run1'), null);
   assert.equal(await store.load('b1'), null);
   assert.equal((await store.load('b3')).runId, 'run3');

@@ -15,7 +15,7 @@ const pct = (v) => `${(v * 100).toFixed(1)}%`;
 function passReasonFailure(s) {
   const r = (s.passReasons || [])[0];
   const map = {
-    SERVICE_LEVEL_BELOW_TARGET: { code: 'L2-SERVICE-LEVEL', layer: 'Inventori', why: `Service level (availability) ${pct(s.serviceLevel)} di bawah target.` },
+    SERVICE_LEVEL_BELOW_TARGET: { code: 'L2-SERVICE-LEVEL', layer: 'Inventori', why: `Service level lokasi terendah ${pct(s.serviceLevel)} di bawah target.` },
     COMPATIBILITY_HOLD: { code: 'L2-TOM-COMPATIBILITY', layer: 'TOM (profil)', why: 'Compatibility kapal–terminal UNKNOWN dengan kebijakan HOLD → port call ditahan.' },
     PORT_CALL_ABORTED: { code: 'L2-TOM-ABORT', layer: 'TOM (port)', why: `Ada ${s.tom?.aborted || 0} port call aborted (compatibility/window cuaca).` },
   };
@@ -31,10 +31,18 @@ function diagnose(sim, { engineDropped, engineReason, engineStatus, engineScenar
   if (engineStatus === 'NOT_LISTED') f.push({ code: 'L2-ENGINE-NOT-LISTED', layer: 'Engine cuaca 3 jam', severity: 'WARN', why: `Kapal tidak muncul di tabel re-run engine dengan cuaca 3 jam (re-run hanya memakai skenario ${engineScenario || 'utama'} · ${engineMethod || '-'}; kandidat ini berasal dari ${l1?.sc || '-'} · ${l1?.topology || '-'}). Engine tidak memberi alasan penolakan, jadi kapal tidak dianggap gagal.`, how: 'Untuk kepastian, jalankan Layer 2 dengan skenario/topologi kandidat ini sebagai skenario utama (input skenario) atau batasi armada ke kapal ini.' });
   if (engineStatus === 'NOT_TESTED') f.push({ code: 'L2-ENGINE-NOT-TESTED', layer: 'Engine cuaca 3 jam', severity: 'WARN', why: `Engine cuaca 3 jam tidak menguji kapal ini (${engineReason || 'kuota kapal layak engine sudah terpenuhi'}). Ini bukan penolakan; kelayakan diputuskan oleh simulasi horizon VWRM + TOM + inventori di bawah.`, how: 'Bila perlu kepastian draft/UKC dari engine, batasi armada ke kapal ini lalu jalankan ulang.' });
   if (engineDropped) f.push({ code: 'L2-ENGINE-WEATHER', layer: 'Engine cuaca 3 jam', severity: 'FAIL', why: engineReason || 'Kapal tidak lolos run ulang engine Layer 1 dengan jendela cuaca 3 jam (draft/UKC, speed loss atau jetty).', how: 'Periksa draft vs kedalaman berth/rute (UKC), pilih kapal dengan draft lebih kecil atau ubah RC/lokasi berth.' });
-  const worst = [...sim.sites].sort((a, b) => a.availability - b.availability)[0];
-  if (sim.serviceLevel < target && worst) {
+  // Kapal gagal bila ada satu lokasi saja yang service level-nya di bawah target (sama dengan evaluatePass).
+  const below = sim.sites.filter((s) => s.serviceLevel < target).sort((a, b) => a.serviceLevel - b.serviceLevel);
+  if (below.length) {
+    const worst = below[0];
+    const comH = worst.preCommissioningH || 0;
     const extraTank = Math.ceil((worst.maxStockoutRunH / 24) * worst.demandM3Day * 1.1);
-    f.push({ code: 'L2-SERVICE-LEVEL', layer: 'Inventori', severity: 'FAIL', why: `Service level ${pct(sim.serviceLevel)} < target ${pct(target)}: ${worst.name} stockout ${worst.stockoutDays} hari (terpanjang ${worst.maxStockoutRunH} jam beruntun).`, how: `Tambah buffer tangki ≈ ${extraTank.toLocaleString('id-ID')} m³ di ${worst.name}, tambah 1 kapal / kapal lebih besar, atau turunkan target service level bila dapat diterima.` });
+    const total = sim.kpi?.energyServiceLevel;
+    const how = [
+      ...(extraTank > 0 ? [`Tambah buffer tangki ≈ ${extraTank.toLocaleString('id-ID')} m³ di ${worst.name}, tambah 1 kapal / kapal lebih besar, atau turunkan target service level bila dapat diterima.`] : []),
+      ...(comH > 0 ? ['Untuk menilai operasi normal tanpa masa startup, pilih kondisi awal tangki Steady-State di Layer 1.'] : []),
+    ];
+    f.push({ code: 'L2-SERVICE-LEVEL', layer: 'Inventori', severity: 'FAIL', why: `${below.length} dari ${sim.sites.length} lokasi di bawah target ${pct(target)}: ${below.map((s) => `${s.name} ${pct(s.serviceLevel)}`).join(', ')}. ${worst.name}: stockout ${worst.stockoutDays} hari (terpanjang ${worst.maxStockoutRunH} jam beruntun)${comH > 0 ? `, tangki mulai kosong dan kargo pertama tiba setelah ${Math.round(comH)} jam` : ''}.${total != null ? ` Total semua lokasi ${pct(total)}.` : ''}`, how: how.join(' ') });
   }
   const shelterPct = sim.vwrm.shelterH / (H * sim.fleetSize);
   const vp = sim.vwrm.policy;
@@ -110,4 +118,19 @@ function buildComparison(candidates, target, costRates = {}, mmbtuPerM3 = MMBTU_
   });
 }
 
-module.exports = { buildComparison, diagnose };
+/**
+ * Peringkat resmi Layer 2 (l2.rank): kandidat lolos dulu, diurutkan biaya aktual lalu skor disrupsi; kandidat gagal di bawahnya,
+ * diurutkan service level lokasi terendah. Peringkat ini boleh berbeda dari l1.rank. Mengisi l2.rank dan mengembalikan urutannya.
+ */
+function rankLayer2(comparison) {
+  const passed = (r) => r.l2.status === 'LOLOS L2';
+  const cost = (r) => r.l2.costUsdMmbtuActual ?? r.l2.costUsdMmbtuIndicative ?? Number.MAX_VALUE;
+  const sl = (r) => r.l2.serviceLevel ?? -1;
+  const ranked = [...comparison].sort((a, b) => (passed(b) - passed(a))
+    || (passed(a) ? cost(a) - cost(b) || (a.l2.disruptionScore ?? 0) - (b.l2.disruptionScore ?? 0) : sl(b) - sl(a))
+    || (a.l1.rank ?? 0) - (b.l1.rank ?? 0));
+  ranked.forEach((r, i) => { r.l2.rank = i + 1; });
+  return ranked;
+}
+
+module.exports = { buildComparison, rankLayer2, diagnose };

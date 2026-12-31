@@ -43,7 +43,8 @@ test('koridor memakai tanggal horizon dan tidak mengubah view asli', async () =>
   assert.equal(sp.weatherBasis, 'HORIZON_3H');
   for (const seg of [...sp.weatherCorridor, ...out.tables.ranking[0].routeLegs[0].weatherCorridor]) {
     assert.equal(seg.worstWaveMonth, '2028-01-01 15:00 UTC');
-    assert.ok(seg.maxHs <= 2.5);
+    assert.equal(seg.maxHs, 2.5, 'Hs asli periode run, tanpa pembatasan alur 1 m');
+    assert.equal(seg.siteKey, null, 'kelas site hanya dari histori');
   }
   assert.equal(view.report.seaPassage[0].weatherCorridor[0].worstWaveMonth, '2016-03');
   assert.equal(view.topResult.routeLegs[0].weatherCorridor[0].worstWaveMonth, '2016-03');

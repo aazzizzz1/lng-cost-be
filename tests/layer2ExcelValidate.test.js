@@ -15,8 +15,8 @@ const input = {
 // 8 titik × (Hs, angin); badai di titik laut S01 pada hari ke-10
 const weather = Array.from({ length: 70 * 8 }, (_, i) => Array.from({ length: 16 }, (_, k) => (k % 2 === 0 ? (k === 8 && i >= 80 && i < 96 ? 3.5 : 0.4) : (k === 9 && i >= 80 && i < 96 ? 18 : 8))));
 
-test('Validasi Excel: engine kode berjalan dengan cuaca per lokasi/leg dan profil TOM paksa', () => {
-  const { meta, sim } = run(input, weather);
+test('Validasi Excel: engine kode berjalan dengan cuaca per lokasi/leg dan profil TOM paksa', async () => {
+  const { meta, sim } = await run(input, weather);
   assert.strictEqual(meta.K, 2);
   assert.ok(sim.tomCalls.length > 3 && sim.vwrmLegs.length > 3);
   assert.strictEqual(sim.sites.find((s) => s.name === 'A').profileId, 'SBS_S', 'profil lokasi dari workbook dipakai');

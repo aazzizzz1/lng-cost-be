@@ -32,11 +32,13 @@ function createStore(dir = DEFAULT_DIR, maxFiles = MAX_FILES) {
     // Bagian indeks sinkron agar dua job yang selesai bersamaan tidak saling menimpa
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json.gz'))
       .map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.t - a.t);
-    for (const { f } of files.slice(maxFiles)) fs.unlinkSync(path.join(dir, f));
+    const evicted = files.slice(maxFiles).map(({ f }) => f.replace(/\.json\.gz$/, ''));
+    for (const id of evicted) fs.unlinkSync(fileOf(id));
     const kept = new Set(files.slice(0, maxFiles).map(({ f }) => f.replace(/\.json\.gz$/, '')));
     const index = readIndex();
     for (const key of [result.layer1?.view?.runKey, result.layer2?.engine?.view?.runKey]) if (key) index[key] = result.runId;
     fs.writeFileSync(indexFile, JSON.stringify(Object.fromEntries(Object.entries(index).filter(([, id]) => kept.has(id)))));
+    return evicted; // pemanggil menghapus rute 3 jam milik run ini dari database
   }
 
   /** @param {string} key runId layer atau runKey engine; null bila tidak ada */

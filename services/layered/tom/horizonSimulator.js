@@ -9,13 +9,14 @@
  *  Fill rate = volume tersalurkan ke konsumen / demand. Kandidat LOLOS Layer 2 bila service level ≥ target
  *  (bawaan 90 %, input pengguna) dan tidak ada port call yang aborted karena compatibility.
  */
-const { simulatePortCall } = require('./tomPortCallSimulator');
-const { simulateLeg, nmBetween } = require('./vwrmEngine');
+const { createFleetOps, fleetWeatherRates, deliveryLeadH, needsDispatch } = require('./fleetOps');
 const { resolveProfile, sizeClass } = require('./tomProfile');
+const { resolveRawHorizonDays, resolveCalendarYearDays } = require('../../../engine/supplychainEngine');
 const { getCappedVesselPumpRate } = require('../../portOperationService');
 
 const LNG_M3_PER_BBTUD_DAY = 1000 / 24.04; // konsisten dengan portOperationService (BBTUD → m³ LNG/hari)
 
+// Jumlah hari memakai aturan Layer 1 (D01): 2028-01-01 s.d. 2029-01-01 = 366 hari, tanpa +1.
 function resolveHorizon(body = {}) {
   const th = body.timeHorizon || body.params?.timeHorizon;
   const ts = body.demandTimeSeries || body.params?.demandTimeSeries;
@@ -23,34 +24,37 @@ function resolveHorizon(body = {}) {
     const ds = ts.map((r) => r.date || r.Tanggal || (r.Timestamp ? String(r.Timestamp).split(' ')[0] : null)).filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d)).sort();
     if (ds.length) {
       const s = new Date(ds[0]), e = new Date(ds[ds.length - 1]);
-      if (e >= s) return { startDate: ds[0], endDate: ds[ds.length - 1], days: Math.round((e - s) / 864e5) + 1, source: 'demandTimeSeries' };
+      if (e >= s) return { startDate: ds[0], endDate: ds[ds.length - 1], days: resolveRawHorizonDays(body), source: 'demandTimeSeries' };
     }
   }
   if (th?.startDate && th?.endDate) {
     const s = new Date(th.startDate), e = new Date(th.endDate);
-    if (!Number.isNaN(s.getTime()) && e >= s) return { startDate: th.startDate, endDate: th.endDate, days: Math.round((e - s) / 864e5) + 1, source: 'timeHorizon' };
+    if (!Number.isNaN(s.getTime()) && e >= s) return { startDate: th.startDate, endDate: th.endDate, days: resolveRawHorizonDays(body), source: 'timeHorizon' };
   }
   const cd = Number(body.params?.charter_days);
   const y = Number(body.params?.analysis_year) || new Date().getUTCFullYear();
-  const days = cd > 0 ? cd : 365;
-  return { startDate: `${y}-01-01`, endDate: new Date(Date.UTC(y, 0, days)).toISOString().slice(0, 10), days, source: cd > 0 ? 'charter_days' : 'default-365' };
+  const days = cd > 0 ? cd : resolveCalendarYearDays({ params: { analysis_year: y } }); // kabisat = 366, sama dengan Layer 1
+  return { startDate: `${y}-01-01`, endDate: new Date(Date.UTC(y, 0, days)).toISOString().slice(0, 10), days, source: cd > 0 ? 'charter_days' : 'default-tahun-analisis' };
 }
 
 /**
  * L2-09: Keputusan lulus operasional Layer 2 — SATU fungsi dipakai sim, snapshot/Excel, dan tabel komparasi,
  * agar aplikasi, Excel, dan playback tidak memberi status berbeda. LULUS bila:
- *   supply availability ≥ target  DAN  tidak ada compatibility hold  DAN  tidak ada port call aborted.
+ *   service level SETIAP lokasi ≥ target  DAN  tidak ada compatibility hold  DAN  tidak ada port call aborted.
+ * serviceLevel = service level lokasi terendah (siteServiceLevel). Total energi semua lokasi hanya dilaporkan.
  */
-function evaluatePass({ energyServiceLevel, supplyAvailability, target, compatHold = false, aborted = 0 }) {
+function evaluatePass({ serviceLevel, target, compatHold = false, aborted = 0 }) {
   const reasons = [];
-  // L2-04 (audit zero-deviation item 4): KPI UTAMA kelulusan = energyServiceLevel (servedMmbtu/targetMmbtu),
-  // bukan supplyAvailability (berbasis jam stockout). supplyAvailability tetap dilaporkan sebagai pendamping.
-  // Fallback ke supplyAvailability hanya bila energyServiceLevel tak diberikan (kompatibel mundur).
-  const primary = Number.isFinite(energyServiceLevel) ? energyServiceLevel : supplyAvailability;
-  if (!(primary >= target)) reasons.push('SERVICE_LEVEL_BELOW_TARGET');
+  if (!(serviceLevel >= target)) reasons.push('SERVICE_LEVEL_BELOW_TARGET');
   if (compatHold) reasons.push('COMPATIBILITY_HOLD');
   if (aborted > 0) reasons.push('PORT_CALL_ABORTED');
-  return { pass: reasons.length === 0, reasons, basis: Number.isFinite(energyServiceLevel) ? 'energyServiceLevel' : 'supplyAvailability' };
+  return { pass: reasons.length === 0, reasons };
+}
+
+/** Service level satu lokasi = energi terlayani ÷ demand (rumus per lokasi Layer 1, termasuk masa sebelum kargo pertama). */
+function siteServiceLevel({ consumedM3, unmetM3 }) {
+  const demand = consumedM3 + unmetM3;
+  return demand > 0 ? consumedM3 / demand : 1;
 }
 
 // L2-10: profil demand pembangkit — laju ekuivalen per periode 6 jam (00-06,06-12,12-18,18-24),
@@ -61,12 +65,22 @@ const DEMAND_SHAPES = {
   follower: [0.5, 1, 1, 1.5],
   peaker: [0, 0, 1, 3],
 };
-/** Laju demand (m³/jam) pada jam tH mengikuti profil pembangkit; tanpa profil → konstan (kompatibel mundur). */
-function demandRateAt(baseM3h, profile, tH) {
+/**
+ * Laju demand (m³/jam) pada jam tH. `stepsM3` = deret demand 3 jam dari file pengguna (m³ per langkah, sama dengan Layer 1);
+ * bila ada, deret itu dipakai. Tanpa deret → profil pembangkit; tanpa profil → konstan.
+ */
+function demandRateAt(baseM3h, profile, tH, stepsM3 = null) {
+  if (stepsM3) return stepsM3[Math.min(stepsM3.length - 1, Math.max(0, Math.floor(tH / 3)))] / 3;
   const shape = profile && DEMAND_SHAPES[profile];
   if (!shape) return baseM3h;
   const hod = ((tH % 24) + 24) % 24;
   return baseM3h * shape[Math.min(3, Math.floor(hod / 6))];
+}
+
+/** Akhir periode laju-konstan yang memuat jam tH: 3 jam (deret pengguna), 6 jam (profil), atau tak terbatas. */
+function demandPeriodEnd(profile, tH, stepsM3 = null) {
+  const len = stepsM3 ? 3 : profile ? 6 : null;
+  return len ? (Math.floor(tH / len + 1e-9) + 1) * len : Infinity;
 }
 
 /**
@@ -123,20 +137,66 @@ function transferredWithinHorizon(pc, H) {
     if (pc.arrivalH >= H) return 0;
     return full * Math.max(0, H - pc.arrivalH) / Math.max(1e-9, dep - pc.arrivalH);
   }
-  let v = 0;
-  for (const m of legs) {
-    const vol = Number(m.volumeM3) || 0;
-    if (m.endH <= H) v += vol;
-    else if (m.startH < H) v += vol * (H - m.startH) / Math.max(1e-9, m.endH - m.startH);
-  }
-  return Math.min(full, v);
+  if (legs[0].startH >= H) return 0;
+  // Yang dikurangkan adalah volume SETELAH horizon: volume ramp-up dan ramp-down saat stop tidak tercatat di milestone CARGO_TRANSFER,
+  // sehingga menjumlahkan milestone saja menghilangkan ratusan m³ per kunjungan (berat bagi tangki kecil dan feeder).
+  let late = 0;
+  for (const m of legs) if (m.endH > H) late += Number(m.volumeM3) * (m.endH - Math.max(H, m.startH)) / Math.max(1e-9, m.endH - m.startH);
+  return Math.max(0, full - late);
 }
+
+/** Neraca inventori lokasi (tangki penerima atau hub) sepanjang horizon H jam: konsumsi, stockout, boil-off, dan penerimaan kargo. */
+function createInventory(H) {
+  function advance(site, t) {
+    t = Math.min(t, H);
+    while (site.lastT < t - 1e-9) {
+      const dayEnd = (Math.floor(site.lastT / 24) + 1) * 24;
+      // L2-10: bila ada profil demand, batasi langkah pada batas periode 6 jam agar laju konstan per sub-langkah.
+      const periodEnd = demandPeriodEnd(site.demandProfile, site.lastT, site.demandStepsM3);
+      const t1 = Math.min(t, dayEnd, periodEnd);
+      const dt = t1 - site.lastT;
+      const rate = demandRateAt(site.demandM3h, site.demandProfile, site.lastT + 1e-9, site.demandStepsM3);
+      const need = rate * dt;
+      const avail = Math.max(0, site.inv - site.heelM3);
+      // Sama dengan Layer 1: sebelum kargo pertama (startup) = commissioning, demand belum terlayani tetapi bukan stockout.
+      if (!site.commissioned) { site.unmetM3 += need; site.preCommissioningH += dt; }
+      else if (avail >= need) { site.inv -= need; site.consumedM3 += need; site.curRunH = 0; }
+      else {
+        const soH = rate > 0 ? (need - avail) / rate : 0;
+        site.consumedM3 += avail; site.unmetM3 += need - avail; site.inv = site.heelM3;
+        site.stockoutH += soH; site.dayAcc.so += soH; site.curRunH += soH; site.maxStockoutRunH = Math.max(site.maxStockoutRunH, site.curRunH);
+      }
+      // L2-12: boil-off storage (BOR) — susut inventori di atas heel, proporsional waktu.
+      if (site.borDayFrac > 0 && site.inv > site.heelM3) {
+        const bo = Math.min(site.inv - site.heelM3, site.inv * site.borDayFrac * (dt / 24));
+        site.inv -= bo; site.borLossM3 += bo;
+      }
+      site.dayAcc.min = Math.min(site.dayAcc.min, site.inv);
+      site.lastT = t1;
+      if (Math.abs(t1 - dayEnd) < 1e-9) {
+        site.daily.push({ day: Math.round(dayEnd / 24), endM3: Math.round(site.inv), minM3: Math.round(site.dayAcc.min), stockoutH: +site.dayAcc.so.toFixed(2) });
+        site.dayAcc = { min: site.inv, so: 0 };
+      }
+    }
+  }
+  const deliver = (site, t, m3) => { advance(site, t); const room = Math.max(0, site.maxM3 - site.inv); const v = Math.min(room, m3); site.inv += v; site.deliveredM3 += v; if (site.inv > site.heelM3) site.commissioned = true; return v; };
+  return { advance, deliver };
+}
+
+/** Jam mulai dry-dock tahunan: 10 November (M11W2) di dalam horizon; tanpa tanggal yang cocok → 86% horizon. */
+function dryDockStartH(cfg, H) {
+  const sd = cfg.startDate ? new Date(cfg.startDate) : null;
+  if (!sd || Number.isNaN(sd.getTime())) return H * 0.86;
+  const h = (Date.UTC(sd.getUTCFullYear(), 10, 10) - sd.getTime()) / 36e5; // bulan indeks 10 = November
+  return h >= 0 && h <= H ? h : H * 0.86;
+}
+const isReliefMode = (p) => String(p.maintenance_replacement_mode || '').toLowerCase().includes('relief');
 
 async function simulateHorizon(cfg) {
   // L2-01: topologi hub-spoke → jalankan model jaringan FISIK mother→hub→feeder (modul terpisah).
   // Bila gagal (mis. data hub tak memadai) → fallback ke jalur milk-run dengan guardrail hubSpokeModeled=false.
   if (cfg.topology === 'hub-spoke' && cfg.hubSpoke !== false && !cfg._warmupProbe) {
-    try { return require('./hubSpokeSimulator').simulateHubSpoke(cfg); }
+    try { return await require('./hubSpokeSimulator').simulateHubSpoke(cfg); }
     catch (e) { cfg = { ...cfg, _hubSpokeError: e.message }; }
   }
   // L2-11: warm-up opsional — turunkan inventori awal dari simulasi periode sebelumnya, agar hasil tahunan
@@ -158,7 +218,6 @@ async function simulateHorizon(cfg) {
   const zeroDev = !!cfg.zeroDeviation;
   const target = Number.isFinite(cfg.serviceLevelTarget) ? cfg.serviceLevelTarget : 0.97; // L2-04: default 0.97 (bukan 0.90)
   const tomOpt = cfg.tomOptions || {};
-  const wx = cfg.weather;
   const vesselSpec = cfg.vessel;
   const nV = Math.max(1, Number(cfg.fleetSize) || 1);
   const topology = cfg.topology === 'point-to-point' ? 'point-to-point' : 'milk-run';
@@ -183,66 +242,11 @@ async function simulateHorizon(cfg) {
     const demandM3h = (Number(s.demandM3Day) || 0) / 24;
     const inv0 = Math.min(Number(s.initialM3), s.tankCapM3 * fillMax);
     // L2-10: demandProfile per lokasi (baseload/follower/peaker) → demand bervariasi dalam sehari (total harian tetap).
-    return { ...s, maxM3: s.tankCapM3 * fillMax, profile: prof, demandM3h, demandProfile: DEMAND_SHAPES[s.demandProfile] ? s.demandProfile : null, borDayFrac: storageBorFrac, ocimf: null, inv: inv0, initialInventoryM3: inv0, borLossM3: 0, lastT: 0, stockoutH: 0, unmetM3: 0, consumedM3: 0, deliveredM3: 0, daily: [], dayAcc: { min: Infinity, so: 0 }, calls: 0, maxStockoutRunH: 0, curRunH: 0 };
+    return { ...s, maxM3: s.tankCapM3 * fillMax, profile: prof, demandM3h, demandProfile: DEMAND_SHAPES[s.demandProfile] ? s.demandProfile : null, borDayFrac: storageBorFrac, ocimf: null, inv: inv0, initialInventoryM3: inv0, commissioned: inv0 > (Number(s.heelM3) || 0), preCommissioningH: 0, borLossM3: 0, lastT: 0, stockoutH: 0, unmetM3: 0, consumedM3: 0, deliveredM3: 0, daily: [], dayAcc: { min: Infinity, so: 0 }, calls: 0, maxStockoutRunH: 0, curRunH: 0 };
   });
 
-  const legKey = (a, b) => `${a}|${b}`;
-  const posOf = (name) => (name === terminal.name ? [terminal.lat, terminal.lon] : (() => { const s = sites.find((x) => x.name === name); return [s.lat, s.lon]; })());
-  const legOf = (a, b) => {
-    const fromPos = posOf(a), toPos = posOf(b);
-    let L = cfg.legs?.[legKey(a, b)];
-    // L2-04: rute A* simetris — bila arah ini belum dihitung engine, pakai geometri arah BALIK (dibalik urutannya),
-    // agar P2P (Terminal→S→Terminal) dan milk-run memakai basis jarak yang SAMA (jangan haversine utk satu arah, A* utk arah lain).
-    let reversed = false;
-    if (!(L && Array.isArray(L.waypoints) && L.waypoints.length > 1)) {
-      const Lr = cfg.legs?.[legKey(b, a)];
-      if (Lr && Array.isArray(Lr.waypoints) && Lr.waypoints.length > 1) { L = { nm: Lr.nm, waypoints: [...Lr.waypoints].reverse() }; reversed = true; }
-      else if (!L && Number.isFinite(Lr?.nm)) L = { nm: Lr.nm };
-    }
-    if (L && Array.isArray(L.waypoints) && L.waypoints.length > 1) return { from: a, to: b, nm: L.nm, waypoints: L.waypoints, fromPos, toPos, source: reversed ? 'engine-A*(balik)' : 'engine-A*' };
-    return { from: a, to: b, nm: (L?.nm) || nmBetween(fromPos, toPos) * 1.15, waypoints: [fromPos, toPos], fromPos, toPos, source: L?.nm ? 'engine-nm' : 'haversine×1.15' };
-  };
-  // Geometri rute per leg untuk playback (rute Layer 1/2 yang sama dengan yang dilayari VWRM), maks 600 titik per leg
-  const playbackRoutes = {};
-  const keepRoute = (leg) => {
-    const k = legKey(leg.from, leg.to);
-    if (playbackRoutes[k]) return;
-    const w = leg.waypoints, step = Math.max(1, Math.ceil(w.length / 600));
-    playbackRoutes[k] = { nm: +Number(leg.nm).toFixed(1), source: leg.source, waypoints: w.filter((_, i) => i % step === 0 || i === w.length - 1).map(([la, lo]) => [+Number(la).toFixed(4), +Number(lo).toFixed(4)]) };
-  };
-
   // ── inventori ──
-  function advance(site, t) {
-    t = Math.min(t, H);
-    while (site.lastT < t - 1e-9) {
-      const dayEnd = (Math.floor(site.lastT / 24) + 1) * 24;
-      // L2-10: bila ada profil demand, batasi langkah pada batas periode 6 jam agar laju konstan per sub-langkah.
-      const periodEnd = site.demandProfile ? (Math.floor(site.lastT / 6 + 1e-9) + 1) * 6 : Infinity;
-      const t1 = Math.min(t, dayEnd, periodEnd);
-      const dt = t1 - site.lastT;
-      const rate = demandRateAt(site.demandM3h, site.demandProfile, site.lastT + 1e-9);
-      const need = rate * dt;
-      const avail = Math.max(0, site.inv - site.heelM3);
-      if (avail >= need) { site.inv -= need; site.consumedM3 += need; site.curRunH = 0; }
-      else {
-        const soH = rate > 0 ? (need - avail) / rate : 0;
-        site.consumedM3 += avail; site.unmetM3 += need - avail; site.inv = site.heelM3;
-        site.stockoutH += soH; site.dayAcc.so += soH; site.curRunH += soH; site.maxStockoutRunH = Math.max(site.maxStockoutRunH, site.curRunH);
-      }
-      // L2-12: boil-off storage (BOR) — susut inventori di atas heel, proporsional waktu.
-      if (site.borDayFrac > 0 && site.inv > site.heelM3) {
-        const bo = Math.min(site.inv - site.heelM3, site.inv * site.borDayFrac * (dt / 24));
-        site.inv -= bo; site.borLossM3 += bo;
-      }
-      site.dayAcc.min = Math.min(site.dayAcc.min, site.inv);
-      site.lastT = t1;
-      if (Math.abs(t1 - dayEnd) < 1e-9) {
-        site.daily.push({ day: Math.round(dayEnd / 24), endM3: Math.round(site.inv), minM3: Math.round(site.dayAcc.min), stockoutH: +site.dayAcc.so.toFixed(2) });
-        site.dayAcc = { min: site.inv, so: 0 };
-      }
-    }
-  }
-  const deliver = (site, t, m3) => { advance(site, t); const room = Math.max(0, site.maxM3 - site.inv); const v = Math.min(room, m3); site.inv += v; site.deliveredM3 += v; return v; };
+  const { advance, deliver } = createInventory(H);
 
   // ── kapal ──
   // Atribut per SPEC kapal (kapasitas, BOR, muatan, heel, laju pompa). Dihitung per-spec agar armada HETEROGEN
@@ -288,145 +292,8 @@ async function simulateHorizon(cfg) {
     vessels = Array.from({ length: nV }, (_, i) => mkVessel(i, vesselSpec, baseAttr, null, null));
   }
   const fleetSizeEff = vessels.length;
-  const agg = { tom: { ocimf: { evaluatedH: 0, screenH: 0, alertH: 0, exceedH: 0, beamRiskH: 0, stops: 0, worst: null }, calls: 0, waitBerthH: 0, waitConnectH: 0, stoppedH: 0, stops: 0, restarts: 0, plannedEarlyStops: 0, aborted: 0, unknownHoldH: 0, contingencyH: 0, departureWaitH: 0, disconnectsUnderWeather: 0, assumedSteps: 0, steps: 0 }, vwrm: { legs: 0, shelterH: 0, shelters: 0, restrictedH: 0, rerouteNm: 0, reroutes: 0, delayDepartureH: 0, weatherExtraH: 0, maxHs: 0, maxWindKt: 0, contingencyH: 0, unknownH: 0, sailedNm: 0, nominalNm: 0, zoneH: {}, policy: null } };
-  const keyEvents = [];
-  // Detail per kunjungan (TOM) & per leg (VWRM) untuk UI & log Layer 2 — tidak ikut dipangkas seperti playback
-  const tomCalls = [], vwrmLegs = [];
-  const MAX_DETAIL = 600;
-  const pushEvt = (e) => { if (keyEvents.length < 800) keyEvents.push(e); };
-  const abortsByReason = {};
+  const { agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail } = createFleetOps({ cfg, terminal, nodes: sites, zeroDev });
   let loadedTotalM3 = 0; // L2-12 neraca: total volume termuat ke kapal di terminal (dalam horizon)
-
-  // ── L2-06: kapasitas berth & antrean per lokasi ──
-  // Jumlah berth = cfg.berthsByLoc[nama] / terminal.berths / site.berths (bawaan 1 = satu jetty SSLNG).
-  // Operasi simultan dibatasi jumlah berth; kapal menunggu bila semua berth terisi (interval occupancy tercatat).
-  const berthBusy = {};
-  const berthsAt = (name) => {
-    if (name === terminal.name) return Math.max(1, Number(cfg.terminal?.berths) || Number(cfg.berthsByLoc?.[name]) || 1);
-    const s = sites.find((x) => x.name === name);
-    return Math.max(1, Number(s?.berths) || Number(cfg.berthsByLoc?.[name]) || 1);
-  };
-  const berthFreeAt = (name, earliest) => {
-    const K = berthsAt(name);
-    const busy = (berthBusy[name] || []).filter((iv) => iv[1] > earliest + 1e-9);
-    if (busy.length < K) return earliest;
-    const cand = [earliest, ...busy.map((iv) => iv[1])].sort((x, y) => x - y);
-    for (const tc of cand) { if (busy.filter((iv) => iv[0] <= tc + 1e-9 && iv[1] > tc + 1e-9).length < K) return tc; }
-    return cand[cand.length - 1];
-  };
-
-  const portCall = (v, site, role, volume, qShore) => {
-    const locName = role === 'LOAD' ? terminal.name : site.name;
-    const locLat = role === 'LOAD' ? terminal.lat : site.lat, locLon = role === 'LOAD' ? terminal.lon : site.lon;
-    // L2-06: tahan kapal di anchorage sampai ada berth bebas (antrean), lalu catat occupancy berth.
-    // zeroDeviation: L1 tak memodelkan kontensi berth → lewati antrean (berth dianggap selalu tersedia).
-    const freeAt = zeroDev ? v.t : berthFreeAt(locName, v.t);
-    if (freeAt > v.t + 1e-9) {
-      const qH = freeAt - v.t;
-      v.segments.push({ type: 'QUEUE', role, site: locName, lat: locLat, lon: locLon, startH: +v.t.toFixed(2), endH: +freeAt.toFixed(2), note: 'Menunggu berth (antrean kapal)' });
-      v.budget.berthQueueH = (v.budget.berthQueueH || 0) + qH; v.budget.idleH += qH;
-      v.t = freeAt;
-    }
-    const prof = role === 'LOAD' ? termProfile : site.profile;
-    const lat = role === 'LOAD' ? terminal.lat : site.lat, lon = role === 'LOAD' ? terminal.lon : site.lon;
-    const pc = simulatePortCall({
-      vessel: v.spec, profile: prof, arrivalH: v.t, volumeM3: volume, qEffM3h: Math.min(v.qShip, qShore || v.qShip), action: role === 'LOAD' ? 'LOAD' : 'UNLOAD',
-      site: role === 'LOAD'
-        ? { level: terminal.siteLevel || 'MS2', currentMs: terminal.siteCurrentMs, headingDeg: terminal.headingDeg, fetchKm: terminal.fetchKm }
-        : { level: site.siteLevel, currentMs: site.siteCurrentMs, headingDeg: site.headingDeg, fetchKm: site.fetchKm },
-      // samplePort (opsional): penyedia cuaca per lokasi (mis. validasi Excel) — bawaan sampel grid di koordinat lokasi
-      weather: (tH, loc) => { const w = wx.samplePort ? wx.samplePort(tH, role === 'LOAD' ? terminal.name : site.name) : wx.sample(tH, lat, lon); return w ? { hs: w.wave, windKt: w.windKt, windDirDeg: w.windDirDeg, waveDirDeg: w.waveDirDeg, currentDirDeg: w.currentDirDeg, source: w.source } : null; },
-      options: tomOpt,
-    });
-    const a = agg.tom; a.calls++;
-    for (const k of ['waitBerthH', 'waitConnectH', 'stoppedH', 'stops', 'restarts', 'plannedEarlyStops', 'unknownHoldH', 'contingencyH', 'departureWaitH', 'disconnectsUnderWeather', 'assumedSteps', 'steps']) a[k] += pc.stats[k] || 0;
-    if (pc.ocimf) {
-      const tgt = role === 'LOAD' ? (agg.ocimfTerminal ||= { evaluatedH: 0, screenH: 0, alertH: 0, exceedH: 0, beamRiskH: 0, worst: null }) : (site.ocimf ||= { evaluatedH: 0, screenH: 0, alertH: 0, exceedH: 0, beamRiskH: 0, worst: null });
-      for (const k of ['evaluatedH', 'screenH', 'alertH', 'exceedH', 'beamRiskH']) { tgt[k] += pc.ocimf[k]; a.ocimf[k] += pc.ocimf[k]; }
-      a.ocimf.stops += pc.stats.ocimfStops || 0;
-      for (const w of [tgt, a.ocimf]) if (pc.ocimf.worst && (!w.worst || pc.ocimf.worst.ratio > w.worst.ratio)) w.worst = { ...pc.ocimf.worst, tH: pc.ocimf.worst.tH, site: role === 'LOAD' ? terminal.name : site.name };
-      tgt.mode = pc.ocimf.mode; tgt.headingKnown = pc.ocimf.headingKnown;
-    }
-    if (pc.aborted) { a.aborted++; abortsByReason[pc.abortReason] = (abortsByReason[pc.abortReason] || 0) + 1; }
-    v.budget.portH += pc.portStayH; v.budget.tomWaitH += pc.stats.waitBerthH + pc.stats.waitConnectH + pc.stats.stoppedH + pc.stats.departureWaitH;
-    const tomEvents = pc.events.filter((e) => !['CONTINUE', 'GO', 'GO_CONNECT', 'DEPART', 'START_TRANSFER', 'A01-B02', 'NORMAL_DISCONNECT', 'CALL_COMPLETED'].includes(e.decision));
-    v.segments.push({ type: 'PORT', role, site: role === 'LOAD' ? terminal.name : site.name, lat, lon, startH: pc.arrivalH, endH: pc.departAtH, profileId: pc.profileId, profileStatus: pc.profileStatus, volumeM3: Math.round(pc.transferredM3), plannedM3: Math.round(pc.volumePlannedM3), weatherDelayH: pc.weatherDelayH, aborted: pc.aborted, events: tomEvents.slice(0, 30), milestones: pc.milestones });
-    if (tomCalls.length < MAX_DETAIL) tomCalls.push({
-      n: tomCalls.length + 1, unit: v.name, role, site: role === 'LOAD' ? terminal.name : site.name, profileId: pc.profileId,
-      arrivalH: pc.arrivalH, departAtH: pc.departAtH, portStayH: pc.portStayH, nominalH: pc.nominalPortStayH, weatherDelayH: pc.weatherDelayH,
-      volumeM3: Math.round(pc.transferredM3), plannedM3: Math.round(pc.volumePlannedM3), stops: pc.stats.stops, restarts: pc.stats.restarts,
-      status: pc.aborted ? 'GAGAL' : (pc.weatherDelayH > 0.5 || pc.stats.stops) ? 'TERTUNDA' : 'BERHASIL', abortReason: pc.abortReason, milestones: pc.milestones, envSeries: pc.envSeries,
-    });
-    if (pc.weatherDelayH > 1 || pc.aborted || pc.stats.stops) pushEvt({ tH: pc.arrivalH, vessel: v.name, layer: 'TOM', site: role === 'LOAD' ? terminal.name : site.name, profile: pc.profileId, summary: `${role === 'LOAD' ? 'Muat' : 'Bongkar'}: tunda cuaca ${pc.weatherDelayH} j, stop ${pc.stats.stops}, restart ${pc.stats.restarts}${pc.aborted ? `, ABORT: ${pc.abortReason}` : ''}`, decisions: tomEvents.slice(0, 6).map((e) => `${e.decision}${e.breaches ? ` (${e.breaches.join(', ')})` : ''}`) });
-    if (pc.aborted || (pc.stats.stops > 0) || pc.weatherDelayH > 0.5) v._tripBad = true; // L2-08
-    // L2-06: catat interval occupancy berth [tiba, berangkat] agar kapal lain menunggu bila berth penuh.
-    (berthBusy[locName] ||= []).push([pc.arrivalH, pc.departAtRawH ?? pc.departAtH]);
-    v.t = pc.departAtRawH ?? pc.departAtH; // waktu tanpa pembulatan (pembulatan 0,01 j hanya untuk tampilan)
-    return pc;
-  };
-
-  const sail = async (v, to) => {
-    const leg = legOf(v.at, to);
-    const legWeather = (tH, lat, lon) => (wx.sampleLeg ? wx.sampleLeg(tH, leg.from, leg.to, lat, lon) : wx.sample(tH, lat, lon));
-    // sampleLeg (opsional): cuaca per leg (validasi Excel); speedModel (opsional): model kecepatan eksplisit
-    let res = simulateLeg({ vessel: v.spec, leg, startH: v.t, weather: legWeather, limits: cfg.vwrmLimits, options: cfg.vwrmOptions, policy: cfg.vwrmPolicy, speedModel: cfg.speedModel });
-    // Opsi C (reroute penghindar-cuaca nyata): bila leg ini memicu reroute DAN tersedia router A* cuaca (cfg.weatherRouteFn),
-    // hitung rute batimetri yang benar-benar menghindari sel Hs tinggi, lalu ULANGI leg di atas geometri nyata itu
-    // (preRouted: tanpa penalti-jarak proxy). Satu lintasan maju → efek ke waktu/biaya/service level eksak.
-    let sailedWaypoints = null;
-    if (cfg.weatherRouteFn && res.stats && (res.stats.reroutes || 0) > 0 && Array.isArray(leg.waypoints) && leg.waypoints.length > 1) {
-      try {
-        const wr = await cfg.weatherRouteFn({ leg, vessel: v.spec, departTH: v.t, policy: res.policy, weather: legWeather });
-        if (wr && Array.isArray(wr.waypoints) && wr.waypoints.length > 1 && Number(wr.nm) > 0) {
-          const res2 = simulateLeg({ vessel: v.spec, leg: { ...leg, waypoints: wr.waypoints, nm: wr.nm }, startH: v.t, weather: legWeather, limits: cfg.vwrmLimits, options: cfg.vwrmOptions, policy: cfg.vwrmPolicy, speedModel: cfg.speedModel, preRouted: true });
-          // Detour nyata = jarak rute A* penghindar-cuaca − jarak rute langsung engine yang sama (baseline weatherAvoid=null,
-          // bukan leg.nm precomputed) → apel-ke-apel; hanya dianggap REROUTE bila kapal benar-benar memutar (> MIN_DETOUR_NM).
-          const baseNm = Number(wr.baselineNm) > 0 ? Number(wr.baselineNm) : Number(leg.nm || 0);
-          const detourNm = +(Number(wr.nm) - baseNm).toFixed(2);
-          const MIN_DETOUR_NM = 1; // di bawah ini: A* tak menemukan jalur hindar berarti (sel Hs tinggi tak terhindari / rute sama)
-          // Selalu pakai simulasi geometri nyata (res2). Hanya LABEL+hitung reroute bila detour benar-benar terjadi;
-          // bila tidak, respons cuaca jujur jatuh ke shelter/dibatasi (bukan "reroute +0 NM" yang menyesatkan).
-          if (detourNm > MIN_DETOUR_NM) {
-            res2.stats.reroutes = Math.max(1, res2.stats.reroutes || 0);
-            res2.stats.rerouteNm = Math.max(0, detourNm);
-            res2.weatherRerouted = true;
-            sailedWaypoints = wr.waypoints;
-          }
-          res = res2;
-        }
-      } catch (e) { /* fallback: pakai hasil reroute proxy (res) bila router gagal/badai mengepung */ }
-    }
-    const a = agg.vwrm; a.legs++;
-    a.shelterH += res.stats.shelterH; a.shelters += res.stats.shelters; a.restrictedH += res.stats.restrictedH; a.rerouteNm += res.stats.rerouteNm; a.reroutes += res.stats.reroutes; a.delayDepartureH += res.stats.delayDepartureH; a.weatherExtraH += res.weatherExtraH; a.maxHs = Math.max(a.maxHs, res.stats.maxHs);
-    a.contingencyH += res.stats.contingencyH || 0; a.unknownH += res.stats.unknownH || 0; a.maxWindKt = Math.max(a.maxWindKt, res.stats.maxWindKt || 0);
-    a.sailedNm += res.sailedNm || 0; a.nominalNm += res.nm || 0; // L2-13 validasi VWRM: jarak layar realized vs nominal
-    if (res.zoneH) for (const [z, h] of Object.entries(res.zoneH)) a.zoneH[z] = (a.zoneH[z] || 0) + h;
-    if (res.policy && !a.policy) a.policy = { profile: res.policy.profile, limits: res.policy.limits, scenario: res.policy.scenario, basis: res.policy.basis, windAvoid: res.policy.windAvoid, hsLimitSource: res.policy.hsLimitSource || 'ROL', hsMax: res.policy.hsMax };
-    // Waktu tambahan cuaca dipisah: BERHENTI (shelter + tunda berangkat → downtime) vs LAMBAT (speed loss, dibatasi, reroute,
-    // manuver, contingency → kapal tetap berlayar; memperpanjang siklus, bukan downtime). weatherExtraH sudah mencakup tunda berangkat.
-    const stopH = (res.stats.shelterH || 0) + (res.stats.delayDepartureH || 0);
-    v.budget.sailingH += res.durationH - stopH; v.budget.vwrmWeatherH += res.weatherExtraH;
-    v.budget.vwrmStopH += stopH; v.budget.vwrmSlowH += Math.max(0, res.weatherExtraH - stopH);
-    if (cfg.recordTrack !== false) keepRoute(leg);
-    v.segments.push({ type: 'SAIL', from: leg.from, to: leg.to, startH: res.startH, endH: res.endH, nm: res.sailedNm, nominalNm: res.nm, routeSource: sailedWaypoints ? 'engine-A*(cuaca)' : leg.source, laden: v.cargo > v.heelOnboard + 1, track: cfg.recordTrack === false ? undefined : res.track, events: res.events.filter((e) => e.mode !== 'NORMAL'), weatherRerouted: !!sailedWaypoints, sailedWaypoints: (cfg.recordTrack === false || !sailedWaypoints) ? undefined : sailedWaypoints });
-    a.maneuverH = (a.maneuverH || 0) + (res.stats.maneuverH || 0); a.maneuvers = (a.maneuvers || 0) + (res.stats.maneuvers || 0);
-    if (vwrmLegs.length < MAX_DETAIL) {
-      const st = res.stats;
-      const status = st.contingencyH > 0 ? 'DISRUPSI' : (st.shelters || st.reroutes || st.delayDepartureH || st.maneuvers) ? 'RESPON CUACA' : st.restrictedH > 0 ? 'DIBATASI' : 'NORMAL';
-      vwrmLegs.push({
-        n: vwrmLegs.length + 1, unit: v.name, from: leg.from, to: leg.to, laden: v.cargo > v.heelOnboard + 1, routeSource: leg.source,
-        startH: res.startH, endH: res.endH, durationH: res.durationH, nominalH: res.nominalH, extraH: res.weatherExtraH, nm: res.nm, sailedNm: res.sailedNm,
-        stats: { shelters: st.shelters, shelterH: st.shelterH, reroutes: st.reroutes, rerouteNm: st.rerouteNm, delayDepartureH: st.delayDepartureH, restrictedH: st.restrictedH, maneuvers: st.maneuvers || 0, maneuverH: st.maneuverH || 0, contingencyH: st.contingencyH, unknownH: st.unknownH, maxHs: st.maxHs, maxWindKt: st.maxWindKt },
-        status, events: res.events.filter((e) => !['CONTINUE', 'NORMAL'].includes(e.mode)).slice(0, 40), track: res.track,
-      });
-    }
-    if (res.stats.shelters || res.stats.reroutes || res.stats.delayDepartureH || res.stats.contingencyH) pushEvt({ tH: res.startH, vessel: v.name, layer: 'VWRM', site: `${leg.from} → ${leg.to}`, summary: `Shelter ${res.stats.shelters}× (${res.stats.shelterH} j), reroute ${res.stats.reroutes}× (+${res.stats.rerouteNm} NM), tunda berangkat ${res.stats.delayDepartureH} j${res.stats.contingencyH ? `, contingency ${res.stats.contingencyH} j` : ''}`, decisions: res.events.filter((e) => !['NORMAL', 'CONTINUE', 'DEPART'].includes(e.mode)).slice(0, 6).map((e) => `${e.zone ? `${e.zone} ` : ''}${e.mode}: ${e.note || `Hs ${e.hs} m`}`) });
-    // BOG susut selama pelayaran (laden) — L2-12: akumulasi kehilangan untuk neraca energi
-    const endT = res.endRawH ?? res.endH; // waktu tanpa pembulatan
-    if (v.cargo > v.heelOnboard) { const bog = v.cap * v.borDay * ((endT - res.startH) / 24); const nc = Math.max(v.heelOnboard, v.cargo - bog); v.bogLossM3 += v.cargo - nc; v.cargo = nc; }
-    if ((res.stats.shelters > 0) || ((res.stats.contingencyH || 0) > 0) || ((res.stats.delayDepartureH || 0) > 0)) v._tripBad = true; // L2-08
-    v.at = to; v.t = endT;
-  };
 
   const projectedCover = (s, t) => { advance(s, Math.min(t, H)); return s.demandM3h > 0 ? (s.inv - s.heelM3) / s.demandM3h : Infinity; };
 
@@ -447,14 +314,8 @@ async function simulateHorizon(cfg) {
   // L2-10 (audit item 10): mode penggantian perawatan + jadwal dry-dock M11W2 (Nov minggu ke-2).
   //  • relief_vessel → kapal TIDAK berhenti (relief menutup rute; biaya spot charter sudah tercakup di Layer 1).
   //  • deficit       → shutdown dry-dock pada window M11W2 (bukan ~0,45·H / Juni) agar musim cuaca cocok dengan L1.
-  const reliefMode = String(p.maintenance_replacement_mode || '').toLowerCase().includes('relief');
-  const m11w2H = (() => {
-    const sd = cfg.startDate ? new Date(cfg.startDate) : null;
-    if (!sd || Number.isNaN(sd.getTime())) return H * 0.86; // tanpa tanggal → proporsi aman (~Nov)
-    const nov10 = Date.UTC(sd.getUTCFullYear(), 10, 10); // bulan index 10 = November, tgl 10 ≈ minggu ke-2
-    const h = (nov10 - sd.getTime()) / 36e5;
-    return h >= 0 && h <= H ? h : H * 0.86;
-  })();
+  const reliefMode = isReliefMode(p);
+  const m11w2H = dryDockStartH(cfg, H);
 
   let guard = 0;
   while (q.size && guard++ < 20000) {
@@ -478,10 +339,11 @@ async function simulateHorizon(cfg) {
       const deliverable = v.loadM3 - v.heelOnboard;
       const targets = v.order ? v.order : (topology === 'point-to-point' && fleetSizeEff >= sites.length ? [sites[(v.id - 1) % sites.length]] : sites);
       const leadH = (v.cycleH || nominalCycleH) * 0.4;
+      const dispatchLead = deliveryLeadH(v, [terminal.name, ...targets.map((s) => s.name)], legOf);
       let waited = 0;
       while (v.t + waited < H && waited < 24 * 60) {
         const room = targets.reduce((a, s) => { advance(s, Math.min(H, v.t + waited)); return a + Math.max(0, s.maxM3 - (s.inv - s.demandM3h * leadH)); }, 0);
-        if (room >= 0.8 * Math.min(deliverable, targets.reduce((a, s) => a + s.maxM3 - s.heelM3, 0))) break;
+        if (room >= 0.8 * Math.min(deliverable, targets.reduce((a, s) => a + s.maxM3 - s.heelM3, 0)) || needsDispatch(targets, dispatchLead, v.cycleH)) break;
         waited += 6;
       }
       if (waited > 0) { v.segments.push({ type: 'IDLE', site: terminal.name, lat: terminal.lat, lon: terminal.lon, startH: v.t, endH: v.t + waited, note: 'Menunggu ruang tangki di lokasi penerima' }); v.t += waited; v.budget.idleH += waited; }
@@ -490,7 +352,7 @@ async function simulateHorizon(cfg) {
     // 1) muat di terminal
     v._tripBad = false; // L2-08: mulai siklus/trip baru
     const loadVol = Math.max(0, v.loadM3 - v.cargo);
-    const pcLoad = portCall(v, null, 'LOAD', loadVol, terminal.qShoreM3h);
+    const pcLoad = portCall(v, terminal, 'LOAD', loadVol, terminal.qShoreM3h, termProfile);
     // L2-03: kargo = sisa di kapal + volume yang BENAR-BENAR dimuat (bukan dipaksa loadM3),
     // agar loading parsial/gagal/abort tidak menghasilkan LNG fiktif.
     // L2-02: hanya volume yang berpindah sebelum akhir horizon yang diakui.
@@ -520,7 +382,7 @@ async function simulateHorizon(cfg) {
       const nominalStay = 12;
       const room = Math.max(0, s.maxM3 - s.inv + s.demandM3h * nominalStay);
       const vol = Math.min(share, room);
-      const pc = portCall(v, s, 'UNLOAD', vol, s.qShoreM3h);
+      const pc = portCall(v, s, 'UNLOAD', vol, s.qShoreM3h, s.profile);
       s.calls++;
       // L2-02: hanya volume yang berpindah sebelum akhir horizon yang masuk inventori; waktu kirim dibatasi ≤ H.
       const deliverableInH = transferredWithinHorizon(pc, H);
@@ -544,15 +406,17 @@ async function simulateHorizon(cfg) {
       domainCheck: s.profile.domainCheck, ocimf: s.ocimf ? roundOc(s.ocimf) : null,
       siteLevel: s.siteLevel, tankCapM3: Math.round(s.tankCapM3), demandM3Day: +(s.demandM3h * 24).toFixed(1), calls: s.calls,
       deliveredM3: Math.round(s.deliveredM3), demandM3: Math.round(dem), fillRate: dem > 0 ? +(s.consumedM3 / dem).toFixed(4) : 1,
-      stockoutH: +s.stockoutH.toFixed(1), stockoutDays: +(s.stockoutH / 24).toFixed(2), maxStockoutRunH: +s.maxStockoutRunH.toFixed(1),
+      preCommissioningH: +s.preCommissioningH.toFixed(1), stockoutH: +s.stockoutH.toFixed(1), stockoutDays: +(s.stockoutH / 24).toFixed(2), maxStockoutRunH: +s.maxStockoutRunH.toFixed(1),
       // L2-11 inventori awal/akhir (neraca); L2-12 BOR; L2-10 profil; L2-15 recovery
       initialInventoryM3: Math.round(s.initialInventoryM3), endInventoryM3: Math.round(s.inv), borLossM3: Math.round(s.borLossM3),
       demandProfile: s.demandProfile || 'flat', recoveryH: +recoveryHours(s).toFixed(1),
-      availability: +(1 - s.stockoutH / H).toFixed(4), daily: s.daily,
+      serviceLevel: +siteServiceLevel(s).toFixed(4), availability: +(1 - s.stockoutH / H).toFixed(4), daily: s.daily,
     };
   });
-  // serviceLevel (engine) = supply availability sistem = min lokasi (1 − jam stockout / jam horizon) → proposal A_i (persamaan ketersediaan).
-  const serviceLevel = siteKpi.length ? Math.min(...siteKpi.map((s) => s.availability)) : 1;
+  // Penentu lulus: service level lokasi terendah.
+  const serviceLevel = Math.min(1, ...sites.map(siteServiceLevel));
+  // Ketersediaan pasokan sistem = min lokasi (1 − jam stockout / jam horizon) → proposal A_i.
+  const supplyAvailability = Math.min(1, ...siteKpi.map((s) => s.availability));
   const totDem = siteKpi.reduce((a, s) => a + s.demandM3, 0);
   const totCons = sites.reduce((a, s) => a + s.consumedM3, 0);
   const totUnmet = sites.reduce((a, s) => a + s.unmetM3, 0);
@@ -597,8 +461,7 @@ async function simulateHorizon(cfg) {
   const compatHold = sites.some((s) => s.profile.compatibility === 'UNKNOWN' && (tomOpt.unknownPolicy === 'HOLD'));
   const aborted = agg.tom.aborted || 0;
   // L2-09: keputusan lulus TUNGGAL dipakai bersama (snapshot/Excel pakai sim.pass; layerComparison pakai passDecision).
-  // Lulus operasional bila availability ≥ target DAN tidak ada compatibility hold DAN tidak ada port call aborted.
-  const passDecision = evaluatePass({ energyServiceLevel, supplyAvailability: serviceLevel, target, compatHold, aborted });
+  const passDecision = evaluatePass({ serviceLevel, target, compatHold, aborted });
   const pass = passDecision.pass;
 
   return {
@@ -610,7 +473,7 @@ async function simulateHorizon(cfg) {
     // Blok KPI eksplisit sesuai persamaan proposal (L2-07/08): service level energi, ketersediaan pasokan, reliabilitas trip.
     kpi: {
       energyServiceLevel: +energyServiceLevel.toFixed(4),       // persamaan (4): 1 − Σ energi tak terpenuhi / Σ demand
-      supplyAvailability: +serviceLevel.toFixed(4),             // persamaan A_i: 1 − jam stockout / jam horizon (min lokasi)
+      supplyAvailability: +supplyAvailability.toFixed(4),             // persamaan A_i: 1 − jam stockout / jam horizon (min lokasi)
       tripReliability: +tripReliability.toFixed(4),             // persamaan (5): 1 − trip disrupsi / trip terencana
       plannedTrips, disruptedTrips, unservedEnergyM3: Math.round(totUnmet), demandEnergyM3: Math.round(totDem),
       maxStockoutHours: +maxStockoutHours.toFixed(1), recoveryHours: +systemRecoveryH.toFixed(1), aborted,
@@ -639,6 +502,7 @@ async function simulateHorizon(cfg) {
     actualCyclesH: vessels.map((v) => ({ unit: v.name, cycleH: v.plannedTrips > 0 ? +((v.budget.sailingH + v.budget.portH) / v.plannedTrips).toFixed(2) : +((v.cycleH || nominalCycleH)).toFixed(2), trips: v.plannedTrips })),
     bindingActualCycleH: +Math.max(...vessels.map((v) => (v.plannedTrips > 0 ? (v.budget.sailingH + v.budget.portH) / v.plannedTrips : (v.cycleH || nominalCycleH)))).toFixed(2),
     timeBudgetH: r1(budget), weatherDowntimeH: +weatherDowntimeH.toFixed(1), weatherSlowH: +weatherSlowH.toFixed(1), fleetHours: fleetH,
+    weatherRates: fleetWeatherRates({ agg, budget, fleetH, units: fleetSizeEff }),
     downtimeBreakdownH: { maintenance: +(budget.maintenanceH || 0).toFixed(1), tomWait: +(budget.tomWaitH || 0).toFixed(1), vwrmStop: +(budget.vwrmStopH || 0).toFixed(1) },
     tom: { ...r1({ ...agg.tom, assumedDataPct: agg.tom.steps ? 100 * agg.tom.assumedSteps / agg.tom.steps : 0 }), ocimf: roundOc(agg.tom.ocimf) }, vwrm: { ...r1(agg.vwrm), zoneH: r1(agg.vwrm.zoneH), policy: agg.vwrm.policy, mode: cfg.vwrmPolicy?.mode || 'LEGACY' }, abortsByReason,
     terminalProfile: { profileId: termProfile.profileId, status: termProfile.status, domainCheck: termProfile.domainCheck, ocimf: agg.ocimfTerminal ? roundOc(agg.ocimfTerminal) : null },
@@ -653,4 +517,4 @@ function roundOc(o) {
   return { ...o, evaluatedH: r(o.evaluatedH), screenH: r(o.screenH), alertH: r(o.alertH), exceedH: r(o.exceedH), beamRiskH: r(o.beamRiskH) };
 }
 
-module.exports = { simulateHorizon, resolveHorizon, evaluatePass, hubInventoryStep, transferredWithinHorizon, demandRateAt, recoveryHours, DEMAND_SHAPES, LNG_M3_PER_BBTUD_DAY };
+module.exports = { simulateHorizon, resolveHorizon, createInventory, dryDockStartH, isReliefMode, roundOc, evaluatePass, siteServiceLevel, hubInventoryStep, transferredWithinHorizon, demandRateAt, demandPeriodEnd, recoveryHours, DEMAND_SHAPES, LNG_M3_PER_BBTUD_DAY };

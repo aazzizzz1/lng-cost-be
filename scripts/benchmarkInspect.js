@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const arg = (n, d) => { const a = process.argv.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : d; };
-const COMBOS_DIR = path.resolve(arg('combos', path.join(__dirname, '..', 'logs', 'benchmark', 'combos')));
+const COMBOS_DIR = path.resolve(arg('combos', path.join(__dirname, '..', 'logs', 'benchmark_l1', 'combos')));
 const N = Number(arg('n', 2)) || 2;
 
 function isNum(v) { return typeof v === 'number' && !Number.isNaN(v); }

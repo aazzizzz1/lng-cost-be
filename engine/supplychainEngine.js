@@ -37,10 +37,16 @@ const {
   calculatePortCallDuration,
 } = require('../services/portOperationService');
 const {
+  STEP_HOURS,
+  extractRowTimestampStr,
   simulateShipSyncedClusterTanks,
   normalizeInitialInventoryConfig,
   repeatSubAnnualTimeSeries,
+  preindexTimeSeriesByLocation,
+  buildStepTargetArrayForStop,
 } = require('../utils/tankSimulationCore');
+const ENGINE_VERSION = 'layer1-rev9.3.1';
+const ENABLE_STRATEGY_2 = false; // CORE-04 (Rev.9.3.0): Strategi 2 dinonaktifkan (dead code); seluruh skema memakai Strategi 1 (Lean RTD)
 const SEARCH_SPACE_POLICY_LABEL = 'Best-Found Feasible Solution (Beam Search + Exact Held-Karp TSP)';
 const prisma = require('../config/db');
 const { updateJobProgress } = require('../services/runProgressService');
@@ -103,6 +109,177 @@ function resolveEngineLngContext(terminalLngProps, params = {}, terminalName = '
     ghvBtuScf: ef.ghvBtuScf,
     hhvMassMjKg: ef.hhvMassMjKg,
     lngDensityKgM3: ef.lngDensityKgM3,
+  };
+}
+
+/**
+ * Rev.9.3.0: Agregasi demandTimeSeries seluruh lokasi klaster (Hub + Spokes) untuk simulasi Mother Vessel Hub & Spoke,
+ * agar Mother Vessel membaca total beban 3-jam klaster (bukan hanya demand lokal titik Hub).
+ */
+function buildAggregatedClusterTimeSeries(rawTimeSeries, hubLoc, allLocs = []) {
+  if (!Array.isArray(rawTimeSeries) || rawTimeSeries.length === 0 || !hubLoc) return rawTimeSeries;
+  const locSet = new Set((Array.isArray(allLocs) ? allLocs : []).map((l) => String(l || '').trim().toLowerCase()).filter(Boolean));
+  if (locSet.size === 0) return rawTimeSeries;
+
+  const byTs = new Map();
+  for (const r of rawTimeSeries) {
+    const rLoc = String(r?.['Nama Lokasi Penerima'] || r?.location || r?.targetLoc || r?.['Nama Lokasi'] || '').trim().toLowerCase();
+    if (!locSet.has(rLoc)) continue;
+    const tsStr = extractRowTimestampStr(r);
+    if (!tsStr) continue;
+    const raw3h = r?.['Demand (MMSC / 3-Jam)'] ?? r?.['Demand (MMSC/3-Jam)'] ?? r?.['MMSC / 3-Jam'];
+    const valMmscfd = Number(
+      r?.['Demand (MMSCFD)'] ??
+      r?.demand ??
+      r?.['Demand'] ??
+      (raw3h != null && raw3h !== '' ? Number(raw3h) * (24 / STEP_HOURS) : NaN)
+    );
+    if (!Number.isFinite(valMmscfd) || valMmscfd < 0) continue;
+    if (!byTs.has(tsStr)) {
+      byTs.set(tsStr, {
+        tsStr,
+        date: r?.date || r?.Tanggal || tsStr.slice(0, 10),
+        Jam: r?.Jam,
+        is3Hourly: Boolean(r?.is3Hourly || (r?.Jam != null && String(r.Jam).trim() !== '') || /\d{2}:\d{2}/.test(tsStr)),
+        sumMmscfd: 0,
+      });
+    }
+    byTs.get(tsStr).sumMmscfd += valMmscfd;
+  }
+
+  if (byTs.size === 0) return null;
+  let idx = 0;
+  return Array.from(byTs.values()).map((entry) => {
+    idx += 1;
+    return {
+      rowNum: idx,
+      'Nama Lokasi Penerima': hubLoc,
+      location: hubLoc,
+      'Demand (MMSCFD)': entry.sumMmscfd,
+      demand: entry.sumMmscfd,
+      date: entry.date,
+      Tanggal: entry.date,
+      Jam: entry.Jam,
+      is3Hourly: entry.is3Hourly,
+      timestamp: entry.tsStr,
+      Timestamp: entry.tsStr,
+    };
+  });
+}
+
+/**
+ * Rev.9.3.0: Rolling 1-RTD Peak-Shaving Buffer untuk skenario Peaker/Follower 3-jam fluktuatif.
+ * Jaminan ZERO-IMPACT (exact 0.0000 m³) pada demand flat maupun tidak adanya demandTimeSeries.
+ */
+function computeRollingRtdPeakMetrics({
+  route = [],
+  demandBBTUD = {},
+  rtdDays = 7,
+  horizonDays = 365,
+  preExpandedTimeSeries = null,
+  preindexedTsMap = null,
+  startDate = null,
+  lngCtx = null,
+  isP2P = false,
+} = {}) {
+  const peakShavingByLoc = {};
+  const maxRollingByLoc = {};
+  const empty = {
+    hasPeakerSurge: false,
+    peakShavingByLoc,
+    maxRollingByLoc,
+    clusterPeakSurgeM3: 0,
+    maxP2PLegM3: 0,
+  };
+  const hasPreindexed = preindexedTsMap instanceof Map && preindexedTsMap.size > 0;
+  if ((!hasPreindexed && (!Array.isArray(preExpandedTimeSeries) || preExpandedTimeSeries.length === 0)) || !Array.isArray(route) || route.length === 0) {
+    return empty;
+  }
+
+  const mmbtuPerM3 = Number(lngCtx?.mmbtuPerM3) > 0 ? Number(lngCtx.mmbtuPerM3) : 23.785;
+  const hvBtuScf = Number(lngCtx?.ghvBtuScf) > 0 ? Number(lngCtx.ghvBtuScf) : 1050;
+  const safeRtdDays = Math.max(0.25, Number(rtdDays) || 7);
+  const exactWinSteps = Math.max(1e-6, (safeRtdDays * 24) / STEP_HOURS);
+
+  const calcMaxRollingSum = (arr) => {
+    const n = arr.length;
+    if (n === 0) return 0;
+    const clampedWin = Math.min(n, exactWinSteps);
+    const fullSteps = Math.floor(clampedWin);
+    const remFrac = clampedWin - fullSteps;
+    if (fullSteps >= n) {
+      let tot = 0;
+      for (let i = 0; i < n; i++) tot += arr[i];
+      return tot;
+    }
+    let windowSum = 0;
+    for (let i = 0; i < fullSteps; i++) windowSum += arr[i];
+    let maxVal = windowSum + (remFrac > 1e-9 && fullSteps < n ? arr[fullSteps] * remFrac : 0);
+    const lastStart = remFrac > 1e-9 ? (n - fullSteps - 1) : (n - fullSteps);
+    for (let s = 1; s <= lastStart; s++) {
+      windowSum += arr[s + fullSteps - 1] - arr[s - 1];
+      const curVal = windowSum + (remFrac > 1e-9 ? arr[s + fullSteps] * remFrac : 0);
+      if (curVal > maxVal) maxVal = curVal;
+    }
+    return maxVal;
+  };
+
+  let anyUsedTs = false;
+  let numSteps = 0;
+  const locTargets = [];
+  let sumAvgRtdM3 = 0;
+  let maxP2PLegM3 = 0;
+
+  for (const loc of route) {
+    const avgBbtud = Math.max(0, Number(demandBBTUD?.[loc]) || 0);
+    const demM3Day = (avgBbtud / mmbtuPerM3) * 1000;
+    const avgRtdM3 = demM3Day * safeRtdDays;
+    sumAvgRtdM3 += avgRtdM3;
+
+    const built = buildStepTargetArrayForStop({
+      stop: { loc, demandM3Day: demM3Day },
+      horizonDays,
+      expandedTimeSeries: preExpandedTimeSeries,
+      preindexedTsMap,
+      startDate,
+      hvBtuScf,
+      mmbtuPerM3,
+    });
+    if (built.usedTimeSeries) anyUsedTs = true;
+    numSteps = built.targets.length;
+    locTargets.push({ loc, targets: built.targets, avgRtdM3 });
+
+    const maxRoll = built.usedTimeSeries ? calcMaxRollingSum(built.targets) : avgRtdM3;
+    const rawExcess = maxRoll - avgRtdM3;
+    const peakShave = rawExcess > 1e-3 ? rawExcess : 0;
+    peakShavingByLoc[loc] = peakShave;
+    maxRollingByLoc[loc] = peakShave > 0 ? maxRoll : avgRtdM3;
+    if (maxRollingByLoc[loc] > maxP2PLegM3) maxP2PLegM3 = maxRollingByLoc[loc];
+  }
+
+  if (!anyUsedTs || numSteps <= 0) {
+    return empty;
+  }
+
+  let clusterPeakSurgeM3 = 0;
+  if (!isP2P) {
+    const clusterTargets = new Float64Array(numSteps);
+    for (const item of locTargets) {
+      const tArr = item.targets;
+      for (let s = 0; s < numSteps; s++) clusterTargets[s] += tArr[s];
+    }
+    const maxClusterRoll = calcMaxRollingSum(clusterTargets);
+    const rawClusterExcess = maxClusterRoll - sumAvgRtdM3;
+    clusterPeakSurgeM3 = rawClusterExcess > 1e-3 ? rawClusterExcess : 0;
+  }
+
+  const hasPeakerSurge = clusterPeakSurgeM3 > 0 || Object.values(peakShavingByLoc).some((v) => v > 0);
+  return {
+    hasPeakerSurge,
+    peakShavingByLoc,
+    maxRollingByLoc,
+    clusterPeakSurgeM3,
+    maxP2PLegM3,
   };
 }
 
@@ -240,9 +417,11 @@ function evaluateVesselReliefCharter({
   rtdDays = 7,
   voyagesYear = null,
   routeLegs = [],
+  isP2P = false,
   maxDeliverableCargoCapM3 = null,
   horizonMeta = null,
   preExpandedTimeSeries = null,
+  preindexedTsMap = null,
   params = {},
 } = {}) {
   const normMode = (String(mode || 'deficit').trim().toLowerCase() === 'relief_vessel') ? 'relief_vessel' : 'deficit';
@@ -297,22 +476,25 @@ function evaluateVesselReliefCharter({
     rtdDays: Number(rtdDays) > 0 ? Number(rtdDays) : 7,
     voyagesYear,
     routeLegs,
+    isP2P: Boolean(isP2P),
     maxDeliverableCargoCapM3: tripCap,
     horizonDays: hDays,
     calendarYearDays: calDays,
     startDate: horizonMeta?.startDate || params?.timeHorizon?.startDate || null,
     maintDays: mDays,
     reliefMode: normMode,
-    timeSeries: preExpandedTimeSeries ? null : params?.demandTimeSeries,
+    timeSeries: (preindexedTsMap instanceof Map || preExpandedTimeSeries) ? null : params?.demandTimeSeries,
     preExpandedTimeSeries,
+    preindexedTsMap,
     hvBtuScf,
     mmbtuPerM3,
     fillingPct: fPct,
     unpumpablePct: uPct,
-    initialInventoryMode: params?.initial_inventory_mode || 'startup',
-    initialTankPct: params?.initial_tank_pct ?? 0,
+    initialInventoryMode: params?.initial_inventory_mode ?? params?.initialInventoryMode,
+    initialTankPct: params?.initial_tank_pct ?? params?.initialTankPct,
     params,
     recordSeries: false,
+    exportDiagnosticLog: Boolean(params?.exportDiagnosticLog),
   });
 
   const triggerSet = new Set(simRes.triggerLocations || []);
@@ -320,8 +502,11 @@ function evaluateVesselReliefCharter({
     diag.breachesHeel = triggerSet.has(diag.location);
     const stMatch = (simRes.stopStates || []).find((s) => s.loc === diag.location);
     if (stMatch) {
+      diag.serviceLevelEnergyPct = stMatch.serviceLevelEnergyPct ?? stMatch.serviceLevelVolumePct;
       diag.serviceLevelVolumePct = stMatch.serviceLevelVolumePct;
       diag.blackoutHours = stMatch.blackoutHours;
+      diag.normalBlackoutHours = stMatch.normalBlackoutHours ?? 0;
+      diag.maintBlackoutHours = stMatch.maintBlackoutHours ?? 0;
       diag.minOperationalLevelM3 = Math.round(stMatch.minOperationalLevelM3);
     }
   }
@@ -333,7 +518,11 @@ function evaluateVesselReliefCharter({
 
   const tankSimSummary = {
     isShipSynced: true,
+    tankSimVersion: simRes.tankSimVersion || 'tank-sim-rev9.3.1',
+    serviceLevelEnergyPct: simRes.serviceLevelEnergyPct ?? simRes.clusterServiceLevelPct,
     clusterServiceLevelPct: simRes.clusterServiceLevelPct,
+    vesselAvailabilityPct: simRes.vesselAvailabilityPct ?? (calDays > 0 ? Number(((1 - (mDays / calDays)) * 100).toFixed(4)) : 100),
+    preMaintTopUpActive: Boolean(simRes.preMaintTopUpActive),
     totalTargetM3: Math.round(simRes.totalTargetM3 * 100) / 100,
     totalServedM3: Math.round(simRes.totalServedM3 * 100) / 100,
     totalTargetMmbtu: Math.round(simRes.totalTargetMmbtu * 100) / 100,
@@ -342,13 +531,17 @@ function evaluateVesselReliefCharter({
     totalBlackoutHours: simRes.totalBlackoutHours,
     normalBlackoutHours: simRes.normalBlackoutHours ?? 0,
     maintBlackoutHours: simRes.maintBlackoutHours ?? 0,
+    blackoutReconciliationOk: simRes.blackoutReconciliationOk !== false,
     normalOperationUnservedM3: simRes.normalOperationUnservedM3 ?? 0,
     maintenanceUnservedM3: simRes.maintenanceUnservedM3 ?? 0,
+    preCommissioningDemandM3: simRes.preCommissioningDemandM3 ?? 0,
     maxTripDropM3: simRes.maxTripDropM3,
     massConservationOk: simRes.massConservationOk,
     voyageReconciliationOk: simRes.voyageReconciliationOk ?? true,
     initialInventoryConfig: simRes.initialInventoryConfig,
+    m11w2Window: simRes.m11w2Window || simRes.effectiveM11W2Window || null,
     reconciliation: simRes.reconciliation,
+    diagnosticLog: simRes.diagnosticLog || undefined,
     stopSummaries: (simRes.stopStates || []).map((st) => ({
       loc: st.loc,
       capM3: st.capM3,
@@ -359,14 +552,17 @@ function evaluateVesselReliefCharter({
       actualServedM3: Math.round(st.actualServedM3 * 100) / 100,
       targetEnergyMmbtu: Math.round(st.targetEnergyMmbtu * 100) / 100,
       actualServedMmbtu: Math.round(st.actualServedMmbtu * 100) / 100,
+      serviceLevelEnergyPct: st.serviceLevelEnergyPct ?? st.serviceLevelVolumePct,
       serviceLevelVolumePct: st.serviceLevelVolumePct,
       deliveriesCount: st.deliveriesCount,
       reliefDeliveriesCount: st.reliefDeliveriesCount,
+      preMaintTopUpDeliveriesCount: st.preMaintTopUpDeliveriesCount || 0,
       blackoutHours: st.blackoutHours,
       normalBlackoutHours: st.normalBlackoutHours ?? 0,
       maintBlackoutHours: st.maintBlackoutHours ?? 0,
       normalOperationUnservedM3: Math.round((st.normalOperationUnservedM3 || 0) * 100) / 100,
       maintenanceUnservedM3: Math.round((st.maintenanceUnservedM3 || 0) * 100) / 100,
+      preCommissioningDemandM3: Math.round((st.preCommissioningDemandM3 || 0) * 100) / 100,
       preCommissioningHours: st.preCommissioningHours,
       heelBreached: st.heelBreached,
       maintHeelBreached: Boolean(st.maintHeelBreached),
@@ -388,23 +584,55 @@ function evaluateVesselReliefCharter({
   };
 }
 
-function buildDeliveredMetricsSummary({ periodMmbtu = 0, tacPeriodUsd = 0, tankSimSummary = null } = {}) {
+function buildDeliveredMetricsSummary({
+  periodMmbtu = 0,
+  tacPeriodUsd = 0,
+  tankSimSummary = null,
+  calendarYearDays = 365,
+  maintDays = 10,
+} = {}) {
   const targetMmbtu = Number(periodMmbtu) > 0 ? Number(periodMmbtu) : Number(tankSimSummary?.totalTargetMmbtu || 0);
-  let slPct = tankSimSummary && Number.isFinite(Number(tankSimSummary.clusterServiceLevelPct))
-    ? Number(tankSimSummary.clusterServiceLevelPct)
-    : 100;
+  const rawSl = tankSimSummary?.serviceLevelEnergyPct ?? tankSimSummary?.clusterServiceLevelPct;
+  let slPct = (tankSimSummary && Number.isFinite(Number(rawSl))) ? Number(rawSl) : 100;
   slPct = Math.max(0, Math.min(100, slPct));
   const servedMmbtu = targetMmbtu > 0 ? targetMmbtu * (slPct / 100) : Number(tankSimSummary?.totalServedMmbtu || 0);
   const unservedMmbtu = Math.max(0, targetMmbtu - servedMmbtu);
   const designUnitCost = targetMmbtu > 0 ? (Number(tacPeriodUsd || 0) / targetMmbtu) : 0;
   const actualServedUnitCost = servedMmbtu > 0 ? (Number(tacPeriodUsd || 0) / servedMmbtu) : null;
+  const calDays = Number(calendarYearDays) > 0 ? Number(calendarYearDays) : 365;
+  const mDays = Math.max(0, Number(maintDays ?? 10));
+  const vesselAvailPct = (tankSimSummary && Number.isFinite(Number(tankSimSummary.vesselAvailabilityPct)))
+    ? Number(tankSimSummary.vesselAvailabilityPct)
+    : Number(Math.min(100, Math.max(0, (1 - (mDays / calDays)) * 100)).toFixed(4));
+  const nodeServiceLevels = Array.isArray(tankSimSummary?.stopSummaries)
+    ? tankSimSummary.stopSummaries.map((st) => ({
+        loc: st.loc,
+        role: st.role || undefined,
+        vesselName: st.vesselName || undefined,
+        capM3: st.capM3,
+        serviceLevelEnergyPct: st.serviceLevelEnergyPct ?? st.serviceLevelVolumePct ?? 100,
+        serviceLevelVolumePct: st.serviceLevelVolumePct ?? st.serviceLevelEnergyPct ?? 100,
+        targetEnergyMmbtu: st.targetEnergyMmbtu ?? 0,
+        actualServedMmbtu: st.actualServedMmbtu ?? 0,
+        blackoutHours: st.blackoutHours ?? 0,
+        normalBlackoutHours: st.normalBlackoutHours ?? 0,
+        maintBlackoutHours: st.maintBlackoutHours ?? 0,
+        preCommissioningHours: st.preCommissioningHours ?? 0,
+        minOperationalLevelM3: st.minOperationalLevelM3 ?? 0,
+      }))
+    : [];
+  const actualServedRounded = actualServedUnitCost != null ? Number(actualServedUnitCost.toFixed(4)) : null;
   return {
     total_target_energy_mmbtu: Math.round(targetMmbtu * 100) / 100,
     total_served_energy_mmbtu: Math.round(servedMmbtu * 100) / 100,
     unserved_energy_mmbtu: Math.round(unservedMmbtu * 100) / 100,
+    service_level_energy_pct: Number(slPct.toFixed(4)),
     service_level_volume_pct: Number(slPct.toFixed(4)),
+    vessel_availability_pct: Number(vesselAvailPct.toFixed(4)),
     design_unit_cost_usd_mmbtu: Number(designUnitCost.toFixed(4)),
-    actual_served_unit_cost_usd_mmbtu: actualServedUnitCost != null ? Number(actualServedUnitCost.toFixed(4)) : null,
+    actual_served_unit_cost_usd_mmbtu: actualServedRounded,
+    delivered_unit_cost_sl_usd_mmbtu: actualServedRounded,
+    nodeServiceLevels,
   };
 }
 
@@ -1449,7 +1677,7 @@ function resolveCalendarYearDays(input = {}) {
   let refDate = null;
   if (Array.isArray(ts) && ts.length > 0) {
     const firstStr = ts
-      .map(r => r?.['Timestamp'] || r?.timestamp || r?.date || r?.['Tanggal'])
+      .map(r => extractRowTimestampStr(r))
       .find(d => d && typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d.trim()));
     if (firstStr) {
       const parsed = new Date(firstStr.trim().replace(' ', 'T'));
@@ -1489,7 +1717,7 @@ function resolveRawHorizonDays(input = {}) {
   const ts = input?.demandTimeSeries || input?.params?.demandTimeSeries;
   if (Array.isArray(ts) && ts.length > 0) {
     const rawTimestamps = ts
-      .map(r => r?.['Timestamp'] || r?.timestamp || r?.date || r?.['Tanggal'])
+      .map(r => extractRowTimestampStr(r))
       .filter(d => d && typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d.trim()))
       .map(d => d.trim())
       .sort();
@@ -1547,7 +1775,7 @@ function resolveHorizonMeta(input = {}) {
   const ts = input?.demandTimeSeries || input?.params?.demandTimeSeries;
   let startDateStr = th?.startDate ? String(th.startDate).trim().slice(0, 10) : null;
   if (!startDateStr && Array.isArray(ts) && ts.length > 0) {
-    const firstTs = ts.map(r => r?.['Timestamp'] || r?.timestamp || r?.date || r?.['Tanggal'])
+    const firstTs = ts.map(r => extractRowTimestampStr(r))
       .find(d => d && typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d.trim()));
     if (firstTs) startDateStr = firstTs.trim().slice(0, 10);
   }
@@ -1928,6 +2156,24 @@ function evaluateStrategyCAndWinner({
   let cycleCargoLoadedM3_C = vesselLosses.cycleCargoLoadedM3_A;
   let workingCargo_C = working_volume_lngc;
 
+  // CORE-04 (Rev.9.3.0): Strategi 2 dinonaktifkan sebagai dead code agar cadence jadwal & RTD selalu konsisten (Strategi 1 Lean RTD)
+  if (!ENABLE_STRATEGY_2) {
+    isFeasible_C = false;
+    status_C = 'DISABLED (REV.9.3.0)';
+    return {
+      useful_cargo_C, days_stock_C, days_delivered_C, voyages_C, util_C,
+      fuel_cost_C, port_cost_C, total_opex_C, opex_usd_mmbtu_C, capex_usd_mmbtu_C, total_cost_C,
+      fuelRes_C, rtd_C,
+      winningKey: 'A',
+      winnerName: 'Strategi 1 (Lean RTD - Capex Saver)',
+      recommendationReason: `Rev.9.3.0 menggunakan Strategi 1 (Lean RTD) secara konsisten agar interval pelayaran sinkron dengan siklus RTD (${RTD.toFixed(2)} hari) dan Service Level tetap terjaga (Unit Cost: $${total_cost_A.toFixed(4)}/MMBTU). Strategi 2 dinonaktifkan (CORE-04).`,
+      isFeasible_C,
+      status_C,
+      reliefMeta_C: reliefMeta_A,
+      relief_charter_cost_C: relief_charter_cost,
+    };
+  }
+
   if (isP2P && route.length > 0 && storage_per_loc_A) {
     let sumUsefulLoc = 0;
     let maxLocCargo = 0;
@@ -2148,7 +2394,7 @@ async function runSupplyChainModel(input) {
 
   const tankSize = TANK_SIZE_M3;
   const analysisYear = params?.analysis_year || (params?.timeHorizon?.startDate ? new Date(params.timeHorizon.startDate).getFullYear() : 2028);
-  const futureInflationPct = params?.future_inflation_pct ?? ((params?.inflation_rate || 0.025) * 100);
+  const futureInflationPct = params?.future_inflation_pct ?? ((params?.inflation_rate ?? 0.025) * 100);
   const futureKurs = params?.future_kurs ?? params?.kurs_usd ?? 16500;
   const kursTarget = getKursUsdIdr(analysisYear, futureKurs);
   const tankKurs = kursTarget;
@@ -2193,6 +2439,14 @@ async function runSupplyChainModel(input) {
   const lngCtx = resolveEngineLngContext(input?.lngProperties?.[terminal] || params?.lngProperties?.[terminal], params, terminal);
   const preExpandedTsSingle = Array.isArray(params?.demandTimeSeries) && params.demandTimeSeries.length > 0
     ? repeatSubAnnualTimeSeries(params.demandTimeSeries, horizonDays)
+    : null;
+  const preindexedTsSingle = preExpandedTsSingle
+    ? preindexTimeSeriesByLocation(preExpandedTsSingle, {
+        horizonDays,
+        startDate: horizonMeta?.startDate || params?.timeHorizon?.startDate || null,
+        hvBtuScf: lngCtx.ghvBtuScf,
+        mmbtuPerM3: lngCtx.mmbtuPerM3,
+      })
     : null;
 
   const initDemandMMSCFD = lngCtx.ghvBtuScf > 0 ? ((totalDemandBBTUD * 1000) / lngCtx.ghvBtuScf) : 0;
@@ -2469,12 +2723,26 @@ async function runSupplyChainModel(input) {
 
       const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
       const buffer_day = roundUpDecimal(calendarYearDays > 0 ? (maintDays / calendarYearDays) * RTD : (maintDays / 365) * RTD);
+      const rtdPeakMetrics = computeRollingRtdPeakMetrics({
+        route,
+        demandBBTUD,
+        rtdDays: RTD,
+        horizonDays,
+        preExpandedTimeSeries: preExpandedTsSingle,
+        preindexedTsMap: preindexedTsSingle,
+        startDate: horizonMeta?.startDate || params?.timeHorizon?.startDate || null,
+        lngCtx,
+        isP2P,
+      });
       const max_trip_cargo_m3 = isP2P
         ? Math.max(...legs.filter(l => !l.isBallast).map(l => l.cargoM3 || 0))
         : (demand_m3_day * RTD);
-      // I03 (MIRP & GIIGNL ADP): kargo kapal Check 1 murni 1 siklus RTD (tanpa maint_buffer_m3 per trip)
+      // I03 (MIRP & GIIGNL ADP): kargo kapal Check 1 murni 1 siklus RTD (+ surge peak-RTD khusus jika demand 3-jam fluktuatif; 0% dampak pada flat!)
       const maint_buffer_m3 = 0;
       const working_volume_lngc = max_trip_cargo_m3;
+      const working_volume_lngc_check = isP2P
+        ? Math.max(max_trip_cargo_m3, rtdPeakMetrics.maxP2PLegM3 || 0)
+        : (max_trip_cargo_m3 + (rtdPeakMetrics.clusterPeakSurgeM3 || 0));
       const unpump_pct = (typeof params.unpumpable_pct === 'number') ? params.unpumpable_pct : 0.05;
       const fill_pct = (typeof params.filling_pct === 'number') ? params.filling_pct : 0.98;
       const vesselBogPct = (vessel.borPctDay != null && Number.isFinite(Number(vessel.borPctDay)) && Number(vessel.borPctDay) >= 0)
@@ -2494,7 +2762,7 @@ async function runSupplyChainModel(input) {
       });
       const env1 = computeVesselCargoEnvelope({
         capacityM3: kapasitas_kapal,
-        workingVolumeM3: working_volume_lngc,
+        workingVolumeM3: working_volume_lngc_check,
         rtdDays: RTD,
         fillPct: fill_pct,
         unpumpPct: unpump_pct,
@@ -2513,7 +2781,7 @@ async function runSupplyChainModel(input) {
       logOut(`  │  1. Parameter Siklus : RTD = ${RTD.toFixed(2)} hari | Laju Demand = ${demand_m3_day.toFixed(2)} m³/hari`);
       logOut(`  │  2. Kargo Bersih Trip: ${demand_m3_day.toFixed(2)} m³/hari × ${RTD.toFixed(2)} hari = ${max_trip_cargo_m3.toFixed(2)} m³ (Konsumsi kontinu PLTMG)`);
       logOut(`  │  3. Buffer Darat M11W2: ${buffer_day.toFixed(2)} hari (Cadangan tangki darat & dry-dock ${maintDays}/${calendarYearDays}h; muatan trip kapal murni 1 RTD)`);
-      logOut(`  │  4. Working Volume   : ${working_volume_lngc.toFixed(2)} m³ (Murni 1 siklus RTD × demand)`);
+      logOut(`  │  4. Working Volume   : ${working_volume_lngc_check.toFixed(2)} m³ (1 siklus RTD${working_volume_lngc_check > working_volume_lngc + 1e-6 ? ` + surge 3-jam ${(working_volume_lngc_check - working_volume_lngc).toFixed(2)} m³` : ''})`);
       logOut(`  │  5. Unpumpable Heel  : [1/(1-${unpump_pct}) - 1] × ${working_volume_lngc.toFixed(2)} = ${unpumpable_vol.toFixed(2)} m³ (Sisa ${(unpump_pct * 100).toFixed(0)}% pendingin -162°C & anti-kavitasi)`);
       logOut(`  │  6. Boil-Off Gas(BOG): [1/(1-${(vesselBogPct * 100).toFixed(3)}%×${RTD.toFixed(2)}) - 1] × ${working_volume_lngc.toFixed(2)} = ${bog_vol.toFixed(2)} m³ (Kompensasi penguapan laut)`);
       logOut(`  │  7. Forced LNG V2    : ${vesselLosses.singleTripForcedVolM3.toFixed(2)} m³ (${vesselLosses.allowForcedLng ? 'ON - defisit ditutup kargo' : 'OFF / Non-LNG'})`);
@@ -2667,8 +2935,10 @@ async function runSupplyChainModel(input) {
         const demL_m3 = (avgBbtudLoc / lngCtx.mmbtuPerM3) * 1000;
 
         // Strategi 1 (Lean RTD): I02 dead stock mengikuti input heel kapal -> gross = 1 / (fill - heel)
+        // Rev.9.3.0: Tambahkan peakShavingLocM3 hanya bila demandTimeSeries fluktuatif 3-jam (exact 0 pada demand flat)
         const gross_storage_ratio = resolveShoreTankGrossRatio(params);
-        const s_st_A = roundUp((demL_m3 * RTD + buffer_day * demL_m3) * gross_storage_ratio, tankSize);
+        const peakShavingLocM3 = rtdPeakMetrics.peakShavingByLoc[loc] || 0;
+        const s_st_A = roundUp((demL_m3 * RTD + buffer_day * demL_m3 + peakShavingLocM3) * gross_storage_ratio, tankSize);
         selected_storage_total_A += s_st_A;
         storage_per_loc_A[loc] = s_st_A;
         const tankRes_A = getTankStorageCapex(s_st_A, analysisYear, futureInflationPct);
@@ -2840,7 +3110,7 @@ async function runSupplyChainModel(input) {
         portDetailMeta = pc;
       } else if (vessel.portCostLTP != null) {
         portLTP = vessel.portCostLTP * inflationFactor;
-        portDelay = (vessel.portCostDelay || 0) * inflationFactor;
+        portDelay = (vessel.portCostDelay || 0) * inflationFactor * (effectivePortLoadingHours / 12);
         portDetailMeta = { gt: vessel.gt || null, kurs: 14500, loadingHours: effectivePortLoadingHours, faktorInflasi: inflationFactor, jasaLabuh: portLTP, jasaTambat: 0, jasaPandu: 0, jasaTunda: portDelay, ltp: portLTP, delay: portDelay };
       } else {
         const estGT = Math.max(1000, Math.round(vessel.capacityM3 * 0.7));
@@ -2870,9 +3140,11 @@ async function runSupplyChainModel(input) {
         rtdDays: RTD,
         voyagesYear: horizonDays / Math.max(0.25, RTD),
         routeLegs: legs,
+        isP2P,
         maxDeliverableCargoCapM3: env1.maxDeliverableCargoCap,
         horizonMeta,
         preExpandedTimeSeries: preExpandedTsSingle,
+        preindexedTsMap: preindexedTsSingle,
         params,
       });
       const relief_charter_cost = reliefMeta.reliefCostUsd;
@@ -2884,7 +3156,12 @@ async function runSupplyChainModel(input) {
 
       // Evaluasi Finansial & Termodinamika Strategi A (Lean RTD):
       const days_stock_A = RTD;
-      const voyages_A = horizonDays / days_stock_A;
+      const scheduledVoyages_A = horizonDays / days_stock_A;
+      const cancelledMaintVoyages_A = (!reliefMeta?.reliefApplied && maintDays > 0)
+        ? Math.max(0, Number(reliefMeta?.tankSimSummary?.reconciliation?.cancelledMaintVoyages || 0))
+        : 0;
+      // Rev.9.3.1: Pada mode deficit (tanpa kapal pengganti), kurangi trip BBM & Port sesuai trip yg batal saat dry-dock M11W2
+      const voyages_A = Math.max(0, scheduledVoyages_A - cancelledMaintVoyages_A);
       const util_A = Utilitasi_Factor_LNGC;
 
       // Muatan berangkat dikompensasi dengan NBOG + Forced LNG fase Laden+Berth agar delivered bersih utuh
@@ -2903,6 +3180,7 @@ async function runSupplyChainModel(input) {
         shoreStorageCapexUsd: cap_locs_A,
         portCostPerTripUsd: portCostPerTrip,
         shoreAnnualOpexUsd: op_locs_A + op_term + relief_charter_cost,
+        shoreOpexAlreadyProrated: true,
         numVessels: 1,
         voyagesCount: voyages_A,
       });
@@ -2979,6 +3257,7 @@ async function runSupplyChainModel(input) {
           daysStock: days_stock_A,
           days_delivered: days_stock_A,
           voyages: voyages_A,
+          scheduledVoyages: scheduledVoyages_A,
           utilizationPct: util_A,
           adpMinUtilizationPct: minAnnualUtilNeededPct,
           scheduleUtilizationPct: calendarYearDays > 0 ? Math.min(100, (RTD * voyages_A / calendarYearDays) * 100) : 100,
@@ -3094,6 +3373,8 @@ async function runSupplyChainModel(input) {
         periodMmbtu,
         tacPeriodUsd: crfSummary.capexPeriodSLUsd + total_opex,
         tankSimSummary: activeTankSimSummary,
+        calendarYearDays,
+        maintDays,
       });
       if (activeFuelRes?.financialSummary) {
         activeFuelRes.financialSummary.logisticsCostUsdMmbtu = parseFloat(activeLogisticsSL.toFixed(4));
@@ -3102,7 +3383,9 @@ async function runSupplyChainModel(input) {
         activeFuelRes.financialSummary.capexPeriodCRFUsd = crfSummary.capexPeriodCRFUsd;
         activeFuelRes.financialSummary.crfCapexItems = crfSummary.crfCapexItems;
         activeFuelRes.financialSummary.reliefCharterCostUsd = activeReliefCharterCost;
+        activeFuelRes.financialSummary.serviceLevelEnergyPct = deliveredMetrics.service_level_energy_pct;
         activeFuelRes.financialSummary.serviceLevelVolumePct = deliveredMetrics.service_level_volume_pct;
+        activeFuelRes.financialSummary.vesselAvailabilityPct = deliveredMetrics.vessel_availability_pct;
         activeFuelRes.financialSummary.actualServedUnitCostUsdMmbtu = deliveredMetrics.actual_served_unit_cost_usd_mmbtu;
       }
 
@@ -3184,9 +3467,13 @@ async function runSupplyChainModel(input) {
         analysisYear,
         isWeatherActive,
         horizonDays,
+        calendarYearDays,
+        tankSimSummary: activeTankSimSummary,
+        deliveredMetrics,
         strategyComparison,
         activeFuelRes,
         vesselLosses,
+        maxVesselCargoM3,
       });
 
       addLog('Kalkulasi Biaya', 'INFO', `Kapal ${vessel.name}: Total CAPEX = $${Math.round(total_capex).toLocaleString()} (Rp ${((total_capex * kursTarget) / 1e9).toFixed(2)} M), Total OPEX = $${Math.round(total_opex).toLocaleString()}/${horizonDays >= 365 ? 'thn' : `${horizonDays}h`}, Unit Cost = $${total_cost.toFixed(4)}/MMBTU`);
@@ -3298,6 +3585,7 @@ async function runSupplyChainModel(input) {
         'buffer day': buffer_day,
         'days_stock': days_stock,
         'voyages_year': voyages_year,
+        'scheduled_voyages_year': scheduledVoyages_A,
         'Utilitasi_Factor_LNGC': Utilitasi_Factor_LNGC,
         'Batas_Maksimum_Utilisasi_LNGC': Batas_Maksimum_Utilisasi_LNGC,
         'selected_storage Total': selected_storage_total,
@@ -3332,12 +3620,19 @@ async function runSupplyChainModel(input) {
         crfSummary,
         crfCapexItems: crfSummary.crfCapexItems,
         deliveredMetrics,
+        engineVersion: ENGINE_VERSION,
         total_target_energy_mmbtu: deliveredMetrics.total_target_energy_mmbtu,
         total_served_energy_mmbtu: deliveredMetrics.total_served_energy_mmbtu,
         unserved_energy_mmbtu: deliveredMetrics.unserved_energy_mmbtu,
+        service_level_energy_pct: deliveredMetrics.service_level_energy_pct,
+        serviceLevelEnergyPct: deliveredMetrics.service_level_energy_pct,
         service_level_volume_pct: deliveredMetrics.service_level_volume_pct,
+        vessel_availability_pct: deliveredMetrics.vessel_availability_pct,
+        vesselAvailabilityPct: deliveredMetrics.vessel_availability_pct,
         design_unit_cost_usd_mmbtu: deliveredMetrics.design_unit_cost_usd_mmbtu,
         actual_served_unit_cost_usd_mmbtu: deliveredMetrics.actual_served_unit_cost_usd_mmbtu,
+        delivered_unit_cost_sl_usd_mmbtu: deliveredMetrics.delivered_unit_cost_sl_usd_mmbtu,
+        nodeServiceLevels: deliveredMetrics.nodeServiceLevels,
         tankSimSummary: activeTankSimSummary,
         initialInventoryConfig: activeTankSimSummary?.initialInventoryConfig || normalizeInitialInventoryConfig({ params }),
         optimizationPolicy: {
@@ -3406,10 +3701,10 @@ async function runSupplyChainModel(input) {
         'Total Cost (USD/MMBTU)': total_cost,
         'Jetty CAPEX (USD)': total_jetty_capex,
         'Jetty CAPEX (IDR)': total_jetty_capex * kursTarget,
-        'Jetty OPEX (USD/year)': total_jetty_capex * 0.05,
+        'Jetty OPEX (USD/year)': total_jetty_capex * 0.05 * (horizonDays / calendarYearDays),
         'Trestle CAPEX (USD)': total_trestle_capex,
         'Trestle CAPEX (IDR)': total_trestle_capex * kursTarget,
-        'Trestle OPEX (USD/year)': total_trestle_capex * 0.05,
+        'Trestle OPEX (USD/year)': total_trestle_capex * 0.05 * (horizonDays / calendarYearDays),
         'Kurs (IDR/USD)': kursTarget,
         'Spokes': route.join(', '),
         'Draft (m)': parseFloat(vessel.draft), // KUNCI PENTING: Kirim data Draft ke UI!
@@ -3447,7 +3742,7 @@ async function runSupplyChainModel(input) {
           opexLaut5Pct: Math.round(op_marine_locs_A),
           opexTerminal5Pct: Math.round(op_term),
           inflationBase2022Factor: parseFloat(inflationFactor.toFixed(4)),
-          opexAnnualized365: Math.round(total_opex * (365 / Math.max(1, horizonDays))),
+          opexAnnualized365: Math.round(total_opex * (calendarYearDays / Math.max(1, horizonDays))),
         },
         totalPortStayHours: totalLoadingTime,
         sailingHours: sailingTime,
@@ -3551,13 +3846,13 @@ async function runSupplyChainModelRisk(input) {
     ? Number(lookAheadMaxGap)
     : LOOKAHEAD_MAX_INDEX_GAP;
   const isP2P = method === 'point-to-point';
-  const isWeatherActive = params?.weatherEnabled !== undefined ? Boolean(params.weatherEnabled) : false;
+  const isWeatherActive = params?.weather_enabled === true || params?.weatherEnabled === true;
   const isSiteWeatherActive = params?.siteWeatherEnabled !== undefined ? Boolean(params.siteWeatherEnabled) : true;
 
   const tankSize = TANK_SIZE_M3;
-  const analysisYear = params?.analysis_year || (params?.timeHorizon?.startDate ? new Date(params.timeHorizon.startDate).getFullYear() : 2025);
-  const futureInflationPct = params?.future_inflation_pct ?? ((params?.inflation_rate || 0.025) * 100);
-  const futureKurs = params?.future_kurs ?? 16500;
+  const analysisYear = params?.analysis_year || (params?.timeHorizon?.startDate ? new Date(params.timeHorizon.startDate).getFullYear() : 2028);
+  const futureInflationPct = params?.future_inflation_pct ?? ((params?.inflation_rate ?? 0.025) * 100);
+  const futureKurs = params?.future_kurs ?? params?.kurs_usd ?? 16500;
   const kursTarget = getKursUsdIdr(analysisYear, futureKurs);
   const distanceMap = buildDistanceMap(routes);
   const sdMap = spatialDistances instanceof Map ? spatialDistances : null;
@@ -3598,6 +3893,14 @@ async function runSupplyChainModelRisk(input) {
   const lngCtx = resolveEngineLngContext(input?.lngProperties?.[terminal] || params?.lngProperties?.[terminal], params, terminal);
   const preExpandedTsRisk = Array.isArray(params?.demandTimeSeries) && params.demandTimeSeries.length > 0
     ? repeatSubAnnualTimeSeries(params.demandTimeSeries, horizonDays)
+    : null;
+  const preindexedTsRisk = preExpandedTsRisk
+    ? preindexTimeSeriesByLocation(preExpandedTsRisk, {
+        horizonDays,
+        startDate: horizonMeta?.startDate || params?.timeHorizon?.startDate || null,
+        hvBtuScf: lngCtx.ghvBtuScf,
+        mmbtuPerM3: lngCtx.mmbtuPerM3,
+      })
     : null;
 
   const initDemandMMSCFD_risk = lngCtx.ghvBtuScf > 0 ? ((totalDemandBBTUD * 1000) / lngCtx.ghvBtuScf) : 0;
@@ -3865,7 +4168,8 @@ async function runSupplyChainModelRisk(input) {
 
       const effLoadWithRisk = (Math.min(vesselPumpRate, terminalPumpRate)) / (1 + (impact_lt_II2 || 0));
       const avgDestRate = Object.values(destPumpRateMap).reduce((a, b) => a + b, 0) / Math.max(1, Object.keys(destPumpRateMap).length);
-      const effUnloadWithRisk = (Math.min(vesselPumpRate, avgDestRate)) / (1 + (impact_lt_II5 || 0) + (impact_lt_II4 || 0));
+      // Selaras Excel Simulasi Plus Risk [U6]: durasi bongkar memakai II.5 P2_Durasi saja (tanpa + II.4)
+      const effUnloadWithRisk = (Math.min(vesselPumpRate, avgDestRate)) / (1 + (impact_lt_II5 || 0));
       const effectiveLoadingRate = effLoadWithRisk;
       const effectiveUnloadingRate = effUnloadWithRisk;
 
@@ -3899,12 +4203,26 @@ async function runSupplyChainModelRisk(input) {
 
       const maintDays = params?.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
       const buffer_day = roundUpDecimal(calendarYearDays > 0 ? (maintDays / calendarYearDays) * RTD : (maintDays / 365) * RTD);
+      const rtdPeakMetricsRisk = computeRollingRtdPeakMetrics({
+        route,
+        demandBBTUD,
+        rtdDays: RTD,
+        horizonDays,
+        preExpandedTimeSeries: preExpandedTsRisk,
+        preindexedTsMap: preindexedTsRisk,
+        startDate: horizonMeta?.startDate || params?.timeHorizon?.startDate || null,
+        lngCtx,
+        isP2P,
+      });
       const max_trip_cargo_m3 = isP2P
         ? Math.max(...legs.filter(l => !l.isBallast).map(l => l.cargoM3 || 0))
         : (demand_m3_day * RTD);
-      // I03 (MIRP & GIIGNL ADP): kargo kapal Check 1 murni 1 siklus RTD (tanpa maint_buffer_m3 per trip)
+      // I03 (MIRP & GIIGNL ADP): kargo kapal Check 1 murni 1 siklus RTD (+ surge peak-RTD khusus jika demand 3-jam fluktuatif; 0% dampak pada flat!)
       const maint_buffer_m3 = 0;
       const working_volume_lngc = max_trip_cargo_m3;
+      const working_volume_lngc_check = isP2P
+        ? Math.max(max_trip_cargo_m3, rtdPeakMetricsRisk.maxP2PLegM3 || 0)
+        : (max_trip_cargo_m3 + (rtdPeakMetricsRisk.clusterPeakSurgeM3 || 0));
       const unpump_pct = (typeof params.unpumpable_pct === 'number') ? params.unpumpable_pct : 0.05;
       const fill_pct = (typeof params.filling_pct === 'number') ? params.filling_pct : 0.98; // Sesuai inputan pengguna (default 98% / 0.98) (Risk Model)
       const vesselBogPct = (vessel.borPctDay != null && Number.isFinite(Number(vessel.borPctDay)) && Number(vessel.borPctDay) >= 0)
@@ -3924,7 +4242,7 @@ async function runSupplyChainModelRisk(input) {
       });
       const env1Risk = computeVesselCargoEnvelope({
         capacityM3: kapasitas_kapal,
-        workingVolumeM3: working_volume_lngc,
+        workingVolumeM3: working_volume_lngc_check,
         rtdDays: RTD,
         fillPct: fill_pct,
         unpumpPct: unpump_pct,
@@ -3943,7 +4261,7 @@ async function runSupplyChainModelRisk(input) {
       logOut(`  │  1. Parameter Siklus : RTD = ${RTD.toFixed(2)} hari | Laju Demand = ${demand_m3_day.toFixed(2)} m³/hari`);
       logOut(`  │  2. Kargo Bersih Trip: ${demand_m3_day.toFixed(2)} m³/hari × ${RTD.toFixed(2)} hari = ${max_trip_cargo_m3.toFixed(2)} m³ (Konsumsi kontinu PLTMG)`);
       logOut(`  │  3. Buffer Darat M11W2: ${buffer_day.toFixed(2)} hari (Cadangan tangki darat & dry-dock ${maintDays}/${calendarYearDays}h; muatan trip kapal murni 1 RTD)`);
-      logOut(`  │  4. Working Volume   : ${working_volume_lngc.toFixed(2)} m³ (Murni 1 siklus RTD × demand)`);
+      logOut(`  │  4. Working Volume   : ${working_volume_lngc_check.toFixed(2)} m³ (1 siklus RTD${working_volume_lngc_check > working_volume_lngc + 1e-6 ? ` + surge 3-jam ${(working_volume_lngc_check - working_volume_lngc).toFixed(2)} m³` : ''})`);
       logOut(`  │  5. Unpumpable Heel  : [1/(1-${unpump_pct}) - 1] × ${working_volume_lngc.toFixed(2)} = ${unpumpable_vol.toFixed(2)} m³ (Sisa ${(unpump_pct * 100).toFixed(0)}% pendingin -162°C & anti-kavitasi)`);
       logOut(`  │  6. Boil-Off Gas(BOG): [1/(1-${(vesselBogPct * 100).toFixed(3)}%×${RTD.toFixed(2)}) - 1] × ${working_volume_lngc.toFixed(2)} = ${bog_vol.toFixed(2)} m³ (Kompensasi penguapan laut)`);
       logOut(`  │  7. Forced LNG V2    : ${vesselLosses.singleTripForcedVolM3.toFixed(2)} m³ (${vesselLosses.allowForcedLng ? 'ON - defisit ditutup kargo' : 'OFF / Non-LNG'})`);
@@ -4066,21 +4384,22 @@ async function runSupplyChainModelRisk(input) {
       logOut(`  ✅ [LOLOS UJI AWAL RISK] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal} m³) ≥ Muatan (${nominal_capacity.toFixed(2)} m³) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
       addLog('Kelayakan Kapal (Risk)', 'SUCCESS', `[LOLOS UJI AWAL RISK] Rute [${route.join('->')}] Kapal ${vessel.name} (${kapasitas_kapal?.toLocaleString()} m³) ≥ Muatan (${nominal_capacity.toFixed(2)} m³) | Utilitas: ${Utilitasi_Factor_LNGC.toFixed(2)}%`);
 
-      // CAPEX with risk (mengakomodir II.4 Penyimpanan Terapung / FSU)
-      const risk_capex_4 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.4');
+      // CAPEX & OPEX Lokasi Penerima dengan Risiko (Selaras Excel Simulasi Plus Risk [AM5]/[AN5] & Risiko [AI11]/[AI9]: rata-rata 3 tahap II.6, II.7, II.8)
       const risk_capex_6 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.6');
       const risk_capex_7 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.7');
       const risk_capex_8 = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.8');
-      const impact_capex_start = (risk_capex_4 + risk_capex_6 + risk_capex_7 + risk_capex_8) / (risk_capex_4 > 0 ? 4 : 3) || 0;
+      const impact_capex_start = (risk_capex_6 + risk_capex_7 + risk_capex_8) / 3 || 0;
       const impact_capex_end = getRiskImpact(riskDB, 'P3_Biaya_Investasi', 'II.1') || 0;
 
-      const risk_opex_4 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.4');
       const risk_opex_6 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.6');
       const risk_opex_7 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.7');
       const risk_opex_8 = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.8');
-      const impact_opex_start = (risk_opex_4 + risk_opex_6 + risk_opex_7 + risk_opex_8) / (risk_opex_4 > 0 ? 4 : 3) || 0;
+      const impact_opex_start = (risk_opex_6 + risk_opex_7 + risk_opex_8) / 3 || 0;
       const impact_opex_end = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.1') || 0;
-      const impact_port_dues = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.3') || 0;
+      // Biaya Pelabuhan (Selaras Excel Simulasi Plus Risk [AV5]/[AV6] & Risiko [J4]/[O4]):
+      // Call Terminal Muat = II.2 P1_BOP, Call Pelabuhan Bongkar = II.5 P1_BOP (hanya pada LTP; Penundaan ikut durasi sandar)
+      const impact_port_load = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.2') || 0;
+      const impact_port_unload = getRiskImpact(riskDB, 'P1_Biaya_Operasi', 'II.5') || 0;
 
       // Sizing Tangki Darat & Fasilitas Lokasi with Risk (Strategi 1 Lean RTD + Plafon Kapasitas Muat Kapal untuk Strategi 2)
       let selected_storage_total_A = 0;
@@ -4109,8 +4428,10 @@ async function runSupplyChainModelRisk(input) {
         const demL_m3 = (avgBbtudLoc / lngCtx.mmbtuPerM3) * 1000;
 
         // Strategi 1 (Lean RTD): I02 dead stock mengikuti input heel kapal -> gross = 1 / (fill - heel)
+        // Rev.9.3.0: Tambahkan peakShavingLocM3 hanya bila demandTimeSeries fluktuatif 3-jam (exact 0 pada demand flat)
         const gross_storage_ratio_risk = resolveShoreTankGrossRatio(params);
-        const s_st_A = roundUp((demL_m3 * RTD + buffer_day * demL_m3) * gross_storage_ratio_risk, tankSize);
+        const peakShavingLocM3Risk = rtdPeakMetricsRisk.peakShavingByLoc[loc] || 0;
+        const s_st_A = roundUp((demL_m3 * RTD + buffer_day * demL_m3 + peakShavingLocM3Risk) * gross_storage_ratio_risk, tankSize);
         selected_storage_total_A += s_st_A;
         storage_per_loc_A[loc] = s_st_A;
         const tankRes_A = getTankStorageCapex(s_st_A, analysisYear, futureInflationPct);
@@ -4179,8 +4500,8 @@ async function runSupplyChainModelRisk(input) {
         total_trestle_capex += (capex_trestle + capex_trestle_pipe);
         const fixed_with_risk = (oru_capex + capex_jetty + capex_trestle + capex_trestle_pipe + capex_onshore_pipe) * (1 + impact_capex_start);
 
-        // Pemisahan Aset Darat (3%) vs Laut (5%) dengan Faktor Risiko P3_BIV
-        const darat_loc_risk_A = (tank_capex_A + oru_capex + capex_onshore_pipe) * (1 + impact_capex_start);
+        // Pemisahan Aset Darat (3%) vs Laut (5%) selaras Excel AM5 & [AL5]: Tank tanpa pengali P3 (Dampak RTD), Fix non-tank dikali (1 + P3 II.6-8)
+        const darat_loc_risk_A = tank_capex_A + (oru_capex + capex_onshore_pipe) * (1 + impact_capex_start);
         const marine_loc_risk = (capex_jetty + capex_trestle + capex_trestle_pipe) * (1 + impact_capex_start);
         total_darat_capex_risk_A += darat_loc_risk_A;
         total_marine_capex_risk += marine_loc_risk;
@@ -4274,8 +4595,10 @@ async function runSupplyChainModelRisk(input) {
       // otherwise fall back to static DB fields.
       let portLTP, portDelay;
       let portDetailMeta = null;
-      const numPortCalls = isP2P ? (2 * route.length) : (1 + route.length);
-      const effectivePortLoadingHours = totalLoadingTime / numPortCalls;
+      const loadPortCalls = isP2P ? route.length : 1;
+      const unloadPortCalls = route.length;
+      const numPortCalls = loadPortCalls + unloadPortCalls;
+      const effectivePortLoadingHours = totalLoadingTime / Math.max(1, numPortCalls);
       if (vessel.gt) {
         const pc = hitungBiayaPelabuhan(vessel.gt, effectivePortLoadingHours, params.analysis_year, params.inflation_rate);
         portLTP = pc.ltp;
@@ -4283,7 +4606,7 @@ async function runSupplyChainModelRisk(input) {
         portDetailMeta = pc;
       } else if (vessel.portCostLTP != null) {
         portLTP = vessel.portCostLTP * inflationFactor;
-        portDelay = (vessel.portCostDelay || 0) * inflationFactor;
+        portDelay = (vessel.portCostDelay || 0) * inflationFactor * (effectivePortLoadingHours / 12);
         portDetailMeta = { gt: vessel.gt || null, kurs: 14500, loadingHours: effectivePortLoadingHours, faktorInflasi: inflationFactor, jasaLabuh: portLTP, jasaTambat: 0, jasaPandu: 0, jasaTunda: portDelay, ltp: portLTP, delay: portDelay };
       } else {
         const estGT = Math.max(1000, Math.round(vessel.capacityM3 * 0.7));
@@ -4292,7 +4615,14 @@ async function runSupplyChainModelRisk(input) {
         portDelay = pc.delay;
         portDetailMeta = pc;
       }
-      const portCostPerTrip = (numPortCalls * (portLTP + portDelay) * (1 + impact_port_dues)) + terminalOpexSurchargePerTrip;
+      // Selaras Excel Simulasi Plus Risk [AV5]/[AV6] & Risiko [J4]:
+      // Hanya LTP (TLB) yg dikali (1 + II.2 P1 di Terminal Muat) & (1 + II.5 P1 di Pelabuhan Bongkar); portDelay sudah naik lewat durasi sandar!
+      const portCostLoadCalls = loadPortCalls * ((portLTP * (1 + impact_port_load)) + portDelay);
+      const portCostUnloadCalls = unloadPortCalls * ((portLTP * (1 + impact_port_unload)) + portDelay);
+      const portCostPerTrip = portCostLoadCalls + portCostUnloadCalls + terminalOpexSurchargePerTrip;
+      const impact_port_dues = numPortCalls > 0
+        ? ((loadPortCalls * impact_port_load) + (unloadPortCalls * impact_port_unload)) / numPortCalls
+        : 0;
 
       const rent_cost = vRentPerDay * horizonDays * inflationFactor;
       const reliefMeta = evaluateVesselReliefCharter({
@@ -4313,9 +4643,11 @@ async function runSupplyChainModelRisk(input) {
         rtdDays: RTD,
         voyagesYear: horizonDays / Math.max(0.25, RTD),
         routeLegs: legs,
+        isP2P,
         maxDeliverableCargoCapM3: env1Risk.maxDeliverableCargoCap,
         horizonMeta,
         preExpandedTimeSeries: preExpandedTsRisk,
+        preindexedTsMap: preindexedTsRisk,
         params,
       });
       const relief_charter_cost = reliefMeta.reliefCostUsd;
@@ -4328,7 +4660,12 @@ async function runSupplyChainModelRisk(input) {
 
       // Evaluasi Finansial & Termodinamika Strategi A (Lean RTD):
       const days_stock_A = RTD;
-      const voyages_A = horizonDays / days_stock_A;
+      const scheduledVoyages_A = horizonDays / days_stock_A;
+      const cancelledMaintVoyages_A = (!reliefMeta?.reliefApplied && maintDays > 0)
+        ? Math.max(0, Number(reliefMeta?.tankSimSummary?.reconciliation?.cancelledMaintVoyages || 0))
+        : 0;
+      // Rev.9.3.1: Pada mode deficit (tanpa kapal pengganti), kurangi trip BBM & Port sesuai trip yg batal saat dry-dock M11W2
+      const voyages_A = Math.max(0, scheduledVoyages_A - cancelledMaintVoyages_A);
       const util_A = Utilitasi_Factor_LNGC;
 
       const cycleCargoLoadedM3_A_risk = vesselLosses.cycleCargoLoadedM3_A;
@@ -4346,6 +4683,7 @@ async function runSupplyChainModelRisk(input) {
         shoreStorageCapexUsd: total_capex_locations_A,
         portCostPerTripUsd: portCostPerTrip,
         shoreAnnualOpexUsd: opex_oru_A + relief_charter_cost,
+        shoreOpexAlreadyProrated: true,
         numVessels: 1,
         voyagesCount: voyages_A,
       });
@@ -4377,7 +4715,7 @@ async function runSupplyChainModelRisk(input) {
         reliefMeta_A: reliefMeta, lngCtx, inflationFactor, horizonMeta, preExpandedTimeSeries: preExpandedTsRisk,
         capex_usd_mmbtu_A, opex_usd_mmbtu_A, total_cost_A, fuel_cost_A, port_cost_A, total_opex_A,
         fuelRes_A, vesselLosses, vesselPumpRate,
-        riskUnloadFactor: (impact_lt_II5 || 0) + (impact_lt_II4 || 0),
+        riskUnloadFactor: (impact_lt_II5 || 0),
       });
 
       const activeFuelRes = winningKey === 'C' ? fuelRes_C : fuelRes_A;
@@ -4424,6 +4762,7 @@ async function runSupplyChainModelRisk(input) {
           daysStock: days_stock_A,
           days_delivered: days_stock_A,
           voyages: voyages_A,
+          scheduledVoyages: scheduledVoyages_A,
           utilizationPct: util_A,
           adpMinUtilizationPct: minAnnualUtilNeededPct,
           scheduleUtilizationPct: calendarYearDays > 0 ? Math.min(100, (RTD * voyages_A / calendarYearDays) * 100) : 100,
@@ -4504,12 +4843,12 @@ async function runSupplyChainModelRisk(input) {
       total_fuel_cost = winningKey === 'C' ? fuel_cost_C : fuel_cost_A;
       const port_cost = winningKey === 'C' ? port_cost_C : port_cost_A;
       const total_capex = total_capex_A;
-      opex_oru = opex_oru_A;
+      const opex_oru = opex_oru_A;
       const total_opex = winningKey === 'C' ? total_opex_C : total_opex_A;
       const capex_usd_mmbtu = capex_usd_mmbtu_A;
       const opex_usd_mmbtu = winningKey === 'C' ? opex_usd_mmbtu_C : opex_usd_mmbtu_A;
       const total_cost = winningKey === 'C' ? total_cost_C : total_cost_A;
-      lng_fuel_cost = total_fuel_cost;
+      const lng_fuel_cost = total_fuel_cost;
 
       // Hitung komponen OPEX riil fasilitas darat (3%) & laut (5%) dengan pengali risiko
       const total_capex_loc_winner = total_capex_locations_A;
@@ -4543,6 +4882,8 @@ async function runSupplyChainModelRisk(input) {
         periodMmbtu,
         tacPeriodUsd: crfSummaryRisk.capexPeriodSLUsd + total_opex,
         tankSimSummary: activeTankSimSummaryRisk,
+        calendarYearDays,
+        maintDays,
       });
       if (activeFuelRes?.financialSummary) {
         activeFuelRes.financialSummary.logisticsCostUsdMmbtu = parseFloat(activeLogisticsSLRisk.toFixed(4));
@@ -4551,7 +4892,9 @@ async function runSupplyChainModelRisk(input) {
         activeFuelRes.financialSummary.capexPeriodCRFUsd = crfSummaryRisk.capexPeriodCRFUsd;
         activeFuelRes.financialSummary.crfCapexItems = crfSummaryRisk.crfCapexItems;
         activeFuelRes.financialSummary.reliefCharterCostUsd = activeReliefCharterCost;
+        activeFuelRes.financialSummary.serviceLevelEnergyPct = deliveredMetricsRisk.service_level_energy_pct;
         activeFuelRes.financialSummary.serviceLevelVolumePct = deliveredMetricsRisk.service_level_volume_pct;
+        activeFuelRes.financialSummary.vesselAvailabilityPct = deliveredMetricsRisk.vessel_availability_pct;
         activeFuelRes.financialSummary.actualServedUnitCostUsdMmbtu = deliveredMetricsRisk.actual_served_unit_cost_usd_mmbtu;
       }
 
@@ -4633,9 +4976,13 @@ async function runSupplyChainModelRisk(input) {
         analysisYear,
         isWeatherActive,
         horizonDays,
+        calendarYearDays,
+        tankSimSummary: activeTankSimSummaryRisk,
+        deliveredMetrics: deliveredMetricsRisk,
         strategyComparison,
         activeFuelRes,
         vesselLosses,
+        maxVesselCargoM3,
       });
 
       addLog('Kalkulasi Biaya (Risk)', 'INFO', `Kapal ${vessel.name}: Total CAPEX = $${Math.round(total_capex).toLocaleString()} (Rp ${((total_capex * kursTarget) / 1e9).toFixed(2)} M), Total OPEX = $${Math.round(total_opex).toLocaleString()}/${horizonDays >= 365 ? 'thn' : `${horizonDays}h`}, Unit Cost = $${total_cost.toFixed(4)}/MMBTU`);
@@ -4739,6 +5086,7 @@ async function runSupplyChainModelRisk(input) {
         'buffer day': buffer_day,
         'days_stock': days_stock,
         'voyages_year': voyages_year,
+        'scheduled_voyages_year': scheduledVoyages_A,
         'Utilitasi_Factor_LNGC': Utilitasi_Factor_LNGC,
         'Batas_Maksimum_Utilisasi_LNGC': Batas_Maksimum_Utilisasi_LNGC,
         'selected_storage Total': selected_storage_total,
@@ -4773,12 +5121,19 @@ async function runSupplyChainModelRisk(input) {
         crfSummary: crfSummaryRisk,
         crfCapexItems: crfSummaryRisk.crfCapexItems,
         deliveredMetrics: deliveredMetricsRisk,
+        engineVersion: ENGINE_VERSION,
         total_target_energy_mmbtu: deliveredMetricsRisk.total_target_energy_mmbtu,
         total_served_energy_mmbtu: deliveredMetricsRisk.total_served_energy_mmbtu,
         unserved_energy_mmbtu: deliveredMetricsRisk.unserved_energy_mmbtu,
+        service_level_energy_pct: deliveredMetricsRisk.service_level_energy_pct,
+        serviceLevelEnergyPct: deliveredMetricsRisk.service_level_energy_pct,
         service_level_volume_pct: deliveredMetricsRisk.service_level_volume_pct,
+        vessel_availability_pct: deliveredMetricsRisk.vessel_availability_pct,
+        vesselAvailabilityPct: deliveredMetricsRisk.vessel_availability_pct,
         design_unit_cost_usd_mmbtu: deliveredMetricsRisk.design_unit_cost_usd_mmbtu,
         actual_served_unit_cost_usd_mmbtu: deliveredMetricsRisk.actual_served_unit_cost_usd_mmbtu,
+        delivered_unit_cost_sl_usd_mmbtu: deliveredMetricsRisk.delivered_unit_cost_sl_usd_mmbtu,
+        nodeServiceLevels: deliveredMetricsRisk.nodeServiceLevels,
         tankSimSummary: activeTankSimSummaryRisk,
         initialInventoryConfig: activeTankSimSummaryRisk?.initialInventoryConfig || normalizeInitialInventoryConfig({ params }),
         optimizationPolicy: {
@@ -4844,6 +5199,8 @@ async function runSupplyChainModelRisk(input) {
           impact_opex_start,
           impact_opex_end,
           impact_port_dues,
+          impact_port_load,
+          impact_port_unload,
         },
 
         'Total CAPEX (IDR)': total_capex * kursTarget,
@@ -4852,12 +5209,12 @@ async function runSupplyChainModelRisk(input) {
         'Total OPEX (IDR/year)': total_opex * kursTarget,
         'Total OPEX (USD/MMBTU)': opex_usd_mmbtu,
         'Total Cost (USD/MMBTU)': total_cost,
-        'Jetty CAPEX (USD)': total_jetty_capex,
-        'Jetty CAPEX (IDR)': total_jetty_capex * kursTarget,
-        'Jetty OPEX (USD/year)': total_jetty_capex * 0.05,
-        'Trestle CAPEX (USD)': total_trestle_capex,
-        'Trestle CAPEX (IDR)': total_trestle_capex * kursTarget,
-        'Trestle OPEX (USD/year)': total_trestle_capex * 0.05,
+        'Jetty CAPEX (USD)': total_jetty_capex * (1 + impact_capex_start),
+        'Jetty CAPEX (IDR)': total_jetty_capex * (1 + impact_capex_start) * kursTarget,
+        'Jetty OPEX (USD/year)': total_jetty_capex * (1 + impact_capex_start) * 0.05 * (horizonDays / calendarYearDays) * (1 + impact_opex_start),
+        'Trestle CAPEX (USD)': total_trestle_capex * (1 + impact_capex_start),
+        'Trestle CAPEX (IDR)': total_trestle_capex * (1 + impact_capex_start) * kursTarget,
+        'Trestle OPEX (USD/year)': total_trestle_capex * (1 + impact_capex_start) * 0.05 * (horizonDays / calendarYearDays) * (1 + impact_opex_start),
         'Kurs (IDR/USD)': kursTarget,
         'Spokes': route.join(', '),
         'Draft (m)': parseFloat(vessel.draft),
@@ -4876,16 +5233,20 @@ async function runSupplyChainModelRisk(input) {
           faktorInflasiPelabuhan: parseFloat((portDetailMeta?.faktorInflasi ?? inflationFactor).toFixed(4)),
           loadingHoursPerCall: parseFloat((portDetailMeta?.loadingHours ?? effectivePortLoadingHours).toFixed(2)),
           numPortCalls,
+          loadPortCalls,
+          unloadPortCalls,
           jasaLabuhPerCall: parseFloat(((portDetailMeta?.jasaLabuh || 0) * (1 + impact_port_dues)).toFixed(2)),
           jasaTambatPerCall: parseFloat(((portDetailMeta?.jasaTambat || 0) * (1 + impact_port_dues)).toFixed(2)),
           jasaPanduPerCall: parseFloat(((portDetailMeta?.jasaPandu || 0) * (1 + impact_port_dues)).toFixed(2)),
           ltpPerCall: parseFloat(((portLTP || 0) * (1 + impact_port_dues)).toFixed(2)),
-          jasaTundaPerCall: parseFloat(((portDetailMeta?.jasaTunda ?? portDelay ?? 0) * (1 + impact_port_dues)).toFixed(2)),
-          tarifPerCall: parseFloat((((portLTP || 0) + (portDelay || 0)) * (1 + impact_port_dues)).toFixed(2)),
+          jasaTundaPerCall: parseFloat((portDetailMeta?.jasaTunda ?? portDelay ?? 0).toFixed(2)),
+          tarifPerCall: parseFloat((((portLTP || 0) * (1 + impact_port_dues)) + (portDelay || 0)).toFixed(2)),
           terminalSurchargePerTrip: parseFloat((terminalOpexSurchargePerTrip || 0).toFixed(2)),
           portCostPerTrip: parseFloat((portCostPerTrip || 0).toFixed(2)),
           portCostPeriod: parseFloat((port_cost || 0).toFixed(2)),
           riskImpactPct: parseFloat((impact_port_dues * 100).toFixed(1)),
+          impactPortLoadPct: parseFloat((impact_port_load * 100).toFixed(1)),
+          impactPortUnloadPct: parseFloat((impact_port_unload * 100).toFixed(1)),
         },
         facilityCostBreakdown: {
           capexDarat: Math.round(total_darat_capex_risk_A),
@@ -4895,7 +5256,7 @@ async function runSupplyChainModelRisk(input) {
           opexLaut5Pct: Math.round(op_marine_locs_risk),
           opexTerminal5Pct: Math.round(op_term_risk),
           inflationBase2022Factor: parseFloat(inflationFactor.toFixed(4)),
-          opexAnnualized365: Math.round(total_opex * (365 / Math.max(1, horizonDays))),
+          opexAnnualized365: Math.round(total_opex * (calendarYearDays / Math.max(1, horizonDays))),
         },
         totalPortStayHours: totalLoadingTime,
         sailingHours: sailingTime,
@@ -5096,6 +5457,7 @@ async function runTwoVesselProbabilityCore(input, { isRisk = false } = {}) {
             Pyears,
             totalDemandBBTUD,
             params,
+            terminal,
             globalScenarioId,
             modeDesc: isRisk ? 'Twin Vessel Risk Model' : 'Twin Vessel Model',
           });
@@ -5304,6 +5666,15 @@ function stripHeavyFieldsForSubsetRow(row) {
       return rest;
     });
   }
+  if (copy.tankSimSummary && typeof copy.tankSimSummary === 'object' && copy.tankSimSummary.diagnosticLog) {
+    copy.tankSimSummary = { ...copy.tankSimSummary, diagnosticLog: null };
+  }
+  if (copy.reliefCharterInfo?.tankSimSummary && typeof copy.reliefCharterInfo.tankSimSummary === 'object' && copy.reliefCharterInfo.tankSimSummary.diagnosticLog) {
+    copy.reliefCharterInfo = {
+      ...copy.reliefCharterInfo,
+      tankSimSummary: { ...copy.reliefCharterInfo.tankSimSummary, diagnosticLog: null },
+    };
+  }
   return copy;
 }
 
@@ -5459,6 +5830,7 @@ function buildMultiVesselComboRow({
   Pyears,
   totalDemandBBTUD,
   params,
+  terminal = null,
   globalScenarioId,
   modeDesc = 'Multi-Vessel',
 }) {
@@ -5466,7 +5838,8 @@ function buildMultiVesselComboRow({
   const calDays = horizonMetaMV.calendarYearDays;
   const annualDays = Number(horizonDays) || horizonMetaMV.effectiveHorizonDays;
   const pYearsNum = Number(Pyears) || 20;
-  const lngCtx = resolveEngineLngContext(params?.lngProperties, params);
+  const mvTerminal = terminal || kapalCombo[0]?.terminalPolicy?.terminalName || params?.originTerminal || 'Badak NGL Bontang';
+  const lngCtx = resolveEngineLngContext(params?.lngProperties?.[mvTerminal] || params?.lngProperties, params, mvTerminal);
   const annualMmbtu = totalDemandBBTUD * 1000.0 * annualDays;
 
   // E06: CAPEX Terminal Origin dihitung 1x di level sistem berdasar kapal terbesar (cegah N-kali penjumlahan aset bersama)
@@ -5474,10 +5847,13 @@ function buildMultiVesselComboRow({
   const rawTermCapexSum = kapalCombo.reduce((sum, k) => sum + Number(k['Terminal CAPEX (USD)'] ?? k.terminal_capex ?? 0), 0);
   const rawTermOpexSum = kapalCombo.reduce((sum, k) => sum + Number(k['Terminal OPEX (USD/year)'] ?? k.terminal_opex ?? 0), 0);
   const anyCustomTerm = kapalCombo.some(k => k.isCustomTerminal);
+  const mvRiskImpacts = kapalCombo.find(k => k?.riskImpacts)?.riskImpacts || null;
+  const mvImpactCapexEnd = Number(mvRiskImpacts?.impact_capex_end || 0);
+  const mvImpactOpexEnd = Number(mvRiskImpacts?.impact_opex_end || 0);
   let sharedTermCapex = 0;
   let sharedTermMeta = null;
   if (anyCustomTerm) {
-    const futInf = params?.future_inflation_pct ?? ((params?.inflation_rate || 0.025) * 100);
+    const futInf = params?.future_inflation_pct ?? ((params?.inflation_rate ?? 0.025) * 100);
     const futKurs = params?.future_kurs ?? params?.kurs_usd ?? 16500;
     const targetYr = params?.analysis_year || 2028;
     const maxTermTrestle = Math.max(...kapalCombo.map(k => Number(k.capex_trestle_terminal || 0) * Math.max(1, numVessels)), 0);
@@ -5490,14 +5866,14 @@ function buildMultiVesselComboRow({
       includeJettyLngc: true,
       baseTerminalCapexUSD: maxTermTrestle,
     });
-    sharedTermCapex = sharedTermMeta.totalSharedCapexUSD;
+    sharedTermCapex = sharedTermMeta.totalSharedCapexUSD * (1 + mvImpactCapexEnd);
   } else {
-    // Untuk terminal standar, ambil biaya kompatibilitas kapal terbesar 1x (tanpa penjumlahan berulang)
+    // Untuk terminal standar, ambil biaya kompatibilitas kapal terbesar 1x (tanpa penjumlahan berulang; sudah termasuk impact_capex_end di single-vessel Risk)
     sharedTermCapex = Math.max(...kapalCombo.map(k => Number(k['Terminal CAPEX (USD)'] ?? k.terminal_capex ?? 0) * Math.max(1, k.terminalPolicy ? numVessels : 1)), 0);
     if (rawTermCapexSum === 0) sharedTermCapex = 0;
   }
   const sysCapexAdjDelta = rawTermCapexSum > 0 ? (sharedTermCapex - rawTermCapexSum) : 0;
-  const sharedTermOpex = sharedTermCapex * 0.05 * (annualDays / calDays);
+  const sharedTermOpex = sharedTermCapex * 0.05 * (annualDays / calDays) * (1 + mvImpactOpexEnd);
   const sysOpexTermDelta = rawTermCapexSum > 0 ? (sharedTermOpex - rawTermOpexSum) : 0;
 
   const rawCapexSum = kapalCombo.reduce((sum, k) => sum + (Number(k['Total CAPEX (USD)']) || 0), 0);
@@ -5547,8 +5923,8 @@ function buildMultiVesselComboRow({
     sysFuelA += fA;
     sysFuelC += fC;
 
-    // O07: Per-vessel strategi optimal independen ('A' vs 'C' teroptimal untuk masing-masing kapal)
-    const kWinKey = (k.selectedStrategy === 'C' || (kC.isFeasible && Number(kC.total_cost_usd_mmbtu) < Number(kA.total_cost_usd_mmbtu) - 0.00001)) ? 'C' : 'A';
+    // O07 / CORE-04: Jika Strategi 2 nonaktif (Rev.9.3.0), seluruh kapal memakai Strategi 1 ('A')
+    const kWinKey = ENABLE_STRATEGY_2 && (k.selectedStrategy === 'C' || (kC.isFeasible && Number(kC.total_cost_usd_mmbtu) < Number(kA.total_cost_usd_mmbtu) - 0.00001)) ? 'C' : 'A';
     const kBestObj = kWinKey === 'C' ? kC : kA;
     sysOpexMix += Number(kBestObj.opex_usd ?? k['Total OPEX (USD/year)'] ?? 0);
     sysFuelMix += (kWinKey === 'C' ? fC : fA);
@@ -5583,19 +5959,19 @@ function buildMultiVesselComboRow({
   let winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
   let recommendationReason = '';
 
-  const isMixedPerVessel = vesselStrategies.some(v => v.selectedStrategy !== vesselStrategies[0]?.selectedStrategy);
-  if (isMixedPerVessel && sysCostMix < Math.min(sysCostA, sysCostC) - 0.00001) {
+  const isMixedPerVessel = ENABLE_STRATEGY_2 && vesselStrategies.some(v => v.selectedStrategy !== vesselStrategies[0]?.selectedStrategy);
+  if (ENABLE_STRATEGY_2 && isMixedPerVessel && sysCostMix < Math.min(sysCostA, sysCostC) - 0.00001) {
     winningKey = 'OPTIMAL_MIX';
     winnerName = 'Kombinasi Strategi Terbaik Per Kapal (O07)';
     recommendationReason = `Setiap kapal memilih strategi terbaiknya (${vesselStrategies.map(v => `K${v.vesselIndex}:${v.selectedStrategy}`).join(', ')}) menghasilkan unit cost termurah $${sysCostMix.toFixed(4)}/MMBTU.`;
-  } else if (sysCostC < sysCostA - 0.00001 && sysCargoC > sysCargoA * 1.02) {
+  } else if (ENABLE_STRATEGY_2 && sysCostC < sysCostA - 0.00001 && sysCargoC > sysCargoA * 1.02) {
     winningKey = 'C';
     winnerName = 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)';
     recommendationReason = `Strategi 2 terpilih untuk armada gabungan (${numVessels} kapal): Muatan kargo armada dioptimalkan ke kapasitas tangki eksisting tanpa ekspansi CAPEX tangki baru. Total frekuensi pelayaran terpangkas (${sysVoyagesA.toFixed(1)} -> ${sysVoyagesC.toFixed(1)} trip/${annualDays >= 365 ? 'tahun' : `${annualDays} hari`}), memangkas biaya pelabuhan & BBM ke $${sysCostC.toFixed(4)}/MMBTU.`;
   } else {
     winningKey = 'A';
     winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
-    recommendationReason = `Strategi 1 terpilih untuk armada gabungan (${numVessels} kapal): Sizing tangki darat modular pas-pasan siklus RTD memberikan kombinasi investasi modal awal terendah ($${sysCostA.toFixed(4)}/MMBTU).`;
+    recommendationReason = `Strategi 1 terpilih untuk armada gabungan (${numVessels} kapal): Sizing tangki darat modular sinkron siklus RTD menjaga kestabilan jadwal & Service Level dengan biaya terendah ($${sysCostA.toFixed(4)}/MMBTU).`;
   }
 
   const minCost = winningKey === 'OPTIMAL_MIX' ? sysCostMix : (winningKey === 'C' ? sysCostC : sysCostA);
@@ -5680,7 +6056,7 @@ function buildMultiVesselComboRow({
       charterCostPeriodUsd: kapalCombo.reduce((acc, k) => acc + Number(k['rent_cost'] || 0), 0),
       reliefCharterCostUsd: kapalCombo.reduce((acc, k) => acc + Number(k['relief_charter_cost'] || 0), 0),
       portCostPeriodUsd: kapalCombo.reduce((acc, k) => acc + Number(k['port_cost'] || 0), 0),
-      shoreOpexPeriodUsd: kapalCombo.reduce((acc, k) => acc + Number(k['Location OPEX (USD/year)'] || k.location_opex || 0) + Number(k['Terminal OPEX (USD/year)'] || k.terminal_opex || 0), 0),
+      shoreOpexPeriodUsd: kapalCombo.reduce((acc, k) => acc + Number(k['Location OPEX (USD/year)'] || k.location_opex || 0), 0) + (rawTermCapexSum > 0 ? sharedTermOpex : 0),
     },
     cargoPerTrip: {
       loadedLngTon: totLoadedLngTonTrip,
@@ -5701,7 +6077,7 @@ function buildMultiVesselComboRow({
       mdoCashTon: totMdoCashTonTrip,
       reliqTon: totReliqTonTrip,
       gcuTon: totGcuTonTrip,
-      unroutedBogTon: totSurplusBogTonTrip,
+      unroutedBogTon: kapalCombo.reduce((acc, k) => acc + Number(k.fuelAnalysis?.fuelPerTrip?.unroutedBogTon || 0), 0),
       cargoLossTon: totCargoLossTonTrip,
       fuelCashUsd: multiTripFuelCash,
       gasEnergyUsd: multiTripGasEnergy,
@@ -5724,8 +6100,8 @@ function buildMultiVesselComboRow({
 
   const combinedRoute = kapalCombo.map((k, idx) => `[K${idx + 1}] ${k['Rute'] || partition[idx].join(' ➔ ')}`).join(' | ');
 
-  const totTermCapex = kapalCombo.reduce((acc, k) => acc + (k['Terminal CAPEX (USD)'] || k.terminal_capex || 0), 0);
-  const totTermOpex = kapalCombo.reduce((acc, k) => acc + (k['Terminal OPEX (USD/year)'] || k.terminal_opex || 0), 0);
+  const totTermCapex = rawTermCapexSum > 0 ? sharedTermCapex : 0;
+  const totTermOpex = rawTermCapexSum > 0 ? sharedTermOpex : 0;
   const totLocCapex = kapalCombo.reduce((acc, k) => acc + (k['Location CAPEX (USD)'] || k.location_capex || 0), 0);
   const totLocOpex = kapalCombo.reduce((acc, k) => acc + (k['Location OPEX (USD/year)'] || k.location_opex || 0), 0);
   const totJettyCapex = kapalCombo.reduce((acc, k) => acc + (k['Jetty CAPEX (USD)'] || 0), 0);
@@ -5769,6 +6145,8 @@ function buildMultiVesselComboRow({
     },
     strategyC: {
       name: 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)',
+      isFeasible: ENABLE_STRATEGY_2,
+      status: ENABLE_STRATEGY_2 ? 'LOLOS' : 'DISABLED (REV.9.3.0)',
       cargo_per_trip_m3: sysCargoC,
       storage_total_m3: sysStorageC,
       days_delivered: (sysStorageC / (((totalDemandBBTUD * 1000) / lngCtx.mmbtuPerM3) || 1)),
@@ -5816,13 +6194,52 @@ function buildMultiVesselComboRow({
         : 'Pure Milk-Run (Semua Kapal >= 2 Titik)'));
   const mvTargetMmbtu = kapalCombo.reduce((s, k) => s + Number(k.total_target_energy_mmbtu ?? k.tankSimSummary?.totalTargetMmbtu ?? 0), 0) || annualMmbtu;
   const mvServedMmbtu = kapalCombo.reduce((s, k) => s + Number(k.total_served_energy_mmbtu ?? k.tankSimSummary?.totalServedMmbtu ?? k.total_target_energy_mmbtu ?? 0), 0) || mvTargetMmbtu;
+  const mvTargetM3 = kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.totalTargetM3 || 0), 0);
+  const mvServedM3 = kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.totalServedM3 || 0), 0);
+  const mvNormalBlkH = Number(kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.normalBlackoutHours || 0), 0).toFixed(4));
+  const mvMaintBlkH = Number(kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.maintBlackoutHours || 0), 0).toFixed(4));
+  const mvTotalBlkH = Number((mvNormalBlkH + mvMaintBlkH).toFixed(4));
+  const mvRawTotalBlkH = Number(kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.totalBlackoutHours || 0), 0).toFixed(4));
+  const mvBlkReconOk = Math.abs(mvTotalBlkH - mvRawTotalBlkH) <= 1e-3 && kapalCombo.every(k => k.tankSimSummary?.blackoutReconciliationOk !== false);
+  const mvNormalUnservedM3 = Math.round(kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.normalOperationUnservedM3 || 0), 0) * 100) / 100;
+  const mvMaintUnservedM3 = Math.round(kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.maintenanceUnservedM3 || 0), 0) * 100) / 100;
+  const mvPreCommM3 = Math.round(kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.preCommissioningDemandM3 || 0), 0) * 100) / 100;
+  const mvStopSummaries = kapalCombo.flatMap((k, idx) =>
+    (k.tankSimSummary?.stopSummaries || []).map((st) => ({
+      ...st,
+      role: `Kapal ${idx + 1}`,
+      vesselIndex: idx + 1,
+      vesselName: k['Nama Kapal'],
+    }))
+  );
+  const mvSlEnergyPct = mvTargetMmbtu > 0 ? Number(Math.min(100, Math.max(0, (mvServedMmbtu / mvTargetMmbtu) * 100)).toFixed(4)) : 100;
+  const mvMaintDays = params?.maintenance_days != null ? Number(params.maintenance_days) : 10;
+  const mvAvailPct = calDays > 0 ? Number(Math.min(100, Math.max(0, (1 - (mvMaintDays / calDays)) * 100)).toFixed(4)) : 100;
   const mvTacPeriodUsd = ((c_usd / pYearsNum) * (annualDays / calDays)) + o_usd_year;
   const mvTankRecs = kapalCombo.map(k => k.tankSimSummary?.reconciliation).filter(Boolean);
   const mvTankSimSummary = {
     isShipSynced: true,
-    clusterServiceLevelPct: mvTargetMmbtu > 0 ? Math.min(100, Math.max(0, (mvServedMmbtu / mvTargetMmbtu) * 100)) : 100,
-    totalTargetMmbtu: mvTargetMmbtu,
-    totalServedMmbtu: mvServedMmbtu,
+    tankSimVersion: kapalCombo[0]?.tankSimSummary?.tankSimVersion || 'tank-sim-rev9.3.1',
+    serviceLevelEnergyPct: mvSlEnergyPct,
+    clusterServiceLevelPct: mvSlEnergyPct,
+    vesselAvailabilityPct: mvAvailPct,
+    preMaintTopUpActive: kapalCombo.some(k => Boolean(k.tankSimSummary?.preMaintTopUpActive)),
+    m11w2Window: kapalCombo.find(k => k?.tankSimSummary?.m11w2Window)?.tankSimSummary?.m11w2Window || null,
+    totalTargetM3: Math.round(mvTargetM3 * 100) / 100,
+    totalServedM3: Math.round(mvServedM3 * 100) / 100,
+    totalTargetMmbtu: Math.round(mvTargetMmbtu * 100) / 100,
+    totalServedMmbtu: Math.round(mvServedMmbtu * 100) / 100,
+    totalUnservedMmbtu: Math.round(Math.max(0, mvTargetMmbtu - mvServedMmbtu) * 100) / 100,
+    totalBlackoutHours: mvTotalBlkH,
+    normalBlackoutHours: mvNormalBlkH,
+    maintBlackoutHours: mvMaintBlkH,
+    blackoutReconciliationOk: mvBlkReconOk,
+    normalOperationUnservedM3: mvNormalUnservedM3,
+    maintenanceUnservedM3: mvMaintUnservedM3,
+    preCommissioningDemandM3: mvPreCommM3,
+    massConservationOk: mvTankRecs.length > 0 ? mvTankRecs.every(r => r.massConservationOk !== false) : true,
+    voyageReconciliationOk: mvTankRecs.length > 0 ? mvTankRecs.every(r => r.voyageReconciliationOk !== false) : true,
+    stopSummaries: mvStopSummaries,
     reconciliation: mvTankRecs.length > 0 ? {
       isShipSynced: true,
       clusterStopCount: mvTankRecs.reduce((s, r) => s + Number(r.clusterStopCount || 0), 0),
@@ -5835,12 +6252,15 @@ function buildMultiVesselComboRow({
       totalDeliveredM3: Math.round(mvTankRecs.reduce((s, r) => s + Number(r.totalDeliveredM3 || 0), 0) * 100) / 100,
       voyageReconciliationOk: mvTankRecs.every(r => r.voyageReconciliationOk !== false),
       massConservationOk: mvTankRecs.every(r => r.massConservationOk !== false),
+      blackoutReconciliationOk: mvBlkReconOk,
     } : null,
   };
   const mvDeliveredMetrics = buildDeliveredMetricsSummary({
     periodMmbtu: annualMmbtu,
     tacPeriodUsd: mvTacPeriodUsd,
     tankSimSummary: mvTankSimSummary,
+    calendarYearDays: calDays,
+    maintDays: mvMaintDays,
   });
   const mvOptimizationPolicy = {
     mode: isP2PMethod ? 'Point-to-Point (P2P)' : 'Multi-Vessel Milk-Run',
@@ -5853,7 +6273,9 @@ function buildMultiVesselComboRow({
         ? 'O06: Semua kapal melayani 1 titik masing-masing (Multi P2P) karena total Logistics Cost lebih hemat dibanding rute Milk-Run gabung.'
         : 'O06: Klaster singleton (1 titik) diperbolehkan karena menghasilkan total Logistics Cost lebih rendah dari pemaksaan >= 2 titik di semua cabang.')
       : 'Seluruh klaster cabang melayani >= 2 titik tujuan.',
-    strategySelectionRule: 'O07: Setiap kapal memilih strategi optimal independen (Strategi 1 Lean RTD / Strategi 2 Existing-Tank) dengan biaya terendah tanpa duplikasi Terminal Origin.',
+    strategySelectionRule: ENABLE_STRATEGY_2
+      ? 'O07: Setiap kapal memilih strategi optimal independen (Strategi 1 Lean RTD / Strategi 2 Existing-Tank) dengan biaya terendah tanpa duplikasi Terminal Origin.'
+      : 'CORE-04 (Rev.9.3): Seluruh kapal memakai Strategi 1 (Lean RTD) secara konsisten; Strategi 2 dinonaktifkan (dead code) tanpa duplikasi Terminal Origin.',
   };
 
   const row = {
@@ -5889,6 +6311,7 @@ function buildMultiVesselComboRow({
     periodDeliveredTon: parseFloat(periodDeliveredTon.toFixed(2)),
     perDayDeliveredTon: parseFloat(perDayDeliveredTon.toFixed(2)),
     'voyages_year': activeVoyagesTotal,
+    'scheduled_voyages_year': kapalCombo.reduce((acc, k) => acc + Number(k['scheduled_voyages_year'] ?? k.tankSimSummary?.reconciliation?.backendVoyages ?? k['voyages_year'] ?? 0), 0),
     'Utilitasi_Factor_LNGC': parseFloat(avgUtilPct.toFixed(2)),
     'Batas_Maksimum_Utilisasi_LNGC': maxUtilPct,
     'is_pure_bbm': isAllPureOil,
@@ -5910,12 +6333,19 @@ function buildMultiVesselComboRow({
     crfSummary: crfSummaryMV,
     crfCapexItems: crfSummaryMV.crfCapexItems,
     deliveredMetrics: mvDeliveredMetrics,
+    engineVersion: ENGINE_VERSION,
     total_target_energy_mmbtu: mvDeliveredMetrics.total_target_energy_mmbtu,
     total_served_energy_mmbtu: mvDeliveredMetrics.total_served_energy_mmbtu,
     unserved_energy_mmbtu: mvDeliveredMetrics.unserved_energy_mmbtu,
+    service_level_energy_pct: mvDeliveredMetrics.service_level_energy_pct,
+    serviceLevelEnergyPct: mvDeliveredMetrics.service_level_energy_pct,
     service_level_volume_pct: mvDeliveredMetrics.service_level_volume_pct,
+    vessel_availability_pct: mvDeliveredMetrics.vessel_availability_pct,
+    vesselAvailabilityPct: mvDeliveredMetrics.vessel_availability_pct,
     design_unit_cost_usd_mmbtu: mvDeliveredMetrics.design_unit_cost_usd_mmbtu,
     actual_served_unit_cost_usd_mmbtu: mvDeliveredMetrics.actual_served_unit_cost_usd_mmbtu,
+    delivered_unit_cost_sl_usd_mmbtu: mvDeliveredMetrics.delivered_unit_cost_sl_usd_mmbtu,
+    nodeServiceLevels: mvDeliveredMetrics.nodeServiceLevels,
     tankSimSummary: mvTankSimSummary,
     initialInventoryConfig: kapalCombo[0]?.initialInventoryConfig || normalizeInitialInventoryConfig({ params }),
     sharedTerminalSystemMeta: sharedTermMeta,
@@ -5942,6 +6372,7 @@ function buildMultiVesselComboRow({
     selected_storage: totSelectedStorage,
     'selected_storage Total': totSelectedStorage,
     terminalPolicy: termPolFirst,
+    riskImpacts: mvRiskImpacts || undefined,
     'rent_cost': totRentCost,
     'relief_charter_cost': totReliefCost,
     reliefCharterInfo: mvReliefMeta,
@@ -5967,10 +6398,10 @@ function buildMultiVesselComboRow({
     facilityCostBreakdown: {
       capexDarat: kapalCombo.reduce((acc, k) => acc + Number(k.facilityCostBreakdown?.capexDarat || 0), 0),
       capexLautSpoke: kapalCombo.reduce((acc, k) => acc + Number(k.facilityCostBreakdown?.capexLautSpoke || 0), 0),
-      capexTerminal: kapalCombo.reduce((acc, k) => acc + Number(k.facilityCostBreakdown?.capexTerminal || 0), 0),
+      capexTerminal: Math.round(totTermCapex),
       opexDarat3Pct: kapalCombo.reduce((acc, k) => acc + Number(k.facilityCostBreakdown?.opexDarat3Pct || 0), 0),
       opexLaut5Pct: kapalCombo.reduce((acc, k) => acc + Number(k.facilityCostBreakdown?.opexLaut5Pct || 0), 0),
-      opexTerminal5Pct: kapalCombo.reduce((acc, k) => acc + Number(k.facilityCostBreakdown?.opexTerminal5Pct || 0), 0),
+      opexTerminal5Pct: Math.round(totTermOpex),
       opexAnnualized365: Math.round(o_usd_year * (calDays / Math.max(1, annualDays))),
     },
     routeLegs: kapalCombo.flatMap((k, idx) => (k.routeLegs || []).map(l => ({ ...l, vesselIndex: idx + 1, vesselName: k['Nama Kapal'] }))),
@@ -6113,7 +6544,11 @@ function extractFleetChampionSummary(row, { isHubSpoke = false } = {}) {
     avgUtilPct: row['Utilitasi_Factor_LNGC'] != null ? parseFloat(Number(row['Utilitasi_Factor_LNGC']).toFixed(1)) : null,
     partitionRatio: row['Probability'] || null,
     clusterSplit,
+    serviceLevelEnergyPct: row.service_level_energy_pct ?? row.tankSimSummary?.serviceLevelEnergyPct ?? row.deliveredMetrics?.service_level_energy_pct ?? null,
     serviceLevelVolumePct: row.service_level_volume_pct ?? null,
+    vesselAvailabilityPct: row.vessel_availability_pct ?? row.tankSimSummary?.vesselAvailabilityPct ?? row.deliveredMetrics?.vessel_availability_pct ?? null,
+    blackoutHoursNormal: row.tankSimSummary?.normalBlackoutHours ?? 0,
+    blackoutHoursMaint: row.tankSimSummary?.maintBlackoutHours ?? 0,
     actualServedUnitCostUsdMmbtu: row.actual_served_unit_cost_usd_mmbtu ?? null,
     searchSpacePolicy: SEARCH_SPACE_POLICY_LABEL,
   };
@@ -6367,11 +6802,14 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
         let df = subsetCache.get(subsetKey);
         if (!df) {
           const subsetDemand = Object.fromEntries(subset.map(k => [k, demandBBTUD[k]]));
+          const searchParamsMV = (params?.exportDiagnosticLog || params?.export_diagnostic_log)
+            ? { ...params, exportDiagnosticLog: false, export_diagnostic_log: false }
+            : params;
           const rawDf = await singleRunner({
             vessels, routes, oru, terminal,
             selectedLocations: subset,
             demandBBTUD: subsetDemand,
-            params, inflationFactor, riskDB, geoMap,
+            params: searchParamsMV, inflationFactor, riskDB, geoMap,
             spatialDistances, spatialWaypointsMap, weatherCacheByZone,
             numVessels,
             resultLimit: topN,
@@ -6415,6 +6853,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
             Pyears,
             totalDemandBBTUD,
             params,
+            terminal,
             globalScenarioId,
             modeDesc: isRisk ? `${modeLabel} (Risk)` : modeLabel,
           });
@@ -6508,6 +6947,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
         Pyears,
         totalDemandBBTUD,
         params,
+        terminal,
         globalScenarioId: idx + 1,
         modeDesc: mvModeDesc,
       });
@@ -6699,8 +7139,8 @@ function buildHubSpokeComboRow({
   sysOpexA = Math.max(0, sysOpexA - feederDupTermOpex);
   sysOpexC = Math.max(0, sysOpexC - feederDupTermOpex);
 
-  // O07: Per-vessel strategi terbaik independen untuk Mother dan setiap Feeder
-  const rmBestKey = rm.selectedStrategy === 'C' ? 'C' : 'A';
+  // O07 / CORE-04: Jika Strategi 2 nonaktif (Rev.9.3.0), Mother & seluruh Feeder memakai Strategi 1 ('A')
+  const rmBestKey = ENABLE_STRATEGY_2 && rm.selectedStrategy === 'C' ? 'C' : 'A';
   const rmBestObj = rmBestKey === 'C' ? (rm.strategyComparison?.strategyC || rm.strategyComparison?.strategyA || {}) : (rm.strategyComparison?.strategyA || {});
   let sysCapexMix = Number(rmBestObj.capex_usd ?? rm['Total CAPEX (USD)'] ?? 0);
   let sysOpexMix = Number(rmBestObj.opex_usd ?? rm['Total OPEX (USD/year)'] ?? 0);
@@ -6708,7 +7148,7 @@ function buildHubSpokeComboRow({
   const hsStratChoices = [{ role: 'Mother', vessel: rm['Nama Kapal'], selectedStrategy: rmBestKey }];
   for (let fi = 0; fi < feederCombo.length; fi++) {
     const f = feederCombo[fi];
-    const fKey = f.selectedStrategy === 'C' ? 'C' : 'A';
+    const fKey = ENABLE_STRATEGY_2 && f.selectedStrategy === 'C' ? 'C' : 'A';
     const fObj = fKey === 'C' ? (f.strategyComparison?.strategyC || f.strategyComparison?.strategyA || {}) : (f.strategyComparison?.strategyA || {});
     sysCapexMix += Number(fObj.capex_usd ?? f['Total CAPEX (USD)'] ?? 0);
     sysOpexMix += Number(fObj.opex_usd ?? f['Total OPEX (USD/year)'] ?? 0);
@@ -6730,19 +7170,19 @@ function buildHubSpokeComboRow({
   let winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
   let recommendationReason = '';
 
-  const hsHasMixedStrat = hsStratChoices.some(s => s.selectedStrategy !== hsStratChoices[0]?.selectedStrategy);
-  if (hsHasMixedStrat && sysCostMix < Math.min(sysCostA, sysCostC) - 0.00001) {
+  const hsHasMixedStrat = ENABLE_STRATEGY_2 && hsStratChoices.some(s => s.selectedStrategy !== hsStratChoices[0]?.selectedStrategy);
+  if (ENABLE_STRATEGY_2 && hsHasMixedStrat && sysCostMix < Math.min(sysCostA, sysCostC) - 0.00001) {
     winningKey = 'OPTIMAL_MIX';
     winnerName = 'Kombinasi Strategi Terbaik Per Kapal H&S (O07)';
     recommendationReason = `Mother & setiap Feeder memilih strategi optimalnya (${hsStratChoices.map(s => `${s.role}:${s.selectedStrategy}`).join(', ')}) dengan unit cost terhemat ($${sysCostMix.toFixed(4)}/MMBTU).`;
-  } else if (sysCostC < sysCostA - 0.00001) {
+  } else if (ENABLE_STRATEGY_2 && sysCostC < sysCostA - 0.00001) {
     winningKey = 'C';
     winnerName = 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)';
     recommendationReason = `Strategi 2 terpilih untuk sistem Hub & Spoke: Muatan Mother & Feeder dioptimalkan hingga batas aman tangki eksisting tanpa belanja CAPEX baru. Frekuensi pelayaran berkurang, memangkas biaya pelabuhan & BBM dengan unit cost terhemat ($${sysCostC.toFixed(4)}/MMBTU).`;
   } else {
     winningKey = 'A';
     winnerName = 'Strategi 1 (Lean RTD - Capex Saver)';
-    recommendationReason = `Strategi 1 terpilih untuk sistem Hub & Spoke: Sizing tangki pas-pasan siklus RTD memberikan kombinasi CAPEX tangki modular dan biaya operasional paling hemat ($${sysCostA.toFixed(4)}/MMBTU).`;
+    recommendationReason = `Strategi 1 terpilih untuk sistem Hub & Spoke: Sizing tangki sinkron siklus RTD menjaga kestabilan jadwal & Service Level dengan biaya terhemat ($${sysCostA.toFixed(4)}/MMBTU).`;
   }
 
   const minSysCost = winningKey === 'OPTIMAL_MIX' ? sysCostMix : (winningKey === 'C' ? sysCostC : sysCostA);
@@ -6799,6 +7239,8 @@ function buildHubSpokeComboRow({
     },
     strategyC: {
       name: 'Strategi 2 (Optimal Existing-Tank - Trip & Fuel Saver)',
+      isFeasible: ENABLE_STRATEGY_2,
+      status: ENABLE_STRATEGY_2 ? 'LOLOS' : 'DISABLED (REV.9.3.0)',
       cargo_per_trip_m3: rmCargoC,
       storage_total_m3: sysStorageC,
       days_delivered: feederCombo[0]?.strategyComparison?.strategyC?.days_delivered ?? feederCombo[0]?.days_stock ?? 0,
@@ -6864,14 +7306,65 @@ function buildHubSpokeComboRow({
 
   const feederTargetMmbtuHS = feederCombo.reduce((s, f) => s + Number(f.total_target_energy_mmbtu ?? f.tankSimSummary?.totalTargetMmbtu ?? 0), 0);
   const feederServedMmbtuHS = feederCombo.reduce((s, f) => s + Number(f.total_served_energy_mmbtu ?? f.tankSimSummary?.totalServedMmbtu ?? f.total_target_energy_mmbtu ?? 0), 0);
-  const feederSlRatioHS = feederTargetMmbtuHS > 0 ? Math.min(1, Math.max(0, feederServedMmbtuHS / feederTargetMmbtuHS)) : 1;
+  const hubLocalTargetMmbtuHS = Math.max(0, annualMmbtu - feederTargetMmbtuHS);
+  const rmSlRatioHS = (rm?.tankSimSummary && Number.isFinite(Number(rm.tankSimSummary.serviceLevelEnergyPct ?? rm.tankSimSummary.clusterServiceLevelPct)))
+    ? Math.min(1, Math.max(0, Number(rm.tankSimSummary.serviceLevelEnergyPct ?? rm.tankSimSummary.clusterServiceLevelPct) / 100))
+    : 1;
+  const hubLocalServedMmbtuHS = hubLocalTargetMmbtuHS * rmSlRatioHS;
+  const hsTotalTargetMmbtu = hubLocalTargetMmbtuHS + feederTargetMmbtuHS;
+  const hsTotalServedMmbtu = hubLocalServedMmbtuHS + feederServedMmbtuHS;
+  const hsSlEnergyPct = hsTotalTargetMmbtu > 0
+    ? Number(Math.min(100, Math.max(0, (hsTotalServedMmbtu / hsTotalTargetMmbtu) * 100)).toFixed(4))
+    : 100;
+  const allHsForTank = [rm, ...feederCombo].filter(Boolean);
+  const hsNormalBlkH = Number(allHsForTank.reduce((s, v) => s + Number(v.tankSimSummary?.normalBlackoutHours || 0), 0).toFixed(4));
+  const hsMaintBlkH = Number(allHsForTank.reduce((s, v) => s + Number(v.tankSimSummary?.maintBlackoutHours || 0), 0).toFixed(4));
+  const hsTotalBlkH = Number((hsNormalBlkH + hsMaintBlkH).toFixed(4));
+  const hsRawTotalBlkH = Number(allHsForTank.reduce((s, v) => s + Number(v.tankSimSummary?.totalBlackoutHours || 0), 0).toFixed(4));
+  const hsBlkReconOk = Math.abs(hsTotalBlkH - hsRawTotalBlkH) <= 1e-3 && allHsForTank.every(v => v.tankSimSummary?.blackoutReconciliationOk !== false);
+  // Rev.9.3.1: Prorata volume Mother (rm) ke porsi Hub-Lokal saja agar tidak double-count volume Spoke yang sudah dihitung Feeder
+  const rmTargetMmbtuForShare = Number(rm?.total_target_energy_mmbtu ?? rm?.tankSimSummary?.totalTargetMmbtu ?? annualMmbtu);
+  const hubLocalShareHS = rmTargetMmbtuForShare > 0
+    ? Math.min(1, Math.max(0, hubLocalTargetMmbtuHS / rmTargetMmbtuForShare))
+    : 0;
+  const hsNormalUnservedM3 = Math.round(((Number(rm?.tankSimSummary?.normalOperationUnservedM3 || 0) * hubLocalShareHS) + feederCombo.reduce((s, f) => s + Number(f.tankSimSummary?.normalOperationUnservedM3 || 0), 0)) * 100) / 100;
+  const hsMaintUnservedM3 = Math.round(((Number(rm?.tankSimSummary?.maintenanceUnservedM3 || 0) * hubLocalShareHS) + feederCombo.reduce((s, f) => s + Number(f.tankSimSummary?.maintenanceUnservedM3 || 0), 0)) * 100) / 100;
+  const hsPreCommM3 = Math.round(((Number(rm?.tankSimSummary?.preCommissioningDemandM3 || 0) * hubLocalShareHS) + feederCombo.reduce((s, f) => s + Number(f.tankSimSummary?.preCommissioningDemandM3 || 0), 0)) * 100) / 100;
+  const hsTotalTargetM3 = Math.round(((Number(rm?.tankSimSummary?.totalTargetM3 || 0) * hubLocalShareHS) + feederCombo.reduce((s, f) => s + Number(f.tankSimSummary?.totalTargetM3 || 0), 0)) * 100) / 100;
+  const hsTotalServedM3 = Math.round(((Number(rm?.tankSimSummary?.totalServedM3 || 0) * hubLocalShareHS) + feederCombo.reduce((s, f) => s + Number(f.tankSimSummary?.totalServedM3 || 0), 0)) * 100) / 100;
+  const hsStopSummaries = [
+    ...((rm?.tankSimSummary?.stopSummaries || []).map((st) => ({ ...st, role: 'Mother (Hub)', vesselName: rm['Nama Kapal'] }))),
+    ...feederCombo.flatMap((f, fi) =>
+      (f.tankSimSummary?.stopSummaries || []).map((st) => ({ ...st, role: `Feeder ${fi + 1}`, vesselIndex: fi + 1, vesselName: f['Nama Kapal'] }))
+    ),
+  ];
+  const hsMaintDays = params?.maintenance_days != null ? Number(params.maintenance_days) : 10;
+  const hsAvailPct = calDaysHS > 0 ? Number(Math.min(100, Math.max(0, (1 - (hsMaintDays / calDaysHS)) * 100)).toFixed(4)) : 100;
   const hsTacPeriodUsd = ((activeSysCapex / pYearsNum) * (annualDaysHS / calDaysHS)) + activeSysOpex;
-  const hsTankRecs = [rm, ...feederCombo].map(v => v?.tankSimSummary?.reconciliation).filter(Boolean);
+  const hsTankRecs = allHsForTank.map(v => v?.tankSimSummary?.reconciliation).filter(Boolean);
   const hsTankSimSummary = {
     isShipSynced: true,
-    clusterServiceLevelPct: feederSlRatioHS * 100,
-    totalTargetMmbtu: annualMmbtu,
-    totalServedMmbtu: annualMmbtu * feederSlRatioHS,
+    tankSimVersion: rm?.tankSimSummary?.tankSimVersion || feederCombo[0]?.tankSimSummary?.tankSimVersion || 'tank-sim-rev9.3.1',
+    serviceLevelEnergyPct: hsSlEnergyPct,
+    clusterServiceLevelPct: hsSlEnergyPct,
+    vesselAvailabilityPct: hsAvailPct,
+    preMaintTopUpActive: allHsForTank.some(v => Boolean(v.tankSimSummary?.preMaintTopUpActive)),
+    m11w2Window: rm?.tankSimSummary?.m11w2Window || feederCombo.find(f => f?.tankSimSummary?.m11w2Window)?.tankSimSummary?.m11w2Window || null,
+    totalTargetM3: hsTotalTargetM3,
+    totalServedM3: hsTotalServedM3,
+    totalTargetMmbtu: Math.round(hsTotalTargetMmbtu * 100) / 100,
+    totalServedMmbtu: Math.round(hsTotalServedMmbtu * 100) / 100,
+    totalUnservedMmbtu: Math.round(Math.max(0, hsTotalTargetMmbtu - hsTotalServedMmbtu) * 100) / 100,
+    totalBlackoutHours: hsTotalBlkH,
+    normalBlackoutHours: hsNormalBlkH,
+    maintBlackoutHours: hsMaintBlkH,
+    blackoutReconciliationOk: hsBlkReconOk,
+    normalOperationUnservedM3: hsNormalUnservedM3,
+    maintenanceUnservedM3: hsMaintUnservedM3,
+    preCommissioningDemandM3: hsPreCommM3,
+    massConservationOk: hsTankRecs.length > 0 ? hsTankRecs.every(r => r.massConservationOk !== false) : true,
+    voyageReconciliationOk: hsTankRecs.length > 0 ? hsTankRecs.every(r => r.voyageReconciliationOk !== false) : true,
+    stopSummaries: hsStopSummaries,
     reconciliation: hsTankRecs.length > 0 ? {
       isShipSynced: true,
       clusterStopCount: hsTankRecs.reduce((s, r) => s + Number(r.clusterStopCount || 0), 0),
@@ -6884,12 +7377,15 @@ function buildHubSpokeComboRow({
       totalDeliveredM3: Math.round(hsTankRecs.reduce((s, r) => s + Number(r.totalDeliveredM3 || 0), 0) * 100) / 100,
       voyageReconciliationOk: hsTankRecs.every(r => r.voyageReconciliationOk !== false),
       massConservationOk: hsTankRecs.every(r => r.massConservationOk !== false),
+      blackoutReconciliationOk: hsBlkReconOk,
     } : null,
   };
   const hsDeliveredMetrics = buildDeliveredMetricsSummary({
     periodMmbtu: annualMmbtu,
     tacPeriodUsd: hsTacPeriodUsd,
     tankSimSummary: hsTankSimSummary,
+    calendarYearDays: calDaysHS,
+    maintDays: hsMaintDays,
   });
 
   const hsCapexItems = [
@@ -7003,7 +7499,7 @@ function buildHubSpokeComboRow({
       forcedLngTon: totForcedLngTonTrip,
       oilBackupTon: totOilBackupTonTrip,
       mdoCashTon: totMdoCashTonTrip,
-      unroutedBogTon: totSurplusBogTonTrip,
+      unroutedBogTon: allHsVessels.reduce((acc, v) => acc + Number(v.fuelAnalysis?.fuelPerTrip?.unroutedBogTon || 0), 0),
       cargoLossTon: totCargoLossTonTrip,
       fuelCashUsd: sysFuelCashPerTrip,
       gasEnergyUsd: sysGasEnergyPerTrip,
@@ -7034,7 +7530,9 @@ function buildHubSpokeComboRow({
     fleetRule: params?.enforceSameVessel === false ? 'Armada Feeder Bebas' : 'Armada Feeder Kembar',
     partitionTag: hsPartitionTag,
     searchSpacePolicy: SEARCH_SPACE_POLICY_LABEL,
-    strategySelectionRule: 'O07: Mother & tiap Feeder memakai strategi terbaiknya tanpa duplikasi CAPEX Origin Terminal.',
+    strategySelectionRule: ENABLE_STRATEGY_2
+      ? 'O07: Mother & tiap Feeder memakai strategi terbaiknya tanpa duplikasi CAPEX Origin Terminal.'
+      : 'CORE-04 (Rev.9.3): Mother & tiap Feeder memakai Strategi 1 (Lean RTD) secara konsisten; Strategi 2 dinonaktifkan (dead code) tanpa duplikasi CAPEX Origin Terminal.',
   };
 
   const row = {
@@ -7076,12 +7574,19 @@ function buildHubSpokeComboRow({
     crfSummary: crfSummaryHS,
     crfCapexItems: crfSummaryHS.crfCapexItems,
     deliveredMetrics: hsDeliveredMetrics,
+    engineVersion: ENGINE_VERSION,
     total_target_energy_mmbtu: hsDeliveredMetrics.total_target_energy_mmbtu,
     total_served_energy_mmbtu: hsDeliveredMetrics.total_served_energy_mmbtu,
     unserved_energy_mmbtu: hsDeliveredMetrics.unserved_energy_mmbtu,
+    service_level_energy_pct: hsDeliveredMetrics.service_level_energy_pct,
+    serviceLevelEnergyPct: hsDeliveredMetrics.service_level_energy_pct,
     service_level_volume_pct: hsDeliveredMetrics.service_level_volume_pct,
+    vessel_availability_pct: hsDeliveredMetrics.vessel_availability_pct,
+    vesselAvailabilityPct: hsDeliveredMetrics.vessel_availability_pct,
     design_unit_cost_usd_mmbtu: hsDeliveredMetrics.design_unit_cost_usd_mmbtu,
     actual_served_unit_cost_usd_mmbtu: hsDeliveredMetrics.actual_served_unit_cost_usd_mmbtu,
+    delivered_unit_cost_sl_usd_mmbtu: hsDeliveredMetrics.delivered_unit_cost_sl_usd_mmbtu,
+    nodeServiceLevels: hsDeliveredMetrics.nodeServiceLevels,
     tankSimSummary: hsTankSimSummary,
     initialInventoryConfig: feederCombo[0]?.initialInventoryConfig || normalizeInitialInventoryConfig({ params }),
     'CRF': crfVal,
@@ -7116,7 +7621,11 @@ function buildHubSpokeComboRow({
     'strategyName': winnerName,
     'strategyComparison': systemStrategyComparison,
     'method': 'hub-spoke',
-    'Terminal CAPEX (USD)': rm['Terminal CAPEX (USD)'] || 0,
+    'scheduled_voyages_year': allHsVessels.reduce((acc, v) => acc + Number(v['scheduled_voyages_year'] ?? v.tankSimSummary?.reconciliation?.backendVoyages ?? v['voyages_year'] ?? 0), 0),
+    'Terminal CAPEX (USD)': originTermCapex,
+    'Terminal OPEX (USD/year)': originTermOpex,
+    terminal_capex: originTermCapex,
+    terminal_opex: originTermOpex,
     'Terminal Jetty CAPEX (USD)': rm['Terminal Jetty CAPEX (USD)'] || 0,
     'Terminal Trestle CAPEX (USD)': rm['Terminal Trestle CAPEX (USD)'] || 0,
     'Jetty CAPEX (USD)': allHsVessels.reduce((acc, v) => acc + Number(v['Jetty CAPEX (USD)'] || 0), 0),
@@ -7125,6 +7634,7 @@ function buildHubSpokeComboRow({
     capex_trestle_terminal: rm.capex_trestle_terminal || 0,
     isCustomTerminal: rm.isCustomTerminal,
     terminalPolicy: rm.terminalPolicy,
+    riskImpacts: rm?.riskImpacts || feederCombo.find(f => f?.riskImpacts)?.riskImpacts || undefined,
   };
 
   for (const [k, v] of Object.entries(rm)) row[`M_${k}`] = v;
@@ -7242,10 +7752,10 @@ function buildHubSpokeComboRow({
   row.facilityCostBreakdown = {
     capexDarat: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.capexDarat || 0), 0),
     capexLautSpoke: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.capexLautSpoke || 0), 0),
-    capexTerminal: Number(rm.facilityCostBreakdown?.capexTerminal || 0),
+    capexTerminal: Math.round(originTermCapex),
     opexDarat3Pct: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.opexDarat3Pct || 0), 0),
     opexLaut5Pct: allHsVessels.reduce((acc, v) => acc + Number(v.facilityCostBreakdown?.opexLaut5Pct || 0), 0),
-    opexTerminal5Pct: Number(rm.facilityCostBreakdown?.opexTerminal5Pct || 0),
+    opexTerminal5Pct: Math.round(originTermOpex),
     opexAnnualized365: Math.round(activeSysOpex * (calDaysHS / Math.max(1, annualDaysHS))),
   };
   row.totalPortStayHours = totPortH;
@@ -7365,11 +7875,20 @@ async function runHubSpokeNVesselModelRisk(input) {
     const sharedHsMotherJettyMem = new Map();
     const sharedHsMotherDeadDrafts = new Map();
 
-    // Kalkulasi Kapal Induk (Mother Vessel)
+    // Kalkulasi Kapal Induk (Mother Vessel) — agregasi demandTimeSeries klaster jika ada (Rev.9.3.0)
+    const searchBaseParamsHS = (params?.exportDiagnosticLog || params?.export_diagnostic_log)
+      ? { ...params, exportDiagnosticLog: false, export_diagnostic_log: false }
+      : params;
+    const motherAggTs = Array.isArray(searchBaseParamsHS?.demandTimeSeries) && searchBaseParamsHS.demandTimeSeries.length > 0
+      ? buildAggregatedClusterTimeSeries(searchBaseParamsHS.demandTimeSeries, hub, locs)
+      : searchBaseParamsHS?.demandTimeSeries;
+    const motherParams = (Array.isArray(searchBaseParamsHS?.demandTimeSeries) && searchBaseParamsHS.demandTimeSeries.length > 0)
+      ? { ...searchBaseParamsHS, demandTimeSeries: motherAggTs }
+      : searchBaseParamsHS;
     const motherRows = await runSupplyChainModelRisk({
       vessels, routes, oru, terminal,
       selectedLocations: [hub], demandBBTUD: { [hub]: totCluster }, // demand total
-      params, inflationFactor, riskDB, geoMap,
+      params: motherParams, inflationFactor, riskDB, geoMap,
       spatialDistances, weatherCacheByZone, spatialWaypointsMap,
       numVessels: 1, isFeeder: false, maxJettyM,
       jettyMemCache: sharedHsMotherJettyMem,
@@ -7433,7 +7952,7 @@ async function runHubSpokeNVesselModelRisk(input) {
           let df = feederSubsetCache.get(subsetKey);
           if (!df) {
             const subsetDemand = Object.fromEntries(subset.map(k => [k, demandBBTUD[k]]));
-            const feederParams = params?.originTerminal ? params : { ...params, originTerminal: terminal };
+            const feederParams = searchBaseParamsHS?.originTerminal ? searchBaseParamsHS : { ...searchBaseParamsHS, originTerminal: terminal };
             // Kalkulasi Kapal Feeder (berangkat dari HUB)
             const rawDf = await runSupplyChainModelRisk({
               vessels, routes, oru, terminal: hub,
@@ -7595,6 +8114,9 @@ async function runHubSpokeNVesselModelRisk(input) {
     for (let idx = 0; idx < top20.length; idx++) {
       const item = top20[idx];
       const itemHub = item.hub || item.row?.['Skenario Hub'];
+      const rehydrateMotherParams = (itemHub && Array.isArray(rehydrateParams?.demandTimeSeries) && rehydrateParams.demandTimeSeries.length > 0)
+        ? { ...rehydrateParams, demandTimeSeries: buildAggregatedClusterTimeSeries(rehydrateParams.demandTimeSeries, itemHub, locs) }
+        : rehydrateParams;
       const hydratedRm = await rehydrateSubsetRowForWinner({
         slimRow: item.rm,
         subset: itemHub ? [itemHub] : [],
@@ -7602,7 +8124,7 @@ async function runHubSpokeNVesselModelRisk(input) {
         demandBBTUD: itemHub ? { [itemHub]: totCluster } : {},
         vesselByName,
         runnerFn: runSupplyChainModelRisk,
-        baseInput: baseRehydrateInput,
+        baseInput: { ...baseRehydrateInput, params: rehydrateMotherParams },
         numVessels: 1,
         isFeeder: false,
         method: 'milk-run',
@@ -7738,6 +8260,10 @@ async function runSensitivityAnalysis(baseInput, testVars, variations) {
 }
 
 module.exports = {
+  ENGINE_VERSION,
+  ENABLE_STRATEGY_2,
+  computeRollingRtdPeakMetrics,
+  buildAggregatedClusterTimeSeries,
   runSupplyChainModel,
   runTwoVesselProbabilityModel,
   normalizeRiskSelections,
@@ -7790,7 +8316,6 @@ module.exports = {
   getFsuCost,
   fsruData,
   fsuData,
-  calculateReferenceCaseCapex,
   evaluateAllReferenceCases,
   resolveTerminalData,
   calculateTerminalCompatibilityAndSurcharge,

@@ -116,6 +116,10 @@ function recordAndPrintAuditTrail(ctx) {
     vesselLosses = null,
     ghvBtuScf: passedGhvBtuScf = null,
     mmbtuPerM3: passedMmbtuPerM3 = null,
+    calendarYearDays = null,
+    tankSimSummary = null,
+    deliveredMetrics = null,
+    maxVesselCargoM3 = null,
   } = ctx;
 
   let hv = (params.heating_value != null && Number(params.heating_value) > 0)
@@ -141,10 +145,16 @@ function recordAndPrintAuditTrail(ctx) {
   const defaultFactors = getLngEnergyFactors('Badak NGL Bontang');
   if (!(hv > 0)) hv = defaultFactors.ghvBtuScf;
   if (!(resolvedEdM3 > 0)) resolvedEdM3 = defaultFactors.mmbtuPerM3;
-  const fillingPct = Number(params.filling_pct) || 0.98;
-  const grossStoragePct = Number(params.gross_storage_pct) || 1.10;
-  const unpumpPct = Number(params.unpumpable_pct) || 0.05;
-  const bogPct = Number(vessel?.borPctDay ? vessel.borPctDay / 100 : (params.bog_pct || 0.0015));
+  const fillingPct = Number(params.filling_pct) > 0 ? Number(params.filling_pct) : 0.98;
+  const unpumpPct = (params.unpumpable_pct != null && Number.isFinite(Number(params.unpumpable_pct)) && Number(params.unpumpable_pct) >= 0)
+    ? Number(params.unpumpable_pct)
+    : 0.05;
+  const grossStoragePct = (params.useExplicitGrossStoragePct && Number(params.gross_storage_pct) > 1)
+    ? Number(params.gross_storage_pct)
+    : (1 / Math.max(0.1, fillingPct - unpumpPct));
+  const bogPct = (vessel?.borPctDay != null && Number.isFinite(Number(vessel.borPctDay)) && Number(vessel.borPctDay) >= 0)
+    ? (Number(vessel.borPctDay) / 100)
+    : ((params.bog_pct != null && Number.isFinite(Number(params.bog_pct)) && Number(params.bog_pct) >= 0) ? Number(params.bog_pct) : 0.0015);
   const Pyears = Number(params.Penyaluran) || 20;
   const totDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
   const totDemandMMSCFD = totDemandBBTUD / (hv / 1000);
@@ -257,7 +267,7 @@ function recordAndPrintAuditTrail(ctx) {
     category: '3. Operasional Sandar',
     parameter: 'Laju Pompa Efektif Bongkar (Demand)',
     formula: 'min(Kapasitas_Pompa_Kapal, Kapasitas_Pompa_Destinasi)',
-    substitution: `min(${vessel.transferRateM3H || 1000}, ${params.destPumpRateM3H || 1000})`,
+    substitution: `Efektif rata-rata dermaga tujuan = ${effectiveUnloadingRate.toFixed(0)} m³/jam (Kapal: ${vessel.transferRateM3H || 1000} m³/jam)`,
     result: effectiveUnloadingRate.toFixed(0),
     unit: 'm³/jam',
     status: 'Valid',
@@ -302,41 +312,45 @@ function recordAndPrintAuditTrail(ctx) {
   });
 
   // 5. Uji Kapasitas & Kelayakan Kapal
-  const trip_cargo = demand_m3_day * RTD;
+  const calDaysAudit = Math.max(365, Number(calendarYearDays) || (horizonDays === 366 ? 366 : 365));
+  const trip_cargo = isP2P ? working_volume_lngc : (demand_m3_day * RTD);
+  const maintDaysAudit = params.maintenance_days !== undefined ? Number(params.maintenance_days) : 10;
   steps.push({
     stepNo: stepNo++,
     category: '5. Kapasitas Kapal',
     parameter: 'Volume Kargo Trip Bersih',
-    formula: 'Demand_LNG_Harian × RTD',
-    substitution: `${demand_m3_day.toFixed(2)} m³/hari × ${RTD.toFixed(2)} hari`,
+    formula: isP2P ? 'max(Demand_Leg_i × RTD)' : 'Demand_LNG_Harian × RTD',
+    substitution: isP2P
+      ? `Kargo leg maksimum P2P = ${trip_cargo.toFixed(2)} m³`
+      : `${demand_m3_day.toFixed(2)} m³/hari × ${RTD.toFixed(2)} hari`,
     result: trip_cargo.toFixed(2),
     unit: 'm³/trip',
     status: 'Valid',
-    notes: 'Kebutuhan konsumsi gas riil pembangkit (PLTMG) selama kapal berlayar bolak-balik 1 siklus RTD'
+    notes: 'Kebutuhan konsumsi gas riil pembangkit (PLTMG) selama kapal berlayar bolak-balik 1 siklus RTD (murni 1 RTD tanpa buffer maintenance di kargo kapal)'
   });
 
   steps.push({
     stepNo: stepNo++,
     category: '5. Kapasitas Kapal',
-    parameter: 'Buffer Cadangan Perawatan Kapal',
-    formula: `Kargo_Trip × (Maintenance_Days / ${horizonDays})`,
-    substitution: `${trip_cargo.toFixed(2)} × (${params.maintenance_days !== undefined ? params.maintenance_days : 10} / ${horizonDays})`,
-    result: (working_volume_lngc - trip_cargo).toFixed(2),
+    parameter: 'Buffer Cadangan Perawatan (Tangki Darat M11W2)',
+    formula: `Buffer_Day = ceil((Maintenance_Days / ${calDaysAudit}) × RTD)`,
+    substitution: `(${maintDaysAudit} / ${calDaysAudit}) × ${RTD.toFixed(2)} = ${buffer_day.toFixed(2)} hari (diterapkan ke tangki darat, 0 m³ pada kargo kapal rutin)`,
+    result: '0.00',
     unit: 'm³',
     status: 'Valid',
-    notes: `Cadangan kargo ekstra untuk menutup masa docking/pemeliharaan kapal (${params.maintenance_days !== undefined ? params.maintenance_days : 10} hari / ${horizonDays} hari)`
+    notes: `Cadangan dry-dock M11W2 (${maintDaysAudit}/${calDaysAudit} hari) diakomodir melalui sizing tangki darat & pre-maintenance top-up`
   });
 
   steps.push({
     stepNo: stepNo++,
     category: '5. Kapasitas Kapal',
     parameter: 'Working Volume LNG',
-    formula: 'Kargo_Trip + Buffer_Cadangan',
-    substitution: `${trip_cargo.toFixed(2)} + ${(working_volume_lngc - trip_cargo).toFixed(2)}`,
+    formula: 'Kargo_Trip_1_RTD (+ Peak_Surge_3Jam bila fluktuatif)',
+    substitution: `${working_volume_lngc.toFixed(2)} m³`,
     result: working_volume_lngc.toFixed(2),
     unit: 'm³',
     status: 'Valid',
-    notes: 'Total volume kerja dinamis LNG yang wajib dibawa untuk menjamin keandalan suplai gas ke PLTMG'
+    notes: 'Total volume kerja dinamis LNG yang wajib dibawa kapal untuk 1 siklus RTD'
   });
 
   steps.push({
@@ -402,20 +416,20 @@ function recordAndPrintAuditTrail(ctx) {
   });
 
   // 6. Frekuensi Pelayaran & Utilitas Kapal
-  const periodLabel = horizonDays >= 365 ? 'Tahunan (365 Hari)' : `Periode Horizon (${horizonDays} Hari)`;
+  const periodLabel = horizonDays >= 365 ? `Tahunan (${calDaysAudit} Hari)` : `Periode Horizon (${horizonDays} Hari)`;
   const periodShort = horizonDays >= 365 ? 'tahun' : `${horizonDays}h`;
   const periodUnit = horizonDays >= 365 ? 'USD/tahun' : `USD/${horizonDays} hari`;
 
   steps.push({
     stepNo: stepNo++,
     category: '6. Utilitas Kapal',
-    parameter: 'Hari Ketahanan Stok per Trip',
-    formula: 'RTD + Buffer_Days',
-    substitution: `${RTD.toFixed(2)} + ${buffer_day.toFixed(2)}`,
+    parameter: 'Hari Ketahanan Stok per Trip (Siklus RTD)',
+    formula: 'RTD (Strategi 1 Lean RTD)',
+    substitution: `${RTD.toFixed(2)} hari`,
     result: days_stock.toFixed(2),
     unit: 'hari',
     status: 'Valid',
-    notes: 'Interval waktu antar kedatangan kargo'
+    notes: 'Interval waktu antar kedatangan kargo (Strategi 1 Lean RTD = 1× RTD)'
   });
 
   steps.push({
@@ -430,28 +444,54 @@ function recordAndPrintAuditTrail(ctx) {
     notes: `Total trip kapal dalam periode ${horizonDays} hari = ${Math.floor(voyages_year)} trip penuh`
   });
 
+  const maxVesselCargoAudit = (Number(maxVesselCargoM3) > 0)
+    ? Number(maxVesselCargoM3)
+    : (kapasitas_kapal * Math.max(0.01, (fillingPct - unpumpPct)));
   steps.push({
     stepNo: stepNo++,
     category: '6. Utilitas Kapal',
     parameter: 'Faktor Utilitas Kapal (LNGC Utilization)',
-    formula: `(RTD × Voyages / ${horizonDays}) × 100%`,
-    substitution: `(${RTD.toFixed(2)} × ${voyages_year.toFixed(2)} / ${horizonDays}) × 100%`,
+    formula: maintDaysAudit > 0 ? '(Working_Volume / Max_Deliverable_Cargo_Kapal) × 100%' : `(RTD × Voyages / ${horizonDays}) × 100%`,
+    substitution: maintDaysAudit > 0
+      ? `(${working_volume_lngc.toFixed(2)} / ${maxVesselCargoAudit.toFixed(2)}) × 100%`
+      : `(${RTD.toFixed(2)} × ${voyages_year.toFixed(2)} / ${horizonDays}) × 100%`,
     result: Utilitasi_Factor_LNGC.toFixed(2),
     unit: '%',
     status: Utilitasi_Factor_LNGC <= Batas_Maksimum_Utilisasi_LNGC ? 'LOLOS (PASS)' : 'GAGAL (FAIL)',
-    notes: `Batas utilitas maksimum yang diizinkan = ${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%`
+    notes: `Batas utilitas maksimum (Vessel Availability 1 - ${maintDaysAudit}/${calDaysAudit}) = ${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%`
   });
+
+  const slEnergyAudit = deliveredMetrics?.service_level_energy_pct ?? tankSimSummary?.serviceLevelEnergyPct ?? null;
+  const availAudit = deliveredMetrics?.vessel_availability_pct ?? tankSimSummary?.vesselAvailabilityPct ?? Batas_Maksimum_Utilisasi_LNGC;
+  const blkNormAudit = Number(tankSimSummary?.normalBlackoutHours ?? 0);
+  const blkMaintAudit = Number(tankSimSummary?.maintBlackoutHours ?? 0);
+  if (slEnergyAudit != null) {
+    steps.push({
+      stepNo: stepNo++,
+      category: '6. Utilitas Kapal',
+      parameter: 'Service Level Energi (HHV) & Vessel Availability',
+      formula: 'SL_Energi = (Served_MMBTU / Target_MMBTU) × 100% | Avail = (1 - Maint / CalDays) × 100%',
+      substitution: `SL = ${Number(slEnergyAudit).toFixed(2)}% | Avail = ${Number(availAudit).toFixed(2)}% | Blk Normal = ${blkNormAudit.toFixed(1)} jam | Blk Maint = ${blkMaintAudit.toFixed(1)} jam`,
+      result: Number(slEnergyAudit).toFixed(2),
+      unit: '%',
+      status: Number(slEnergyAudit) >= Number(availAudit) - 0.5 ? 'TERJAGA' : 'PERLU PERHATIAN',
+      notes: 'Keandalan pasokan energi riil hasil simulasi tangki 3-jam (terpisah dari Vessel Availability kapal)'
+    });
+  }
 
   // 7. Sizing Tangki Darat & Fasilitas Pelabuhan
   if (strategyComparison) {
     const sA = strategyComparison.strategyA || strategyComparison.strategy1;
     const sC = strategyComparison.strategyC || strategyComparison.strategy2;
+    const isStrat2Disabled = sC?.isFeasible === false || /DISABLED/i.test(String(sC?.status || ''));
     steps.push({
       stepNo: stepNo++,
       category: '7. Tangki & Infrastruktur',
-      parameter: 'Komparasi Strategi Penyaluran: Strategi 1 (Lean RTD) vs Strategi 2 (Optimal Existing-Tank)',
-      formula: 'min(Unit_Cost_Strat_1, Unit_Cost_Strat_2)',
-      substitution: `Strat 1 (Lean RTD): $${sA?.unitCostUsdMmbtu?.toFixed(4)}/MMBTU (${sA?.voyages?.toFixed(1)} trip) | Strat 2 (Existing-Tank): $${sC?.unitCostUsdMmbtu?.toFixed(4)}/MMBTU (${sC?.voyages?.toFixed(1)} trip)`,
+      parameter: 'Strategi Penyaluran Aktif (Rev.9.3: Strategi 1 Lean RTD)',
+      formula: isStrat2Disabled ? 'Strategi 1 (Lean RTD) Aktif — Strategi 2 NONAKTIF (CORE-04 Rev.9.3.0)' : 'min(Unit_Cost_Strat_1, Unit_Cost_Strat_2)',
+      substitution: isStrat2Disabled
+        ? `Strat 1 (Lean RTD): $${sA?.unitCostUsdMmbtu?.toFixed(4)}/MMBTU (${sA?.voyages?.toFixed(1)} trip) | Strat 2: NONAKTIF (CORE-04 Rev.9.3.0)`
+        : `Strat 1 (Lean RTD): $${sA?.unitCostUsdMmbtu?.toFixed(4)}/MMBTU (${sA?.voyages?.toFixed(1)} trip) | Strat 2 (Existing-Tank): $${sC?.unitCostUsdMmbtu?.toFixed(4)}/MMBTU (${sC?.voyages?.toFixed(1)} trip)`,
       result: strategyComparison.winnerName || strategyComparison.winningStrategyName,
       unit: 'Strategi Terpilih',
       status: 'TERPILIH OPTIMAL',
@@ -471,17 +511,17 @@ function recordAndPrintAuditTrail(ctx) {
     notes: `Modul tangki kelipatan 500 m³ (${Math.round(selected_storage_total / 500)} unit tangki)`
   });
 
-  const deadStockBufferM3 = selected_storage_total * (grossStoragePct > 1 ? grossStoragePct - 1.0 : 0.10);
+  const deadStockBufferM3 = selected_storage_total * unpumpPct;
   steps.push({
     stepNo: stepNo++,
     category: '7. Tangki & Infrastruktur',
-    parameter: 'Batas Kritis Minimum Tangki (Dead Stock)',
-    formula: 'Kapasitas_Tangki × (Gross_Storage% - 1.0)',
-    substitution: `${selected_storage_total} × (${grossStoragePct} - 1.0)`,
+    parameter: `Batas Kritis Minimum Tangki (Heel ${(unpumpPct * 100).toFixed(0)}%)`,
+    formula: 'Kapasitas_Tangki × Unpumpable_Heel_%',
+    substitution: `${selected_storage_total} × ${unpumpPct}`,
     result: deadStockBufferM3.toFixed(2),
     unit: 'm³',
     status: 'Valid',
-    notes: 'Stok darurat yang tidak boleh dilanggar'
+    notes: `Batas heel fisik tangki darat (${(unpumpPct * 100).toFixed(0)}%) yang tidak boleh dilanggar`
   });
 
   const maxSafeFillM3 = selected_storage_total * fillingPct;
@@ -497,15 +537,27 @@ function recordAndPrintAuditTrail(ctx) {
     notes: `Batas pengisian maksimum ${(fillingPct * 100).toFixed(0)}% (tidak boleh diisi 100% full)`
   });
 
+  const termStatusVal = termEval?.status || 'IN_ENVELOPE';
+  const termResultLabel = termStatusVal === 'IN_ENVELOPE'
+    ? 'BEBAS DENDA ($0)'
+    : (termStatusVal === 'CUSTOM_GREENFIELD_TERMINAL'
+      ? `GREENFIELD TERMINAL (USD ${Math.round(cap_term).toLocaleString()})`
+      : (termStatusVal === 'UNDER_MIN'
+        ? `PENYESUAIAN KAPAL KECIL (USD ${Math.round(cap_term).toLocaleString()})`
+        : `PENYESUAIAN KAPAL BESAR (USD ${Math.round(cap_term).toLocaleString()})`));
+  const termUnitLabel = termStatusVal === 'IN_ENVELOPE' ? 'Bebas Denda' : 'USD (CAPEX)';
+  const termStatusLabel = termStatusVal === 'IN_ENVELOPE'
+    ? 'SESUAI ENVELOPE'
+    : (termStatusVal === 'CUSTOM_GREENFIELD_TERMINAL' ? 'TERMINAL BARU (GREENFIELD)' : 'DEVIASI DIIZINKAN (KENA CHARGE)');
   steps.push({
     stepNo: stepNo++,
     category: '7. Tangki & Infrastruktur',
     parameter: 'Kebijakan Amplop & Denda Terminal (Benchmark LNGC Min/Max)',
     formula: 'Evaluasi Amplop LNGC_Min_m3 s/d LNGC_Max_m3; LOA & Draft Informasional (Bukan Blokir)',
     substitution: `${termMaster?.name || terminal} (Amplop: ${termEval?.minEnvelopeM3 ? termEval.minEnvelopeM3.toLocaleString() : '0'} - ${termEval?.maxEnvelopeM3 ? termEval.maxEnvelopeM3.toLocaleString() : '∞'} m³) vs Kapal: ${kapasitas_kapal.toLocaleString()} m³ | Draft: ${vessel.draft || '-'} m (Max: ${termEval?.draftMaxM || '-'} m) | LOA: ${vessel.loa || '-'} m (Max: ${termEval?.loaMaxM || '-'} m)`,
-    result: termEval?.status === 'IN_ENVELOPE' ? 'BEBAS DENDA ($0)' : (termEval?.status === 'UNDER_MIN' ? `DENDA PENYESUAIAN (USD ${Math.round(cap_term).toLocaleString()})` : `SURCHARGE KAPAL BESAR (USD ${Math.round(termEval?.opexSurchargePerTripUSD || 0).toLocaleString()}/trip)`),
-    unit: termEval?.status === 'IN_ENVELOPE' ? 'Bebas Denda' : (termEval?.status === 'UNDER_MIN' ? 'USD (CAPEX)' : 'USD/trip (OPEX)'),
-    status: termEval?.status === 'IN_ENVELOPE' ? 'SESUAI ENVELOPE' : 'DEVIASI DIIZINKAN (KENA CHARGE)',
+    result: termResultLabel,
+    unit: termUnitLabel,
+    status: termStatusLabel,
     notes: termEval?.description || 'Kebijakan amplop dan charge terminal Indonesia'
   });
 
@@ -675,18 +727,22 @@ function recordAndPrintAuditTrail(ctx) {
     });
 
     const mdoCashPerTripV2 = Number(faTrip.mdoCashTon ?? (allowForcedV2 ? fuel_pilot_mdo_ton : (fuel_mdo_pure_ton + fuel_pilot_mdo_ton)));
+    const fuelCashTripUsdV2 = Number(faTrip.fuelCashUsd ?? (mdoCashPerTripV2 * hargaBBM));
+    const gasEnergyTripUsdV2 = Number(faTrip.gasEnergyUsd ?? 0);
+    const fuelCashPeriodUsdV2 = voyages_year * fuelCashTripUsdV2;
+    const gasEnergyPeriodUsdV2 = voyages_year * gasEnergyTripUsdV2;
     steps.push({
       stepNo: stepNo++,
       category: '8. Biaya (CAPEX/OPEX)',
-      parameter: `Total Biaya Kas Bahan Bakar (${periodLabel}) (MDO Cash Outflow V2)`,
-      formula: allowForcedV2 ? 'Voyages × (Pilot_MDO × Harga_MDO)' : 'Voyages × ((Backup_MDO + Pilot_MDO) × Harga_MDO)',
-      substitution: `${voyages_year.toFixed(1)} trip × (${mdoCashPerTripV2.toFixed(2)} t × $${hargaBBM})`,
+      parameter: `Total Biaya Bahan Bakar & Energi Gas (${periodLabel}) (MDO Cash + Gas BOG/Forced V2)`,
+      formula: 'Voyages × (Biaya_Kas_MDO_Trip + Biaya_Energi_Gas_BOG_Forced_Trip)',
+      substitution: `${voyages_year.toFixed(2)} trip × ($${fuelCashTripUsdV2.toFixed(2)} kas MDO + $${gasEnergyTripUsdV2.toFixed(2)} energi gas) = $${Math.round(fuelCashPeriodUsdV2).toLocaleString()} + $${Math.round(gasEnergyPeriodUsdV2).toLocaleString()}`,
       result: total_fuel_cost.toFixed(2),
       unit: periodUnit,
       status: 'Valid',
       notes: allowForcedV2
-        ? `Biaya kas bunker riil: Pilot MDO $${cost_pilot_mdo.toLocaleString()}/${periodShort}. BOG (${bogFuelCreditTon.toFixed(2)} t) & Forced LNG (${forcedLngV2.toFixed(2)} t) dipasok dari kargo onboard.`
-        : `Biaya kas bunker riil: Backup MDO + Pilot MDO = ${mdoCashPerTripV2.toFixed(2)} t/trip × $${hargaBBM}/t.`
+        ? `Kas MDO (${mdoCashPerTripV2.toFixed(2)} t/trip × $${hargaBBM}): $${Math.round(fuelCashPeriodUsdV2).toLocaleString()} + Energi Gas (BOG ${bogFuelCreditTon.toFixed(2)} t + Forced ${forcedLngV2.toFixed(2)} t + GCU): $${Math.round(gasEnergyPeriodUsdV2).toLocaleString()}/${periodShort}.`
+        : `Kas MDO Backup+Pilot (${mdoCashPerTripV2.toFixed(2)} t/trip × $${hargaBBM}): $${Math.round(fuelCashPeriodUsdV2).toLocaleString()} + Energi Gas BOG (${bogFuelCreditTon.toFixed(2)} t/trip): $${Math.round(gasEnergyPeriodUsdV2).toLocaleString()}/${periodShort}.`
     });
   }
 
@@ -721,7 +777,7 @@ function recordAndPrintAuditTrail(ctx) {
   });
 
   // 9. Final Unit Cost ($/MMBTU)
-  const annualEnergyMMBTU = totDemandBBTUD * 1000 * 365;
+  const annualEnergyMMBTU = totDemandBBTUD * 1000 * calDaysAudit;
   const periodEnergyMMBTU = totDemandBBTUD * 1000 * horizonDays;
   steps.push({
     stepNo: stepNo++,
@@ -795,7 +851,7 @@ function recordAndPrintAuditTrail(ctx) {
     `   • RTD           = ${totalTimeHour.toFixed(2)} / 24 = ${RTD.toFixed(2)} hari`,
     '---',
     `4. UJI KELAYAKAN KAPASITAS KAPAL:`,
-    `   • Working Vol   = ${working_volume_lngc.toFixed(2)} m³ (termasuk buffer maintenance)`,
+    `   • Working Vol   = ${working_volume_lngc.toFixed(2)} m³ (murni 1 siklus RTD)`,
     `   • BOG Volume    = ${bog_vol.toFixed(2)} m³ (BOR: ${(bogPct*100).toFixed(2)}%/hari)`,
     `   • Heel Volume   = ${unpumpable_vol.toFixed(2)} m³ (Unpumpable: ${(unpumpPct*100).toFixed(0)}%)`,
     `   • Forced LNG Vol= ${forcedVolCheckM3.toFixed(2)} m³ (V2 Comp.)`,
@@ -803,24 +859,28 @@ function recordAndPrintAuditTrail(ctx) {
     `   • Nominal Butuh = ${max_fill.toFixed(2)} / ${fillingPct} = ${nominal_capacity.toFixed(2)} m³`,
     `   • Uji Kapasitas = ${kapasitas_kapal} m³ ≥ ${nominal_capacity.toFixed(2)} m³ ➔ [${isFeasible ? 'PASS / LOLOS' : 'FAIL / GAGAL'}] (Spare: ${spareVolume.toFixed(2)} m³)`,
     '---',
-    `5. UTILITAS & TANGKI DARAT:`,
+    `5. UTILITAS, SERVICE LEVEL & TANGKI DARAT:`,
     `   • Hari Stok     = ${days_stock.toFixed(2)} hari ➔ ${voyages_year.toFixed(2)} trip/${periodShort}`,
-    `   • Utilitas LNGC = ${Utilitasi_Factor_LNGC.toFixed(2)}% (Maks: ${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%) ➔ [${Utilitasi_Factor_LNGC <= Batas_Maksimum_Utilisasi_LNGC ? 'PASS' : 'FAIL'}]`,
+    `   • Utilitas LNGC = ${Utilitasi_Factor_LNGC.toFixed(2)}% (Maks Vessel Avail: ${Batas_Maksimum_Utilisasi_LNGC.toFixed(2)}%) ➔ [${Utilitasi_Factor_LNGC <= Batas_Maksimum_Utilisasi_LNGC ? 'PASS' : 'FAIL'}]`,
+    ...(slEnergyAudit != null ? [`   • Service Level = ${Number(slEnergyAudit).toFixed(2)}% Energi HHV | Vessel Avail: ${Number(availAudit).toFixed(2)}% | Blk Normal: ${blkNormAudit.toFixed(1)}h | Blk Maint: ${blkMaintAudit.toFixed(1)}h`] : []),
     `   • Tangki Darat  = ${selected_storage_total} m³ (Modular 500 m³: ${Math.round(selected_storage_total/500)} tangki)`,
-    `   • Batas Kritis  = ${deadStockBufferM3.toFixed(2)} m³ (10%) | Batas Aman Pengisian: ${maxSafeFillM3.toFixed(2)} m³ (98%)`,
+    `   • Batas Kritis  = ${deadStockBufferM3.toFixed(2)} m³ (Heel ${(unpumpPct*100).toFixed(0)}%) | Batas Aman Pengisian: ${maxSafeFillM3.toFixed(2)} m³ (${(fillingPct*100).toFixed(0)}%)`,
     `   • Kebijakan Term= [${termMaster?.name || terminal}] ${termEval?.description || 'Bebas Denda ($0)'} (LOA/Draft: Acuan Navigasi, Kapal Diizinkan Sandar)`
   ];
 
   if (strategyComparison) {
     const sA = strategyComparison.strategyA || strategyComparison.strategy1;
     const sC = strategyComparison.strategyC || strategyComparison.strategy2;
+    const isS2Off = sC?.isFeasible === false || /DISABLED/i.test(String(sC?.status || ''));
     consoleLines.push('---');
-    consoleLines.push(`⚖️  KOMPARASI DUAL-STRATEGI TANGKI DARAT & MUATAN KAPAL:`);
+    consoleLines.push(`⚖️  STRATEGI TANGKI DARAT & MUATAN KAPAL:`);
     if (sA) {
       consoleLines.push(`   • Strategi 1 (Lean RTD - Capex Saver)    : Tangki ${sA.storageTotalM3?.toLocaleString()} m³ | Muatan: ${sA.cargoPerTripM3?.toFixed(0)} m³ | Trip: ${sA.voyages?.toFixed(1)}/${periodShort} | Cost: $${sA.unitCostUsdMmbtu?.toFixed(4)}/MMBTU`);
     }
     if (sC) {
-      consoleLines.push(`   • Strategi 2 (Optimal Existing-Tank)     : Tangki ${sC.storageTotalM3?.toLocaleString()} m³ | Muatan: ${sC.cargoPerTripM3?.toFixed(0)} m³ | Trip: ${sC.voyages?.toFixed(1)}/${periodShort} | Cost: $${sC.unitCostUsdMmbtu?.toFixed(4)}/MMBTU`);
+      consoleLines.push(isS2Off
+        ? `   • Strategi 2 (Optimal Existing-Tank)     : NONAKTIF (CORE-04 Rev.9.3.0)`
+        : `   • Strategi 2 (Optimal Existing-Tank)     : Tangki ${sC.storageTotalM3?.toLocaleString()} m³ | Muatan: ${sC.cargoPerTripM3?.toFixed(0)} m³ | Trip: ${sC.voyages?.toFixed(1)}/${periodShort} | Cost: $${sC.unitCostUsdMmbtu?.toFixed(4)}/MMBTU`);
     }
     consoleLines.push(`   >>> STRATEGI TERPILIH: ${(strategyComparison.winnerName || strategyComparison.winningStrategyName || '').toUpperCase()}`);
     consoleLines.push(`   >>> JUSTIFIKASI: ${strategyComparison.recommendationReason || strategyComparison.reason}`);

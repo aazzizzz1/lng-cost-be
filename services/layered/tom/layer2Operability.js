@@ -7,17 +7,27 @@
 const { simulateHorizon, resolveHorizon, LNG_M3_PER_BBTUD_DAY } = require('./horizonSimulator');
 const { computeRoute } = require('../../spatialRouteService'); // Opsi C: router A* penghindar-cuaca (overlay weatherAvoid)
 const { mmbtuPerM3For } = require('../../../utils/lngEnergyHelper');
+const { preindexTimeSeriesByLocation, buildStepTargetArrayForStop } = require('../../../utils/tankSimulationCore');
+const { demandBbtudOf, ghvBtuScfFor } = require('../demandUnits');
+const WRS = require('../weatherRouteStore');
 const { createWeatherProvider, buildStressStorms } = require('./weatherProvider');
 const { loadVwrmLimits, nmBetween } = require('./vwrmEngine');
-const { buildComparison } = require('./layerComparison');
+const { buildComparison, rankLayer2 } = require('./layerComparison');
 const { table51, loadTomLimitsFromDb, tomLimitSource, getLimitSet } = require('./tomLimits');
 const { sourceReport } = require('./tomSources');
 const ocimf = require('./ocimfSts');
 const vwrmPolicy = require('./vwrmPolicy');
 const VWL = require('./vesselWeatherLimits');
+const { vesselsOf } = require('../l1Design');
+const { normalizeInitialInventoryConfig } = require('../../../utils/tankSimulationCore');
 const { loadCopernicusSeries, densify } = require('./copernicusSeries');
 
 const clean = (n) => String(n ?? '').replace(/^\s*\d+x\s+/i, '').replace(/^\s*\[K\d+\]\s*/i, '').replace(/\s*\((?:Armada Kembar|M|F\d+)\)\s*$/i, '').trim();
+
+const CALM_SEA = { wave: 0.3, windKt: 4, waveDirDeg: 90, windDirDeg: 90, currentDirDeg: 270, currentMs: 0.1, precipMm: 0, source: 'calm' };
+
+// Stempel logika: hasil uji sensitivitas dengan stempel berbeda tidak boleh dicampur dalam satu laporan.
+const LAYER2_LOGIC_VERSION = 'Layer2 v15 (rancangan L1)';
 
 /** Normalisasi input pengguna Layer 2 (dipakai juga oleh middleware). */
 function normalizeLayer2Options(body = {}) {
@@ -25,17 +35,23 @@ function normalizeLayer2Options(body = {}) {
   sl = sl === '' || sl == null ? 0.97 : Number(sl); // L2-04 (audit item 4): default target 0.97, bukan 0.90
   if (Number.isFinite(sl) && sl > 1) sl /= 100; // terima 90 atau 0.9
   const t = body.tomOptions || {};
-  // Audit item 5: peta initial_inventory_mode/initialTankMode Layer 1 → fraksi isi awal tangki
-  // (steady_state = 0.50, startup = 0.00) agar MESIN (bukan hanya adapter Mode B) menghormati mode tangki L1.
+  // Audit item 5: isi awal tangki mengikuti pilihan Layer 1 (A03): startup = 0, steady_state = initial_tank_pct (bawaan 50%).
   // Hanya berlaku bila mode diberikan & layer2InitialFillPct tidak di-set eksplisit.
-  const invMode = String(body.initial_inventory_mode ?? body.initialTankMode ?? body.params?.initial_inventory_mode ?? '').toLowerCase();
-  const initialFromMode = invMode.startsWith('startup') ? 0 : (invMode.startsWith('steady') ? 0.5 : null);
+  const invMode = body.initial_inventory_mode ?? body.initialTankMode ?? body.params?.initial_inventory_mode;
+  const initialFromMode = /^(startup|steady)/i.test(String(invMode ?? '')) ? normalizeInitialInventoryConfig({
+    params: body.params, initialInventoryMode: invMode, initialTankPct: body.initial_tank_pct, fillingPct: body.params?.filling_pct,
+  }).initialFraction : null;
   // Audit item 7: mode kalibrasi Zero-Deviation (calm) — paksa storage_bor=0 & isi awal dari mode L1 (bawaan 0.50),
   // TANPA mengubah default live-app (0.98 / 0.04%). Diaktifkan eksplisit oleh pemanggil/adapter.
   const calmBaseline = body.layer2CalmBaseline === true || body.zeroDeviationCalm === true;
   return {
     serviceLevelTarget: sl,
     calmBaseline,
+    // Simulasi pembanding tanpa cuaca (rancangan & simulator sama) → penurunan service level murni akibat cuaca. Dipakai uji sensitivitas.
+    // Cadangan transshipment hub (0–3 kargo feeder) di atas tangki hub rancangan Layer 1. Bawaan 0 = rancangan Layer 1 apa adanya.
+    // Untuk uji sensitivitas; biaya tangki tambahannya TIDAK masuk ke biaya Layer 1/Layer 2.
+    hubBufferParcels: Math.min(3, Math.max(0, Number(body.layer2HubBufferParcels) || 0)),
+    calmReference: body.layer2CalmReference === true,
     tomOptions: {
       tomMode: ['TOM-0', 'TOM-1', 'TOM-2'].includes(t.tomMode) ? t.tomMode : 'TOM-1',
       missingPolicy: t.missingPolicy === 'STRICT' ? 'STRICT' : 'PROXY',
@@ -60,6 +76,8 @@ function normalizeLayer2Options(body = {}) {
     rcVariantByLoc: body.rcVariantByLoc || {},
     pairCompatibility: body.pairCompatibility || {}, // { [vessel|location]: { restricted_departure_envelope, compatibility_study_id } }
     tankCapacityM3ByLoc: body.tankCapacityM3ByLoc || {},
+    // Dasar kapasitas tangki penerima: 'L1' = storage per lokasi rancangan Layer 1 (yang biayanya dihitung); 'RC' = storage konfigurasi terminal (≥10.000 m³)
+    tankBasis: body.layer2TankBasis === 'RC' ? 'RC' : 'L1',
     // L2-06: jumlah berth/jetty per lokasi (membatasi operasi simultan). Bawaan 1 di engine bila tidak diisi.
     berthsByLoc: body.berthsByLoc && typeof body.berthsByLoc === 'object' ? body.berthsByLoc : {},
     // L2-10: profil demand pembangkit per lokasi (baseload/follower/peaker) atau global; null = konstan.
@@ -172,10 +190,70 @@ async function maybeForecastWindow(horizon, W) {
   } catch (_) { return null; }
 }
 
+/** Pasangan lokasi yang benar-benar dilayari satu kandidat, beserta kapal yang melayarinya. */
+function legPairsOf(design, topology, vesselName, terminal, stops) {
+  const pairs = [];
+  const chain = (vessel, names) => { for (let k = 1; k < names.length; k++) if (names[k - 1] !== names[k]) pairs.push({ vessel, from: names[k - 1], to: names[k] }); };
+  if (topology === 'hub-spoke' && design?.hub?.location) {
+    chain(vesselName, [terminal, design.hub.location]);
+    for (const f of design.hub.feeders) chain(f.vessel, [design.hub.location, ...f.spokes, design.hub.location]);
+  } else if (design?.partitions?.length > 1) for (const x of design.partitions) chain(x.vessel, [terminal, ...x.stops, terminal]);
+  else if (topology === 'point-to-point') for (const n of stops) chain(vesselName, [terminal, n]);
+  else chain(vesselName, [terminal, ...(design?.order?.length ? design.order : stops), terminal]);
+  return pairs;
+}
+
+/**
+ * Geometri leg per kandidat: rute engine cuaca kapal kandidat → rute rancangan Layer 1 → router Layer 1 (SpatialRouteCache, hasil yang sama
+ * dengan Layer 1) → rute kapal lain. Engine membuang waypoint baris hub-spoke/multi-kapal di luar pemenang; tanpa langkah router, topologi itu
+ * dulu berlayar di garis lurus × 1,15 yang memotong daratan dan salah membaca cuaca.
+ */
+function createLegResolver({ base, engine, anyRoute, specOf, terminalLoc, stopLocs, log }) {
+  const p = base.params || {};
+  const locByName = new Map([terminalLoc, ...stopLocs].map((l) => [l.name, l]));
+  const memo = new Map();
+  const route = async (from, to, spec) => {
+    const [a, b] = [from, to].sort();
+    const key = `${a}|${b}|${Number(spec.draft).toFixed(2)}`;
+    if (!memo.has(key)) {
+      const A = locByName.get(a), B = locByName.get(b);
+      memo.set(key, computeRoute({ name: a, lat: A.latitude, lon: A.longitude }, { name: b, lat: B.latitude, lon: B.longitude }, {
+        draft: Number(spec.draft), vesselId: spec.id, vesselName: spec.name, speedKts: Number(spec.speedKnot) || 14, bathyEngine: (base.bathyEngine || p.bathyEngine || engine?.bathyEngine) === 'gebco' ? 'gebco' : 'batnas',
+        bottomTypeInner: p.bottomTypeInner, bottomTypeOuter: p.bottomTypeOuter, outerChannelHs: p.outerChannelHs, silentConsole: true,
+      }).then((r) => (Number(r?.distanceNm) > 0 && r.waypoints?.length > 1 ? { nm: Number(r.distanceNm), waypoints: r.waypoints.map((w) => [w[0], w[1]]) } : null))
+        .catch((e) => { log?.warn(`rute ${a} → ${b} tidak tersedia: ${e.message}`); return null; }));
+    }
+    const r = await memo.get(key);
+    return r && from !== a ? { nm: r.nm, waypoints: [...r.waypoints].reverse() } : r;
+  };
+  return async (sl) => {
+    const design = sl.design || null, vName = clean(sl.vessel);
+    const topology = sl.topology || base.topologyMode || 'milk-run';
+    const team = new Set([vName, ...vesselsOf(design)]);
+    const legs = {}, src = { own: 0, l1: 0, router: 0, other: new Set() };
+    for (const [k, r] of Object.entries(engine?.engineRoutes || {})) {
+      const [vn, from, to] = k.split('|');
+      if (team.has(clean(vn)) && !legs[`${from}|${to}`]) { legs[`${from}|${to}`] = { nm: r.nm, waypoints: r.waypoints }; src.own++; }
+    }
+    for (const [k, r] of Object.entries(design?.legs || {})) if (!legs[k]?.waypoints && r.waypoints) { legs[k] = r; src.l1++; }
+    for (const { vessel, from, to } of legPairsOf(design, topology, vName, terminalLoc.name, stopLocs.map((l) => l.name))) {
+      if (legs[`${from}|${to}`]?.waypoints || legs[`${to}|${from}`]?.waypoints || !locByName.has(from) || !locByName.has(to)) continue;
+      const spec = specOf(vessel);
+      const r = Number(spec?.draft) > 0 ? await route(from, to, spec) : null;
+      if (r) { legs[`${from}|${to}`] = r; src.router++; }
+    }
+    for (const [k, r] of Object.entries(anyRoute)) if (!legs[k]) { legs[k] = { nm: r.nm, waypoints: r.waypoints }; src.other.add(r.fromVessel); }
+    const parts = [src.own ? 'rute engine A* kapal ini' : null, src.l1 ? 'rute rancangan Layer 1' : null, src.router ? 'router Layer 1 (A* batimetri)' : null].filter(Boolean);
+    const routeNote = parts.length ? parts.join(' + ')
+      : src.other.size ? `rute engine A* kapal lain (${[...src.other].join(', ')}) — geometri sama, draft belum diperiksa` : 'garis lurus × 1,15 (tidak ada rute engine)';
+    return { legs, routeNote };
+  };
+}
+
 /**
  * @param {object} a { base, l1, engine (hasil weatherRerun atau null), prisma, W (weatherService), runKey }
  */
-async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'layer2', log = null, onProgress = null, onSeries = null }) {
+async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'layer2', log = null, onProgress = null, onSeries = null, persistRoutes = false }) {
   const L2LOG = require('../layer2Log');
   await loadTomLimitsFromDb(prisma);
   const opts = normalizeLayer2Options(base);
@@ -192,11 +270,36 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
   // Basis energi per-terminal (GIIGNL, SAMA dengan engine Layer 1). Fallback ke 1000/LNG_M3_PER_BBTUD_DAY (24,04)
   // hanya bila terminal tak terdaftar di peta properti LNG (perilaku lama dipertahankan untuk terminal tak dikenal).
   const runMmbtuPerM3 = mmbtuPerM3For(terminalLoc.name, 1000 / LNG_M3_PER_BBTUD_DAY);
+  // File demand 3 jam pengguna (bila ada) menggerakkan inventori horizon, sama dengan simulasi tangki Layer 1
+  const rawTs = base.demandTimeSeries || p.demandTimeSeries;
+  const tsOpts = { horizonDays: horizon.days, startDate: horizon.startDate, hvBtuScf: ghvBtuScfFor(base, terminalLoc.name), mmbtuPerM3: runMmbtuPerM3 };
+  const tsIndex = Array.isArray(rawTs) && rawTs.length ? preindexTimeSeriesByLocation(rawTs, tsOpts) : null;
+  const demandSteps = (loc, demandM3Day) => {
+    if (!tsIndex) return null;
+    const b = buildStepTargetArrayForStop({ stop: { loc, demandM3Day }, preindexedTsMap: tsIndex, ...tsOpts });
+    return b.usedTimeSeries ? b.targets : null;
+  };
   const cp2 = l1.criticalPoints?.cp2_site?.sites || [];
   const plan = new Map((l1.infraPlan || []).map((x) => [x.name, x]));
   const vwrmLimits = await loadVwrmLimits(prisma);
   const monthlyHs = await climatologyFromDb(prisma, [terminalLoc, ...stopLocs]);
   const window = await maybeForecastWindow(horizon, W);
+  // Semua kapal yang layak di Layer 1 (seluruh skenario × topologi, biaya termurahnya), bukan hanya shortlist top-K
+  const pool = Array.isArray(l1.l2Candidates) && l1.l2Candidates.length ? l1.l2Candidates : (l1.shortlist || []);
+  const shortlist = pool.slice(0, opts.maxCandidates);
+  // Rute engine per pasangan lokasi dari kapal mana pun (geometri sama) — dipakai bila kapal ini tidak punya rute engine sendiri
+  const anyRoute = {};
+  for (const [k, r] of Object.entries(engine?.engineRoutes || {})) { const [, from, to] = k.split('|'); if (!anyRoute[`${from}|${to}`]) anyRoute[`${from}|${to}`] = { nm: r.nm, waypoints: r.waypoints, fromVessel: k.split('|')[0] }; }
+  const names = [...new Set(shortlist.flatMap((s) => [clean(s.vessel), ...vesselsOf(s.design)]))];
+  const vesselRows = await prisma.vessel.findMany({ where: { name: { in: names } }, include: { operatingParam: true } }).catch(() => prisma.vessel.findMany({ where: { name: { in: names } } }));
+  await VWL.attachVesselWeatherLimits(prisma, vesselRows);
+  const byName = new Map(vesselRows.map((v) => [v.name, v]));
+  const specOf = (name) => { const v = byName.get(name); return v ? { ...v, borPctDay: v.borPctDay ?? v.operatingParam?.borPctDay, mblKn: v.operatingParam?.mblKn } : null; };
+  // Geometri leg tiap kandidat dilengkapi SEBELUM deret cuaca dimuat, supaya sel cuaca di rute hub → satelit ikut terbaca.
+  const legResolver = createLegResolver({ base, engine, anyRoute, specOf, terminalLoc, stopLocs, log });
+  const legsByCandidate = [];
+  for (const sl of shortlist) legsByCandidate.push(await legResolver(sl));
+
   // Copernicus 3 jam untuk seluruh lokasi + titik rute engine semua kandidat (satu kali, dipakai bersama semua kapal)
   let series = null, seriesError = null;
   const tWx0 = Date.now();
@@ -206,6 +309,11 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       try { gridSvc = require('../../weatherGridService'); } catch (_) { gridSvc = null; }
       const pts = [terminalLoc, ...stopLocs].map((l) => [l.latitude, l.longitude]);
       for (const r of Object.values(engine?.engineRoutes || {})) if (Array.isArray(r.waypoints)) pts.push(...densify(r.waypoints));
+      const seenLeg = new Set(); // geometri sama antar-kapal cukup sekali
+      for (const { legs } of legsByCandidate) for (const [k, r] of Object.entries(legs)) {
+        const id = `${k.split('|').sort().join('|')}@${Math.round(r.nm)}`;
+        if (r.waypoints && !seenLeg.has(id)) { seenLeg.add(id); pts.push(...densify(r.waypoints)); }
+      }
       const order = [terminalLoc, ...stopLocs, terminalLoc];
       for (let k = 1; k < order.length; k++) pts.push(...densify([[order[k - 1].latitude, order[k - 1].longitude], [order[k].latitude, order[k].longitude]]));
       for (const s of stopLocs) pts.push(...densify([[terminalLoc.latitude, terminalLoc.longitude], [s.latitude, s.longitude]]));
@@ -216,9 +324,10 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
   // Deret yang sama dipakai pemanggil untuk tabel Sea Passage & popup rute Layer 2
   if (series && onSeries) { try { onSeries({ series, horizon }); } catch (e) { log?.warn(`profil sea passage horizon gagal: ${e.message}`); } }
 
-  // Semua kapal yang layak di Layer 1 (seluruh skenario × topologi, biaya termurahnya), bukan hanya shortlist top-K
-  const pool = Array.isArray(l1.l2Candidates) && l1.l2Candidates.length ? l1.l2Candidates : (l1.shortlist || []);
-  const shortlist = pool.slice(0, opts.maxCandidates);
+  // Identitas sumber cuaca untuk kunci rute hindar: forecast baru atau tahun analog lain → rute dihitung ulang
+  const wxInfo = series?.describe();
+  const weatherSourceId = wxInfo ? `fc${wxInfo.availability?.forecast?.from || '-'}_an${(wxInfo.analogYears || []).join('+') || '-'}` : null;
+
   if (log) {
     log.section('SIMULASI OPERABILITY HORIZON (VWRM + TOM + inventori)');
     log.kv('Kapal diuji', `${shortlist.length} dari ${pool.length} kapal Layer 1${pool.length > shortlist.length ? ` (dibatasi layer2MaxCandidates=${opts.maxCandidates})` : ''}`);
@@ -230,13 +339,6 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     log.kv('Durasi muat cuaca', `${((Date.now() - tWx0) / 1000).toFixed(1)} s (${series ? `${series.describe().cells} sel × ${series.describe().slots} slot` : 'tanpa deret'})`);
     if (series) { try { L2LOG.logLocationSeries(log, series, [terminalLoc, ...stopLocs], horizon.startDate, horizon.days); } catch (e) { log.warn(`log cuaca lokasi gagal: ${e.message}`); } }
   }
-  // Rute engine per pasangan lokasi dari kapal mana pun (geometri sama) — dipakai bila kapal ini tidak punya rute engine sendiri
-  const anyRoute = {};
-  for (const [k, r] of Object.entries(engine?.engineRoutes || {})) { const [, from, to] = k.split('|'); if (!anyRoute[`${from}|${to}`]) anyRoute[`${from}|${to}`] = { nm: r.nm, waypoints: r.waypoints, fromVessel: k.split('|')[0] }; }
-  const names = shortlist.map((s) => clean(s.vessel));
-  const vesselRows = await prisma.vessel.findMany({ where: { name: { in: names } }, include: { operatingParam: true } }).catch(() => prisma.vessel.findMany({ where: { name: { in: names } } }));
-  await VWL.attachVesselWeatherLimits(prisma, vesselRows);
-  const byName = new Map(vesselRows.map((v) => [v.name, v]));
   const passedSet = engine?.passedVessels?.length ? new Set(engine.passedVessels) : null;
   const droppedMap = new Map((engine?.vesselFilter?.dropped || []).map((d) => [d.vessel, d.reason]));
 
@@ -244,45 +346,49 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
   for (let i = 0; i < shortlist.length; i++) {
     const sl = shortlist[i];
     const vName = clean(sl.vessel);
-    const v = byName.get(vName);
-    const l1Info = { rank: i + 1, costUsdMmbtu: sl.bestCostUsdMmbtu, sc: sl.sc, topology: sl.topology, primary: sl.primary };
-    if (!v) { candidates.push({ vessel: vName, l1: l1Info, error: `Kapal ${vName} tidak ditemukan di database` }); continue; }
-    const vessel = { ...v, borPctDay: v.borPctDay ?? v.operatingParam?.borPctDay, mblKn: v.operatingParam?.mblKn };
+    const design = sl.design || null;
+    const l1Info = { rank: i + 1, costUsdMmbtu: sl.bestCostUsdMmbtu, sc: sl.sc, topology: sl.topology, primary: sl.primary, design };
+    const partitions = (design?.partitions || []).length > 1 ? design.partitions : null;
+    const unitNames = partitions ? partitions.map((x) => x.vessel) : [vName];
+    const missing = [...new Set(unitNames.filter((n) => !byName.has(n)))];
+    if (missing.length) { candidates.push({ vessel: vName, l1: l1Info, error: `Kapal ${missing.join(', ')} tidak ditemukan di database` }); continue; }
+    const vessel = specOf(unitNames[0]);
+    const v = vessel;
     const topology = sl.topology || base.topologyMode || 'milk-run';
-    const legs = {};
-    for (const [k, r] of Object.entries(engine?.engineRoutes || {})) {
-      const [vn, from, to] = k.split('|');
-      if (clean(vn) === vName) legs[`${from}|${to}`] = { nm: r.nm, waypoints: r.waypoints };
-    }
-    let routeNote = Object.keys(legs).length ? 'rute engine A* kapal ini' : null;
-    if (!Object.keys(legs).length && Object.keys(anyRoute).length) {
-      for (const [k, r] of Object.entries(anyRoute)) legs[k] = { nm: r.nm, waypoints: r.waypoints };
-      routeNote = `rute engine A* kapal lain (${[...new Set(Object.values(anyRoute).map((r) => r.fromVessel))].join(', ')}) — geometri sama, draft belum diperiksa`;
-    }
-    if (!routeNote) routeNote = 'garis lurus × 1,15 (tidak ada rute engine)';
+    const { legs, routeNote } = legsByCandidate[i];
+    // Urutan kunjungan mengikuti rute optimal Layer 1, bukan urutan input lokasi
+    const orderIdx = new Map((design?.order || []).map((n, k) => [n, k]));
+    const visitLocs = orderIdx.size ? [...stopLocs].sort((x, y) => (orderIdx.get(x.name) ?? 1e6) - (orderIdx.get(y.name) ?? 1e6)) : stopLocs;
     const speed = Number(v.speedKnot) || 14;
-    let cycleNm = 0; const order = [terminalLoc, ...stopLocs, terminalLoc];
+    let cycleNm = 0; const order = [terminalLoc, ...visitLocs, terminalLoc];
     for (let k = 1; k < order.length; k++) cycleNm += legs[`${order[k - 1].name}|${order[k].name}`]?.nm || nmBetween([order[k - 1].latitude, order[k - 1].longitude], [order[k].latitude, order[k].longitude]) * 1.15;
     const nominalCycleDays = (cycleNm / speed + (stopLocs.length + 1) * 14) / 24;
-    const stops = stopLocs.map((l) => {
+    const stops = visitLocs.map((l) => {
       const pl = plan.get(l.name) || {};
       const site = cp2.find((s) => s.name === l.name);
       const rcRow = site?.levels?.find((x) => x.level === pl.level)?.rcs?.find((x) => x.rc === pl.rc);
-      const demandM3Day = (Number(base.demand?.[l.name]) || 0) * 1000 / runMmbtuPerM3;
+      const demandM3Day = demandBbtudOf(base, l.name, terminalLoc.name) * 1000 / runMmbtuPerM3;
       const cover = topology === 'point-to-point' ? nominalCycleDays * stopLocs.length / Math.max(1, Number(base.numVessels) || 1) : nominalCycleDays;
       const userTank = Number(opts.tankCapacityM3ByLoc[l.name]);
-      const tankCapM3 = userTank > 0 ? userTank : (rcRow?.storageM3 > 0 ? rcRow.storageM3 : Math.max(3 * demandM3Day, demandM3Day * cover * (Number(p.gross_storage_pct) || 1.1)) + demandM3Day);
+      // Prioritas tangki: input pengguna → terminal terapung yang dipilih pengguna → rancangan Layer 1 → storage RC → estimasi siklus.
+      // Storage RC punya batas bawah 10.000 m³ (≈ berbulan-bulan stok di lokasi kecil) sehingga dulu menutupi semua gangguan cuaca.
+      const l1Tank = Number(design?.storageM3ByLoc?.[l.name]) || 0;
+      const rcTank = Number(rcRow?.storageM3) || 0;
+      const floatingPicked = pl.userSelected && rcTank > 0 && rcRow.receiver && rcRow.receiver !== 'LNGC';
+      const tankFrom = userTank > 0 ? 'USER' : floatingPicked || (opts.tankBasis === 'RC' && rcTank > 0) ? 'RC' : l1Tank > 0 ? 'L1' : rcTank > 0 ? 'RC' : 'EST';
+      const tankCapM3 = { USER: userTank, RC: rcTank, L1: l1Tank, EST: Math.max(3 * demandM3Day, demandM3Day * cover * (Number(p.gross_storage_pct) || 1.1)) + demandM3Day }[tankFrom];
       const heelM3 = tankCapM3 * (Number(p.unpumpable_pct) || 0.05);
       return {
-        // Awal horizon: isi tangki = layer2InitialFillPct (bawaan = filling_pct Layer 1), sama dengan sub-engine
+        // Isi awal tangki sama dengan sub-engine (opts.initialFillPct)
         name: l.name, lat: l.latitude, lon: l.longitude, demandM3Day, tankCapM3, heelM3, initialM3: tankCapM3 * opts.initialFillPct,
-        tankSource: userTank > 0 ? 'input pengguna' : rcRow?.storageM3 > 0 ? `${pl.rc} storage Layer 1` : 'estimasi siklus × gross_storage_pct',
+        tankSource: { USER: 'input pengguna', RC: `storage ${pl.rc}`, L1: 'rancangan storage Layer 1', EST: 'estimasi siklus × gross_storage_pct' }[tankFrom],
         siteLevel: pl.level || site?.detected?.level || 'MS3', rc: pl.rc || 'RC-1', rcVariant: opts.rcVariantByLoc[l.name],
         pair: opts.pairCompatibility[`${vName}|${l.name}`] || opts.pairCompatibility[vName],
         siteCurrentMs: Number.isFinite(site?.detected?.currentKt) ? site.detected.currentKt * 0.514444 : undefined,
         headingDeg: Number.isFinite(Number(opts.berthHeadingByLoc[l.name])) && opts.berthHeadingByLoc[l.name] !== '' ? Number(opts.berthHeadingByLoc[l.name]) : undefined,
         fetchKm: Number(opts.fetchKmByLoc[l.name]) > 0 ? Number(opts.fetchKmByLoc[l.name]) : undefined,
         demandProfile: opts.demandProfileByLoc[l.name] || opts.demandProfile || null, // L2-10
+        demandStepsM3: demandSteps(l.name, demandM3Day),
         berths: Number(opts.berthsByLoc[l.name]) > 0 ? Number(opts.berthsByLoc[l.name]) : undefined, // L2-06
       };
     });
@@ -290,32 +396,54 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     const rawNames = (l1.criticalPoints?.cp1_scenario?.scenarios || []).flatMap((sc) => (sc.top || []).map((t) => String(t.vessel || '')));
     const multi = rawNames.map((n) => n.match(/^\s*(\d+)x\s+(.+)$/)).find((m) => m && clean(m[2]) === vName);
     // Jumlah kapal mengikuti hasil Layer 1 kapal ini ("Nx Nama" dari seluruh run L1), bukan hanya daftar top-5
-    const fleetSize = topology === 'point-to-point' ? stopLocs.length : Math.max(1, Number(sl.fleetCount) > 0 ? Number(sl.fleetCount) : multi ? Number(multi[1]) : (Number(base.numVessels) || 1));
+    const fleetSize = partitions ? partitions.length : topology === 'point-to-point' ? stopLocs.length : Math.max(1, Number(sl.fleetCount) > 0 ? Number(sl.fleetCount) : multi ? Number(multi[1]) : (Number(base.numVessels) || 1));
+    const mixed = partitions && new Set(unitNames).size > 1;
+    const fleetPartitions = partitions ? partitions.map((x, k) => ({ vessel: specOf(x.vessel), count: 1, stops: x.stops, label: mixed && unitNames.filter((n) => n === x.vessel).length === 1 ? x.vessel : `${x.vessel} #${k + 1}` })) : undefined;
+    // Hub-spoke: hub, storage, kapal feeder dan pembagian satelit dari rancangan Layer 1; isian pengguna (opts.hub) menimpa.
+    const feeders = (design?.hub?.feeders || []).map((f) => ({ vessel: specOf(f.vessel), spokes: f.spokes }));
+    const hubTank = stops.find((x) => x.name === design?.hub?.location);
+    const hubBufferM3 = opts.hubBufferParcels * Math.max(0, ...feeders.map((f) => Number(f.vessel?.capacityM3) || 0));
+    const hubContract = topology !== 'hub-spoke' ? undefined : (design?.hub?.location && feeders.length && feeders.every((f) => f.vessel)
+      ? { location: design.hub.location, storageM3: (hubTank?.tankCapM3 || 0) + hubBufferM3, feeders, source: `rancangan hub-spoke Layer 1${hubBufferM3 ? ` + cadangan ${opts.hubBufferParcels} kargo feeder` : ''}`, ...(opts.hub || {}) } : opts.hub || undefined);
     // Opsi C: router A* penghindar-cuaca untuk reroute (dipakai horizonSimulator hanya saat leg memicu reroute).
     // Memanggil computeRoute dgn overlay weatherAvoid (bypass cache Layer 1 → tak mengubah Layer 1). Gagal → null (fallback proxy).
-    // Memo per-kandidat (bucket waktu 3 hari) agar leg yang reroute berulang tidak memanggil A* ratusan kali.
-    const vesselDraft = Number(vessel.draft);
+    // Satu rute per slot keberangkatan 3 jam; tersimpan di SpatialRouteCache (weatherRouteStore) untuk kapal & run berikutnya.
     const wrMemo = new Map();
-    const weatherRouteFn = (opts.weatherAvoidRouting === false || !(vesselDraft > 0)) ? null : (async ({ leg, departTH, policy, weather }) => {
+    let stressActive = false;
+    const weatherRouteFn = (opts.weatherAvoidRouting === false || !(Number(vessel.draft) > 0)) ? null : (async ({ leg, vessel: unit, departTH, policy, weather }) => {
+      const vesselDraft = Number(unit?.draft) || Number(vessel.draft), speedKts = Number(unit?.speedKnot) || speed, unitName = unit?.name || vessel.name;
       const fp = leg.fromPos || (leg.waypoints && leg.waypoints[0]);
       const tp = leg.toPos || (leg.waypoints && leg.waypoints[leg.waypoints.length - 1]);
       if (!fp || !tp) return null;
-      const memoKey = `${leg.from}|${leg.to}|${Math.round((Number(departTH) || 0) / 72)}`;
+      const slotH = Math.floor((Number(departTH) || 0) / 3) * 3; // satu rute per slot keberangkatan 3 jam
+      const memoKey = `${unitName}|${leg.from}|${leg.to}|${slotH}`;
       if (wrMemo.has(memoKey)) return wrMemo.get(memoKey);
       let result = null;
       try {
         const lim = policy && policy.limits;
         const hsAvoid = Number(lim?.hsAvoid) > 0 ? Number(lim.hsAvoid) : 3.5;
         const hsWarn = Number(lim?.hsWarn) > 0 ? Number(lim.hsWarn) : hsAvoid * 0.7;
-        const rr = await computeRoute(
-          { name: leg.from, lat: fp[0], lon: fp[1] },
-          { name: leg.to, lat: tp[0], lon: tp[1] },
-          { draft: vesselDraft, vesselName: vessel.name, speedKts: speed, bathyEngine: base.bathyEngine || engine?.bathyEngine,
-            bottomTypeInner: p.bottomTypeInner, bottomTypeOuter: p.bottomTypeOuter,
-            weatherAvoid: {
-              sampleHs: (la, lo, tH) => { const w = weather(tH, la, lo); return w && Number.isFinite(Number(w.wave)) ? Number(w.wave) : 0; },
-              departTH: Number(departTH) || 0, speedKts: speed, hsAvoid, hsWarn,
-            } });
+        // Rute tersimpan hanya dipakai ulang bila cuacanya deret Copernicus (klimatologi/stress diacak per run)
+        const dbKey = series ? WRS.detourKey({ from: leg.from, to: leg.to, draft: vesselDraft, speedKt: speedKts, bathyEngine: base.bathyEngine || engine?.bathyEngine,
+          bottomTypeInner: p.bottomTypeInner, bottomTypeOuter: p.bottomTypeOuter, hsAvoid, hsWarn,
+          slotIso: new Date(new Date(horizon.startDate).getTime() + slotH * 36e5).toISOString(), source: weatherSourceId }) : null;
+        let rr = null;
+        if (dbKey && !stressActive) { try { const hit = await WRS.loadDetour(prisma, dbKey); if (hit) rr = { waypoints: hit.waypoints, distanceNm: hit.nm }; } catch (_) { /* hitung ulang */ } }
+        if (!rr) {
+          rr = await computeRoute(
+            { name: leg.from, lat: fp[0], lon: fp[1] },
+            { name: leg.to, lat: tp[0], lon: tp[1] },
+            { draft: vesselDraft, vesselName: unitName, speedKts, bathyEngine: base.bathyEngine || engine?.bathyEngine,
+              bottomTypeInner: p.bottomTypeInner, bottomTypeOuter: p.bottomTypeOuter,
+              weatherAvoid: {
+                sampleHs: (la, lo, tH) => { const w = weather(tH, la, lo); return w && Number.isFinite(Number(w.wave)) ? Number(w.wave) : 0; },
+                departTH: slotH, speedKts, hsAvoid, hsWarn,
+              } });
+          if (dbKey && !stressActive && Array.isArray(rr?.waypoints) && rr.waypoints.length >= 2 && Number(rr.distanceNm) > 0) {
+            WRS.saveDetour(prisma, dbKey, { from: leg.from, to: leg.to, vessel: unitName, draft: vesselDraft, nm: Number(rr.distanceNm), waypoints: rr.waypoints.map((wp) => [wp[0], wp[1]]), minDepth: rr.minDepth, maxDepth: rr.maxDepth, safeDepth: rr.safeDepth })
+              .catch((e) => log?.warn(`rute hindar cuaca tidak tersimpan: ${e.message}`));
+          }
+        }
         if (rr && Array.isArray(rr.waypoints) && rr.waypoints.length >= 2 && Number(rr.distanceNm) > 0) {
           // Baseline apel-ke-apel: rute langsung engine YANG SAMA tanpa overlay cuaca (weatherAvoid=null → pakai cache Layer 1,
           // murah). Detour nyata = rute-cuaca − baseline ini, bukan vs leg.nm precomputed (sumber/grid bisa beda).
@@ -324,7 +452,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
             const br = await computeRoute(
               { name: leg.from, lat: fp[0], lon: fp[1] },
               { name: leg.to, lat: tp[0], lon: tp[1] },
-              { draft: vesselDraft, vesselName: vessel.name, speedKts: speed, bathyEngine: base.bathyEngine || engine?.bathyEngine,
+              { draft: vesselDraft, vesselName: unitName, speedKts, bathyEngine: base.bathyEngine || engine?.bathyEngine,
                 bottomTypeInner: p.bottomTypeInner, bottomTypeOuter: p.bottomTypeOuter });
             if (br && Number(br.distanceNm) > 0) baselineNm = Number(br.distanceNm);
           } catch (e) { /* pakai leg.nm bila baseline gagal */ }
@@ -335,21 +463,22 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       return result;
     });
     const common = {
-      startDate: horizon.startDate, horizonDays: horizon.days, vessel, fleetSize, topology, weatherRouteFn,
+      startDate: horizon.startDate, horizonDays: horizon.days, vessel, fleetSize, fleetPartitions, topology, weatherRouteFn,
       terminal: { name: terminalLoc.name, lat: terminalLoc.latitude, lon: terminalLoc.longitude, siteLevel: 'MS2' },
       // Item 7: mode calm Zero-Deviation → storage BOR tangki darat = 0 (L1 tak menghitung susut tangki); selain itu pakai p apa adanya.
       stops, legs, params: opts.calmBaseline ? { ...p, storage_bor_pct_day: 0 } : p, serviceLevelTarget: opts.serviceLevelTarget, tomOptions: opts.tomOptions, vwrmLimits,
       vwrmPolicy: opts.vwrmPolicy.mode === 'REV06' ? opts.vwrmPolicy : null,
       berthsByLoc: opts.berthsByLoc, // L2-06: kapasitas berth per lokasi (antrean multikapal)
       warmupDays: opts.warmupDays, // L2-11: warm-up inventori awal
-      hub: opts.hub || undefined, // L2-01: kontrak hub (opsional) untuk topologi hub-spoke
+      hub: hubContract, // L2-01: kontrak hub untuk topologi hub-spoke
     };
     // Status engine cuaca 3 jam: REJECTED hanya bila engine memberi evaluasi gagal untuk kapal ini. Kapal yang sekadar tidak
     // muncul di tabel re-run (re-run hanya memakai skenario/topologi utama) BUKAN gagal — ditandai NOT_LISTED (catatan).
     // Alasan "Tidak diuji karena target minimal N kapal layak sudah terpenuhi" = engine berhenti lebih awal, BUKAN gagal → NOT_TESTED.
-    const dropReason = droppedMap.get(vName);
+    const droppedUnit = unitNames.find((n) => droppedMap.has(n));
+    const dropReason = droppedMap.get(droppedUnit);
     const notTested = dropReason && /tidak\s+diuji|not\s+tested|target minimal/i.test(dropReason);
-    const engineStatus = !passedSet ? 'NOT_RUN' : passedSet.has(vName) ? 'PASSED' : droppedMap.has(vName) ? (notTested ? 'NOT_TESTED' : 'REJECTED') : 'NOT_LISTED';
+    const engineStatus = !passedSet ? 'NOT_RUN' : unitNames.every((n) => passedSet.has(n)) ? 'PASSED' : droppedUnit ? (notTested ? 'NOT_TESTED' : 'REJECTED') : 'NOT_LISTED';
     const out = { vessel: vName, l1: l1Info, engineStatus, engineDropped: engineStatus === 'REJECTED', engineReason: dropReason, engineScenario: engine?.scenario, engineMethod: engine?.method };
     out.vesselLimit = vesselLimitBlock(vessel, opts);
     try {
@@ -358,29 +487,46 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
         out.sim = await simulateHorizon({ ...common, weather: wx });
         out.sim.weather = { ...wx.describe(), stats: { ...wx.stats } };
       }
+      if (opts.calmReference && out.sim) {
+        const calm = await simulateHorizon({ ...common, weatherRouteFn: null, recordTrack: false, weather: { sample: () => ({ ...CALM_SEA }) } });
+        out.sim.calmReference = {
+          serviceLevel: calm.serviceLevel, energyServiceLevel: calm.kpi.energyServiceLevel, trips: calm.trips, stockoutH: Math.max(0, ...calm.sites.map((x) => x.stockoutH)),
+          sites: calm.sites.map((x) => ({ name: x.name, serviceLevel: x.serviceLevel })),
+        };
+      }
       if (opts.weatherScenario !== 'nominal') {
         const legList = Object.values(legs).length ? Object.entries(legs).map(([k, r]) => { const [f, t] = k.split('|'); const fp = [terminalLoc, ...stopLocs].find((x) => x.name === f); const tp = [terminalLoc, ...stopLocs].find((x) => x.name === t); return { ...r, fromPos: fp ? [fp.latitude, fp.longitude] : r.waypoints[0], toPos: tp ? [tp.latitude, tp.longitude] : r.waypoints[r.waypoints.length - 1] }; })
           : stopLocs.map((s) => ({ nm: nmBetween([terminalLoc.latitude, terminalLoc.longitude], [s.latitude, s.longitude]), fromPos: [terminalLoc.latitude, terminalLoc.longitude], toPos: [s.latitude, s.longitude] }));
         const storms = buildStressStorms({ legs: legList, sites: stops, horizonH: horizon.days * 24 });
         const wxS = createWeatherProvider({ startDate: horizon.startDate, seed: `${runKey}`, window, series, monthlyHs, storms });
+        stressActive = true; wrMemo.clear(); // cuaca stress berbeda: rute nominal tidak berlaku
         const stress = await simulateHorizon({ ...common, weather: wxS });
         stress.weather = { ...wxS.describe(), stats: { ...wxS.stats } };
         if (opts.weatherScenario === 'stress') out.sim = stress; else out.stress = stress;
       }
     } catch (e) { out.error = e.message; }
     out.routeNote = routeNote;
+    // Deret posisi & cuaca 3 jam tiap pelayaran → SpatialRouteCache. Bila gagal, deret tetap di file log seperti semula.
+    if (persistRoutes) {
+      const voyage = { runId: runKey, vessel: vName, draft: v.draft, startDate: horizon.startDate };
+      try {
+        if (out.sim?.playback) out.voyagesSaved = await WRS.saveVoyages(prisma, { ...voyage, playback: out.sim.playback });
+        if (out.stress?.playback) await WRS.saveVoyages(prisma, { ...voyage, scenario: 'stress', playback: out.stress.playback });
+        out.routesInDb = true;
+      } catch (e) { out.routesInDb = false; log?.warn(`rute 3 jam ${vName} tidak tersimpan ke database: ${e.message}`); }
+    }
     // Snapshot input + cuaca 3 jam untuk unduhan "Excel perhitungan" (layer2Excel) — disimpan di record log run ini
     if (log?.attachExcel && out.sim) {
       // Point-to-point > 1 lokasi: tiap unit kapal dedicated ke satu lokasi (horizonSimulator) → satu workbook per lokasi tujuan
       // (1 unit, Terminal → lokasi → Terminal). Milk-run / hub-spoke: satu workbook untuk seluruh rute.
       const parts = topology === 'point-to-point' && stops.length > 1
-        ? stops.map((s) => ({ key: `${vName} → ${s.name}`, common: { ...common, stops: [s] }, fleet: 1, p2p: { site: s.name, sites: stops.length, fleet: fleetSize } }))
+        ? stops.map((s) => ({ key: `${vName} → ${s.name}`, common: { ...common, stops: [s], fleetPartitions: undefined, vessel: fleetPartitions?.find((x) => x.stops.includes(s.name))?.vessel || vessel }, fleet: 1, p2p: { site: s.name, sites: stops.length, fleet: fleetSize } }))
         : [{ key: vName, common, fleet: fleetSize, p2p: null }];
       out.excelKeys = [];
       const why = [];
       for (const pt of parts) {
         try {
-          const snap = require('../layer2Excel/snapshot').buildSnapshot({ vName, vessel, fleetSize: pt.fleet, topology, common: pt.common, out, opts, horizon, p2p: pt.p2p, mmbtuPerM3: runMmbtuPerM3,
+          const snap = require('../layer2Excel/snapshot').buildSnapshot({ vName, vessel: pt.common.vessel, fleetSize: pt.fleet, topology, common: pt.common, out, opts, horizon, p2p: pt.p2p, mmbtuPerM3: runMmbtuPerM3,
             wxFactory: () => createWeatherProvider({ startDate: horizon.startDate, seed: `${runKey}`, window, series, monthlyHs }) });
           if (snap.unsupported) why.push(snap.unsupported); else { log.attachExcel(pt.key, snap); out.excelKeys.push(pt.key); }
         } catch (e) { why.push(`snapshot gagal: ${e.message}`); log.warn(`snapshot Excel ${pt.key} gagal: ${e.message}`); }
@@ -395,15 +541,13 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
 
   const comparison = buildComparison(candidates, opts.serviceLevelTarget, require('./layer2Cost').ratesFromParams(p), runMmbtuPerM3);
   // L2-16: peringkat memakai biaya AKTUAL; seri dipecah oleh skor disrupsi (kandidat paling sedikit gangguan diunggulkan).
-  const passing = comparison.filter((r) => r.l2.status === 'LOLOS L2').sort((a, b) =>
-    ((a.l2.costUsdMmbtuActual ?? a.l2.costUsdMmbtuIndicative ?? Infinity) - (b.l2.costUsdMmbtuActual ?? b.l2.costUsdMmbtuIndicative ?? Infinity))
-    || ((a.l2.disruptionScore ?? 0) - (b.l2.disruptionScore ?? 0)));
+  const passing = rankLayer2(comparison).filter((r) => r.l2.status === 'LOLOS L2');
   const selected = passing[0]?.vessel || null;
   // L2-17: audit trail & versioning — stempel versi engine, waktu run, dan hash input (reproducibility).
   const inputDigest = {
     startDate: horizon.startDate, days: horizon.days, target: opts.serviceLevelTarget, tomOptions: opts.tomOptions, vwrmPolicy: opts.vwrmPolicy,
     berthsByLoc: opts.berthsByLoc, demandProfileByLoc: opts.demandProfileByLoc, demandProfile: opts.demandProfile, warmupDays: opts.warmupDays,
-    initialFillPct: opts.initialFillPct, tankCapacityM3ByLoc: opts.tankCapacityM3ByLoc, locations: [terminalLoc.name, ...stopLocs.map((l) => l.name)], demand: base.demand,
+    initialFillPct: opts.initialFillPct, tankCapacityM3ByLoc: opts.tankCapacityM3ByLoc, tankBasis: opts.tankBasis, hubBufferParcels: opts.hubBufferParcels, logic: LAYER2_LOGIC_VERSION, locations: [terminalLoc.name, ...stopLocs.map((l) => l.name)], demand: base.demand,
   };
   const inputHash = require('crypto').createHash('sha256').update(JSON.stringify(inputDigest)).digest('hex').slice(0, 16);
   // payload ringan: playback penuh hanya untuk kandidat terpilih (atau kandidat pertama bila tidak ada yang lolos)
@@ -415,8 +559,9 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       const status = comparison.find((r) => r.vessel === c.vessel)?.l2?.status || null;
       log.attachPlayback(c.vessel, {
         vessel: c.vessel, status, passedLayer2: status === 'LOLOS L2', selected: c.vessel === selected, horizon, serviceLevelTarget: opts.serviceLevelTarget,
-        serviceLevel: c.sim.serviceLevel, keyEvents: c.sim.keyEvents, playback: c.sim.playback,
-        stress: c.stress?.playback ? { serviceLevel: c.stress.serviceLevel, keyEvents: c.stress.keyEvents, playback: c.stress.playback } : null,
+        routesInDb: !!c.routesInDb,
+        serviceLevel: c.sim.serviceLevel, keyEvents: c.sim.keyEvents, playback: c.routesInDb ? WRS.withoutTracks(c.sim.playback) : c.sim.playback,
+        stress: c.stress?.playback ? { serviceLevel: c.stress.serviceLevel, keyEvents: c.stress.keyEvents, playback: c.routesInDb ? WRS.withoutTracks(c.stress.playback) : c.stress.playback } : null,
       });
     }
   }
@@ -433,9 +578,9 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     return { vessel: c.vessel, l1: c.l1, engineStatus: c.engineStatus, engineDropped: c.engineDropped, error: c.error, routeNote: c.routeNote, excelAvailable: !!c.excelAvailable, excelKeys: c.excelKeys || (c.excelAvailable ? [c.vessel] : []), excelNote: c.excelNote || null, playbackAvailable: !!c.sim?.playback, sim: strip(c.sim), stress: strip(c.stress), vesselLimit: c.vesselLimit || null };
   });
   return {
-    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v14: audit P0-P1)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
+    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v15: rancangan Layer 1 + hub-spoke fisik)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
     // L2-17: audit trail & versioning untuk reproducibility penelitian.
-    audit: { engineVersion: 'Layer2 v14 (audit L2 P0-P1)', runAt: new Date().toISOString(), inputHash, nodeVersion: process.version, weatherSource: series ? 'copernicus-3h' : 'climatology', warmupDays: opts.warmupDays, storageBorPctDay: Number(p.storage_bor_pct_day ?? 0.04) },
+    audit: { engineVersion: LAYER2_LOGIC_VERSION, runAt: new Date().toISOString(), inputHash, nodeVersion: process.version, weatherSource: series ? 'copernicus-3h' : 'climatology', warmupDays: opts.warmupDays, storageBorPctDay: Number(p.storage_bor_pct_day ?? 0.04) },
     // L2-14: kalibrasi TOM — sumber batas & proxy yang dipakai (assumedDataPct per kandidat di sim.tom.assumedDataPct).
     tomCalibration: { limitSource: tomLimitSource(), tpProxy: opts.tomOptions.tpProxy, missingPolicy: opts.tomOptions.missingPolicy, unknownPolicy: opts.tomOptions.unknownPolicy, note: 'Batas TOM per profil/aktivitas/fase (Rev.03.1); START=AND, STOP=OR, missing≠PASS. Arus & curah hujan→visibilitas kini dari grid Copernicus (WeatherGridFrame current/precip) bila tersedia; proxy Tp/current/visibility hanya dipakai bila kolom itu kosong.' },
     exceedAction: opts.vwrmPolicy?.exceedAction || 'AUTO', exceedActionLabel: opts.vwrmPolicy?.exceedActions ? { ...EXCEED_ACTION_LABEL, [opts.vwrmPolicy.exceedAction]: RSP.describe(opts.vwrmPolicy.exceedActions) } : EXCEED_ACTION_LABEL, vesselLimitMode: opts.tomOptions.vesselLimits, vesselLimitRules: VWL.RULE_TEXT, tomLimitSource: tomLimitSource(), horizon, serviceLevelTarget: opts.serviceLevelTarget, tomOptions: opts.tomOptions, weatherScenario: opts.weatherScenario,
@@ -453,7 +598,8 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       'Pemeriksaan OCIMF STS 2022 (konfigurasi 23–24 LNGC–LNGC, hlm.70–74) untuk profil SBS bersifat indikatif: kapal desain 174.000 m³; tanpa arah haluan tertambat dievaluasi pada gelombang dari samping (BEAM_RISK, tidak menghentikan transfer).',
       'Batas SBS-S berlaku untuk domain Toscana SSLNG 5.000–9.000 m³ / LOA 95–120 m (Rev.01 §2.3 hlm.11–12); kapal di luar domain ditandai compatibility belum ada.',
       'Biaya L2 indikatif = biaya L1 ÷ fill rate; tidak menambah biaya BBM detour/shelter.',
-      'Awal horizon: isi tangki penerima = filling_pct Layer 1 (atau layer2InitialFillPct); batas isi = filling_pct, heel = unpumpable_pct; kapasitas tangki dari input, storage RC Layer 1, atau estimasi siklus × gross_storage_pct.',
+      'Awal horizon: isi tangki penerima mengikuti kondisi awal Layer 1 (startup 0% atau steady-state %); jam sebelum kargo pertama saat startup = commissioning, bukan stockout; batas isi = filling_pct, heel = unpumpable_pct; kapasitas tangki = storage per lokasi rancangan Layer 1 (input pengguna atau terminal terapung yang dipilih menimpa).',
+      'Rancangan yang diuji = rancangan Layer 1: urutan rute, pembagian lokasi per kapal, hub, mother, feeder dan pembagian satelit. Kandidat hub-spoke dihitung per kapal mother.',
     ],
   };
 }
@@ -468,4 +614,4 @@ function horizonPlaybackOf(e) {
   };
 }
 
-module.exports = { runLayer2Operability, normalizeLayer2Options, validateLayer2Options, normalizeVwrmPolicy, horizonPlaybackOf };
+module.exports = { LAYER2_LOGIC_VERSION, runLayer2Operability, normalizeLayer2Options, validateLayer2Options, normalizeVwrmPolicy, horizonPlaybackOf };

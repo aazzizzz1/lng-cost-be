@@ -51,7 +51,7 @@ test('Point-to-point 2 lokasi → Excel per lokasi tujuan (Kapal → Lokasi), wo
     assert.ok(r.excelAvailable, `Excel tersedia (catatan: ${r.excelNote || '-'})`);
     assert.deepStrictEqual(r.excelKeys, ['Small LNGC → Jeranjang', 'Small LNGC → Maumere']);
     assert.deepStrictEqual(X.listLayer2Excel(id).vessels, r.excelKeys);
-    const out = X.generateLayer2Excel(id, 'Small LNGC → Maumere');
+    const out = await X.generateLayer2Excel(id, 'Small LNGC → Maumere');
     assert.ok(out && out.buffer.slice(0, 2).toString() === 'PK', 'xlsx terbentuk');
     assert.strictEqual(out.vessel, 'Small LNGC → Maumere');
     assert.ok(Number.isFinite(out.codeServiceLevel));

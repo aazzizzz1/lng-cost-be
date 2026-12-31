@@ -951,6 +951,9 @@ def encode_web_preview(path, max_w=1250):
 
 def build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, version_tag, out_html, re_meta=None, exec_df=None, funnel_summary=None):
     funnel_summary = funnel_summary if isinstance(funnel_summary, dict) else {"available": False}
+    l1l2_file = f"Laporan_Layer1_vs_Layer2_{version_tag}.html"  # ditulis sensitivitasDashboard.js di folder output yang sama
+    if not os.path.exists(os.path.join(os.path.dirname(out_html), l1l2_file)):
+        l1l2_file = None
     records = win_df.replace({np.nan: None}).to_dict(orient="records")
     rc_records = rc_df.replace({np.nan: None}).to_dict(orient="records") if len(rc_df) else []
     q_records = qdf.replace({np.nan: None}).to_dict(orient="records") if len(qdf) else []
@@ -1047,6 +1050,7 @@ def build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, version_t
   <button class="tab-btn" onclick="openTab('tabKamus', this)">4. Kamus Istilah ({len(k_records)} Istilah)</button>
   <button class="tab-btn" onclick="openTab('tabReSim', this)">5. Simulasi Rekomendasi Engine &amp; Ringkasan Eksekutif</button>
   <button class="tab-btn" onclick="openTab('tabFunnel', this)">6. Funnel L1&rarr;L2 (Lolos / Gagal &amp; Alasan)</button>
+  {'''<button class="tab-btn" onclick="openTab('tabL1L2', this)">7. Layer 1 vs Layer 2 &amp; Winner Matrix</button>''' if l1l2_file else ''}
 </div>
 <div class="wrap">
   <div class="kpis" id="kpis"></div>
@@ -1077,6 +1081,9 @@ def build_html_dashboard(win_df, rc_df, qdf, kamus_df, charts_catalog, version_t
   <div id="tabGallery" class="panel">
     <div class="grid-2" id="galleryGrid"></div>
   </div>
+
+  <!-- TAB 7: LAYER 1 VS LAYER 2 (report.html dari benchmarkReport.js, file di folder yang sama) -->
+  {f'<div id="tabL1L2" class="panel"><iframe src="{l1l2_file}" title="Layer 1 vs Layer 2" loading="lazy" style="width:100%;height:88vh;border:1px solid #cbd5e1;border-radius:8px;"></iframe></div>' if l1l2_file else ''}
 
   <!-- TAB 6: FUNNEL L1->L2 (LOLOS / GAGAL & ALASAN) -->
   <div id="tabFunnel" class="panel">

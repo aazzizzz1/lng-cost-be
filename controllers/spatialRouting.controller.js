@@ -30,7 +30,7 @@ exports.computeRoute = async (req, res) => {
   const {
     origin, destination, draft, speedKts, waveHeight, forceRecompute, bathyEngine, maxJettyM,
     vesselName, clearancePx, landCostPerM, jettyCostPerM,
-    bottomTypeInner, bottomTypeOuter, siteWeatherEnabled, weatherEnabled, timeHorizon, analysisYear
+    bottomTypeInner, bottomTypeOuter, siteWeatherEnabled, outerChannelHs, weatherEnabled, timeHorizon, analysisYear
   } = req.body;
   if (!origin?.lat || !origin?.lon || !destination?.lat || !destination?.lon) {
     return res.status(400).json({ error: 'origin and destination with lat/lon required' });
@@ -50,6 +50,7 @@ exports.computeRoute = async (req, res) => {
       bottomTypeInner,
       bottomTypeOuter,
       siteWeatherEnabled: siteWeatherEnabled !== false,
+      outerChannelHs,
       weatherEnabled: Boolean(weatherEnabled),
       timeHorizon,
       analysisYear,
@@ -79,7 +80,7 @@ exports.computeMultiRoute = async (req, res) => {
     includeDepthProfile = true,
     clearancePx, landCostPerM, jettyCostPerM,
     bottomTypeInner, bottomTypeOuter, bottomTypeByLoc,
-    siteWeatherEnabled, weatherEnabled, timeHorizon, analysisYear
+    siteWeatherEnabled, outerChannelHs, weatherEnabled, timeHorizon, analysisYear
   } = req.body;
   if (!Array.isArray(places) || places.length < 2) {
     return res.status(400).json({ error: 'places[] with at least 2 entries required' });
@@ -116,6 +117,7 @@ exports.computeMultiRoute = async (req, res) => {
     landCostPerM,
     jettyCostPerM,
     siteWeatherEnabled: siteWeatherEnabled !== false,
+    outerChannelHs,
     weatherEnabled: Boolean(weatherEnabled),
     timeHorizon,
     analysisYear,
@@ -331,8 +333,8 @@ exports.clearCache = async (req, res) => {
 //       (demandMmscfd also accepted for backward compat – converted to BBTUD)
 // ─────────────────────────────────────────────────────────────────────────────
 exports.getOruCapex = async (req, res) => {
-  const { demandBbtud, demandMmscfd, province, analysisYear, inflationRate, heatingValue } = req.body;
-  const hv = parseFloat(heatingValue) || 1050;
+  const { demandBbtud, demandMmscfd, province, analysisYear, inflationRate, heatingValue, terminal } = req.body;
+  const hv = parseFloat(heatingValue) || require('../utils/lngEnergyHelper').getLngEnergyFactors(terminal || 'Badak NGL Bontang').ghvBtuScf;
   // Accept demandBbtud directly, or convert from demandMmscfd
   const bbtud = demandBbtud != null
     ? parseFloat(demandBbtud)

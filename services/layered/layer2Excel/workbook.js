@@ -67,7 +67,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   sec('1. Horizon & target');
   inrow('start_date', 'Tanggal mulai horizon (UTC 00:00)', 'tanggal', 'Slot cuaca 0 = tanggal ini 00:00 UTC', 'yyyy-mm-dd');
   inrow('horizon_days', 'Panjang horizon', 'hari', 'Lihat Sim!G1: harus "SELESAI"');
-  inrow('sl_target', 'Target service level', 'fraksi', 'Lolos L2 bila service level ≥ target', '0.0%');
+  inrow('sl_target', 'Target service level', 'fraksi', 'Lolos L2 bila service level setiap lokasi ≥ target', '0.0%');
   sec('2. Kapal (1 unit; armada N kapal dibandingkan per unit)');
   inrow('v_name', 'Nama kapal');
   inrow('v_cap', 'Kapasitas kargo', 'm³');
@@ -82,7 +82,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   sec('3. Parameter Layer 1 (tidak boleh dilanggar Layer 2)');
   inrow('fill_pct', 'filling_pct (isi maks tangki & muatan)', 'fraksi', '', '0.0%');
   inrow('unpump_pct', 'unpumpable_pct (heel)', 'fraksi', '', '0.0%');
-  inrow('maint_days', 'maintenance_days per horizon', 'hari', 'Perawatan sekali saat t ≥ 0,45·horizon');
+  inrow('maint_days', 'maintenance_days per horizon', 'hari', 'Perawatan sekali mulai 10 November (atau 0,86·horizon)');
   sec('4. VWRM Rev.06 (laut)');
   inrow('vw_scenario', 'Skenario batas', '', 'S0 tanpa batas · S1 Hs umum 2,5/3,0 · S2 baseline · S3 −0,5 m · S4 +0,5 m', null, 'sc');
   inrow('vw_basis', 'Basis profil', '', 'LPP (koreksi K1) atau CAPACITY', null, 'basis');
@@ -176,7 +176,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   P('HEELON', 'Heel di kapal (m³)', 'p_CAP*i_unpump_pct', 'capacity × unpumpable_pct');
   P('BORD', 'BOR per hari (fraksi)', 'IF(i_v_bor>0,i_v_bor,0.15)/100');
   P('MAINTH', 'Durasi perawatan (jam)', 'i_maint_days*24');
-  P('MAINTAT', 'Perawatan dimulai saat t ≥ (jam)', '0.45*p_H', 'H × 0,45 (1 unit)');
+  P('MAINTAT', 'Perawatan dimulai saat t ≥ (jam)', 'IF(AND(DATE(YEAR(p_START),11,10)>=p_START,(DATE(YEAR(p_START),11,10)-p_START)*24<=p_H),(DATE(YEAR(p_START),11,10)-p_START)*24,0.86*p_H)', '10 November (M11W2) bila di dalam horizon, selain itu 0,86 × H');
   P('NS', 'Jumlah slot cuaca tersedia', `COUNT(Cuaca_3jam!$C$6:$C$${5 + NG})`, 'Sampel di luar data memakai slot terakhir');
   Psec('VWRM Rev.06 — batas efektif (limitsFor → vwrmLimitsForVessel)');
   P('LPP', 'LPP (m)', 'IF(i_v_lpp>0,i_v_lpp,0)');
@@ -249,6 +249,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   P('NOMCYC', 'Siklus nominal (j)', 'SUM(p_LEGNM)/p_V0+(p_K+1)*12+p_LOADM3/p_QSHIP*2', 'nominalCycleH');
   P('LEADH', 'Lead dispatch = 0,4 × siklus (j)', 'p_NOMCYC*0.4');
   P('ROOMREQ', 'Ruang tangki minimum untuk berangkat (m³)', 'IF(p_K>=1,0.8*MIN(p_LOADM3-p_HEELON,SUMPRODUCT(p_ACTIVE,(p_IDX>=1)*1,p_MAXM3-p_HEEL)),0)', '0,8 × min(deliverable; Σ(isi maks − heel))');
+  PV('REORD', 'Titik pesan ulang (jam stok)', (c, n) => `IF(AND(${c}>=1,${c}<=p_K),12+p_LOADM3/p_QSHIP+SUMPRODUCT((p_IDX<${c})*p_LEGNM)/p_V0+${c}*12+MAX(12,0.1*p_NOMCYC),0)`, 'muat + layar + 12 j per kunjungan sampai lokasi ini + cadangan max(12 j; 10% siklus)');
   wp.freeze(4, 3);
 
   // ════════════════ Cuaca_3jam ════════════════
@@ -347,10 +348,12 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   col('HX', 'min(sisa/Q;12)+shutdown', `MIN({CREM^}/{QE},12)+${pv('SHUT')}`, 7, '0.00');
   col('S1', 's breach ≥1 (transfer)', 'MAX(1,ROUNDUP(3*INDEX(G_NST,MIN(p_NS-1,INT(({T0}+1)/3))+1,{P^}+1)-{T0},0))', 7);
   col('SB', 'Stabil sejak', 'IF({ST}="CS",IF(AND({FCS}=1,{FSTP}=0),IF({CSB^}<0,{T0},{CSB^}),-1),{CSB^})', 8, '0.00');
-  const invT = (k) => `MAX(INDEX(p_HEEL,1,${k + 1}),{IV${k}^}-INDEX(p_DH,1,${k + 1})*(MIN({T0},p_H)-{IT${k}^}))`;
+  const invT = (k) => `MAX(MIN(INDEX(p_HEEL,1,${k + 1}),{IV${k}^}),{IV${k}^}-INDEX(p_DH,1,${k + 1})*(MIN({T0},p_H)-{IT${k}^}))`;
   const room = [1, 2, 3].map((k) => `IF(${k}<=p_K,MAX(0,INDEX(p_MAXM3,1,${k + 1})-(${invT(k)}-INDEX(p_DH,1,${k + 1})*p_LEADH)),0)`).join('+');
   col('ROOM', 'Ruang tangki (dispatch)', `IF({ST}="DSP",${room},"")`, 9, '#,##0');
-  const dsp = 'IF({T0}>=p_H,"END",IF(AND({DW^}=0,{MDONE^}=0,{T0}>=p_MAINTAT),"MAINT",IF(OR({DW^}>=1440,{ROOM}>=p_ROOMREQ),"DSP_GO","DSP_WAIT")))';
+  const urgent = [1, 2, 3].map((k) => `AND(${k}<=p_K,${invT(k)}-INDEX(p_HEEL,1,${k + 1})<INDEX(p_DH,1,${k + 1})*INDEX(p_REORD,1,${k + 1}))`).join(',');
+  col('URG', 'Stok di bawah titik pesan ulang', `IF({ST}="DSP",IF(OR(${urgent}),1,0),0)`, 6);
+  const dsp = 'IF({T0}>=p_H,"END",IF(AND({DW^}=0,{MDONE^}=0,{T0}>=p_MAINTAT),"MAINT",IF(OR({DW^}>=1440,{ROOM}>=p_ROOMREQ,{URG}=1),"DSP_GO","DSP_WAIT")))';
   const ca = `IF({T0}-{CARR^}>p_MAXWAIT,"CA_ABORT",IF(AND({FPIL}=1,{SSTP}>MIN(${pv('BSEQ')}+${pv('CSEQ')}+{HX},p_LEAD),{SBS}>${pv('BSEQ')}+${pv('CSEQ')}),"CA_GO","CA_WAIT"))`;
   const af = `IF({CREM^}<=0.000001,"SD",IF({T0}-{CALG^}>p_MAXWAIT,"ABORT",IF({FDEP}=1,"AF_CONT",IF(AND({SSTP}>MIN(${pv('CSEQ')}+{HX},p_LEAD),{SCS}>${pv('CSEQ')}),"AF_GO","AF_WAIT"))))`;
   const xf = `IF({CREM^}<=0.000001,"SD",IF({T0}-{CALG^}>p_MAXWAIT,"ABORT",IF({FWS}>=3,"XF_CD",IF({FWS}=2,"XF_STOP",IF({FWS}=1,"XF_CONT",IF({FSTP}=1,"XF_STOP",IF(AND({S1}<=MIN(ROUNDUP({CREM^}/{QE}+${pv('SHUT')},0),p_LEAD),{S1}<=${pv('SHUT')}),"XF_STOP","XF_CONT")))))))`;
@@ -387,7 +390,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   col('P', 'Lokasi', 'IF({DEC}="DSP_GO",0,IF({DEC}="LE_SITE",{LTO^},IF({DEC}="LE_TERM",0,{P^})))', 5);
   col('CBOG', 'Kargo setelah BOG', 'IF({CARGO^}>p_HEELON,MAX(p_HEELON,{CARGO^}-p_CAP*p_BORD*(({T0}-{LSTART^})/24)),{CARGO^})', 9, '#,##0.0');
   const kk = '{LTO^}';
-  const invk = `MAX(INDEX(p_HEEL,1,${kk}+1),CHOOSE(MAX(1,${kk}),{IV1^},{IV2^},{IV3^})-INDEX(p_DH,1,${kk}+1)*(MIN({T1},p_H)-CHOOSE(MAX(1,${kk}),{IT1^},{IT2^},{IT3^})))`;
+  const invk = `MAX(MIN(INDEX(p_HEEL,1,${kk}+1),CHOOSE(MAX(1,${kk}),{IV1^},{IV2^},{IV3^})),CHOOSE(MAX(1,${kk}),{IV1^},{IV2^},{IV3^})-INDEX(p_DH,1,${kk}+1)*(MIN({T1},p_H)-CHOOSE(MAX(1,${kk}),{IT1^},{IT2^},{IT3^})))`;
   const deliv = 'MAX(0,{CBOG}-p_HEELON)';
   const share = `IF(${kk}=p_K,${deliv},${deliv}*INDEX(p_DH,1,${kk}+1)/SUMPRODUCT((p_IDX>=${kk})*(p_IDX<=p_K)*p_DH))`;
   const roomu = `MAX(0,INDEX(p_MAXM3,1,${kk}+1)-${invk}+INDEX(p_DH,1,${kk}+1)*12)`;
@@ -397,7 +400,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   col('CXF', 'Volume tertransfer', `IF(OR({DEC}="DSP_GO",{DEC}="LE_SITE"),0,IF({DEC}="AF_GO",{CXF^}+MIN({CREM^},0.5*{QE}*${pv('RUP')}),IF({DEC}="XF_CONT",IF({FULL}-{XV}<=0.000001,{CXF^}+{CREM^},{CXF^}+{XV}),IF(OR({DEC}="XF_STOP",{DEC}="XF_CD"),{CXF^}+MIN({CREM^},0.5*{QE}*${pv('RDN')}),{CXF^}))))`, 9, '#,##0.0');
   col('TDEL', 'Waktu serah inventori', 'IF({DEC}="CE_U",MIN(p_H,MAX({CARR^},{T1}-2)),0)', 8, '0.00');
   const pk = '{P^}';
-  col('INVAT', 'Inventori saat serah', `IF({DEC}="CE_U",MAX(INDEX(p_HEEL,1,${pk}+1),CHOOSE(MAX(1,${pk}),{IV1^},{IV2^},{IV3^})-INDEX(p_DH,1,${pk}+1)*({TDEL}-CHOOSE(MAX(1,${pk}),{IT1^},{IT2^},{IT3^}))),0)`, 9, '#,##0.0');
+  col('INVAT', 'Inventori saat serah', `IF({DEC}="CE_U",MAX(MIN(INDEX(p_HEEL,1,${pk}+1),CHOOSE(MAX(1,${pk}),{IV1^},{IV2^},{IV3^})),CHOOSE(MAX(1,${pk}),{IV1^},{IV2^},{IV3^})-INDEX(p_DH,1,${pk}+1)*({TDEL}-CHOOSE(MAX(1,${pk}),{IT1^},{IT2^},{IT3^}))),0)`, 9, '#,##0.0');
   col('GOT', 'Diterima tangki', `IF({DEC}="CE_U",MIN(MAX(0,INDEX(p_MAXM3,1,${pk}+1)-{INVAT}),{CXF^}),0)`, 9, '#,##0.0');
   col('CARGO', 'Kargo di kapal', 'IF({DEC}="CE_L",p_LOADM3,IF({DEC}="CE_U",{CARGO^}-{GOT},IF(LEFT({DEC},3)="LE_",{CBOG},{CARGO^})))', 9, '#,##0.0');
   col('TRIP', 'Trip', 'IF({DEC}="CE_L",{TRIP^}+1,{TRIP^})', 5);
@@ -424,7 +427,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
     const hit = `AND({DEC}="CE_U",{P^}=${k})`;
     col(`IV${k}`, `Inventori L${k} (titik)`, `IF(${hit},{INVAT}+{GOT},{IV${k}^})`, 9, '#,##0');
     col(`IT${k}`, `Waktu titik L${k}`, `IF(${hit},{TDEL},{IT${k}^})`, 8, '0.00');
-    col(`ISO${k}`, `Stockout L${k} kumulatif (j)`, `IF(${hit},{ISO${k}^}+IF(INDEX(p_DH,1,${k + 1})>0,MAX(0,({TDEL}-{IT${k}^})-({IV${k}^}-INDEX(p_HEEL,1,${k + 1}))/INDEX(p_DH,1,${k + 1})),0),{ISO${k}^})`, 8, '0.00');
+    col(`ISO${k}`, `Tidak terlayani L${k} kumulatif (j)`, `IF(${hit},{ISO${k}^}+IF(INDEX(p_DH,1,${k + 1})>0,MAX(0,({TDEL}-{IT${k}^})-MAX(0,{IV${k}^}-INDEX(p_HEEL,1,${k + 1}))/INDEX(p_DH,1,${k + 1})),0),{ISO${k}^})`, 8, '0.00');
     col(`IDL${k}`, `Diterima L${k} kumulatif`, `IF(${hit},{IDL${k}^}+{GOT},{IDL${k}^})`, 9, '#,##0');
   }
   col('DT', 'Durasi baris (j)', '{T1}-{T0}', 8, '0.000');
@@ -530,18 +533,17 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   // Nilai cache sel KPI = keluaran engine kode (Hasil_Kode, input & cuaca sama). File unduhan dibuka Excel dalam Protected View
   // yang TIDAK menghitung rumus: tanpa cache semua sel rumus tampil kosong. Setelah Enable Editing, Excel menimpanya dengan hasil rumus.
   const codeKpi = new Map((codeRows || []).slice(1).filter((row) => row[0] !== '' && row[0] != null).map((row) => [String(row[0]), typeof row[1] === 'number' ? row[1] : Number.isFinite(Number(row[1])) && row[1] !== '' ? Number(row[1]) : row[1]]));
-  if (codeKpi.has('service_level')) codeKpi.set('pass', codeKpi.get('service_level') >= Number(input.sl_target) ? 'LOLOS' : 'GAGAL');
   wk.set(2, 1, 'Sebelum "Enable Editing": angka kolom Nilai = hasil engine kode (cache). Setelah Enable Editing, Excel menghitung ulang semuanya dengan rumus.', { ...ST.S, color: 'C00000' });
   const K = (key, label, f, note = '', fmt = null) => { wk.set(kr, 1, key, ST.KEY).set(kr, 2, label).set(kr, 3, { f, v: codeKpi.get(key) }, sty({ b: true, border: true }, fmt)).set(kr, 4, note, ST.S); name(`o_${key}`, `KPI!$C$${kr}`); KROWS.push([key, label]); kr += 1; };
   const Ksec = (t) => { wk.set(kr, 1, t, ST.SEC); for (let k = 2; k <= 4; k++) wk.set(kr, k, null, ST.SEC); kr += 1; };
   for (const k of [1, 2, 3]) {
-    const tail = `IF(INDEX(p_DH,1,${k + 1})>0,MAX(0,(p_H-${lastv(`IT${k}`)})-(${lastv(`IV${k}`)}-INDEX(p_HEEL,1,${k + 1}))/INDEX(p_DH,1,${k + 1})),0)`;
-    wk.set(3 + k, 7, `Stockout total L${k} (j)`, ST.S).set(3 + k, 8, { f: `${lastv(`ISO${k}`)}+${tail}` }, { fmt: '0.00' });
+    const tail = `IF(INDEX(p_DH,1,${k + 1})>0,MAX(0,(p_H-${lastv(`IT${k}`)})-MAX(0,${lastv(`IV${k}`)}-INDEX(p_HEEL,1,${k + 1}))/INDEX(p_DH,1,${k + 1})),0)`;
+    wk.set(3 + k, 7, `Tidak terlayani L${k} (j)`, ST.S).set(3 + k, 8, { f: `${lastv(`ISO${k}`)}+${tail}` }, { fmt: '0.00' });
     name(`x_SO${k}`, `KPI!$H$${3 + k}`);
   }
   Ksec('Ringkasan');
-  K('service_level', 'Service level (min availability lokasi)', `MIN(${[1, 2, 3].map((k) => `IF(${k}<=p_K,1-x_SO${k}/p_H,1)`).join(',')})`, '1 − jam stockout / jam horizon, lokasi terburuk', '0.00%');
-  K('pass', 'Lolos Layer 2?', 'IF(o_service_level>=i_sl_target,"LOLOS","GAGAL")', 'service level ≥ target');
+  K('service_level', 'Service level (lokasi terendah)', `MIN(${[1, 2, 3].map((k) => `IF(${k}<=p_K,1-x_SO${k}/p_H,1)`).join(',')})`, 'energi terlayani ÷ demand per lokasi = 1 − jam tidak terlayani / jam horizon, termasuk masa sebelum kargo pertama', '0.00%');
+  K('pass', 'Lolos Layer 2?', 'IF(AND(o_service_level>=i_sl_target,o_tom_aborted=0),"LOLOS","GAGAL")', 'service level setiap lokasi ≥ target dan tidak ada port call batal');
   K('fill_rate', 'Fill rate', '1-(INDEX(p_DH,1,2)*x_SO1+IF(p_K>=2,INDEX(p_DH,1,3)*x_SO2,0)+IF(p_K>=3,INDEX(p_DH,1,4)*x_SO3,0))/(p_H*SUM(p_DH))', 'konsumsi / demand', '0.00%');
   K('vessel_availability', 'Availability kapal', '1-(o_budget_tomwait_h+o_budget_vwrmstop_h+o_budget_maint_h)/p_H', '1 − (tunggu/stop TOM + shelter/tunda VWRM + perawatan) / jam horizon', '0.00%');
   K('trips', 'Trip (muat)', 'COUNTIFS(s_DEC,"CE_L")');
@@ -579,8 +581,8 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   K('tom_aborted', 'Call aborted', 'COUNTIFS(s_DEC,"CA_ABORT")+COUNTIFS(s_DEC,"ABORT")');
   Ksec('Per lokasi penerima');
   for (const k of [1, 2, 3]) {
-    K(`site${k}_availability`, `Availability L${k}`, `IF(${k}<=p_K,ROUND(1-x_SO${k}/p_H,4),"")`, '', '0.00%');
-    K(`site${k}_stockout_h`, `Stockout L${k} (j)`, `IF(${k}<=p_K,x_SO${k},"")`, '', '0.00');
+    K(`site${k}_service_level`, `Service level L${k}`, `IF(${k}<=p_K,ROUND(1-x_SO${k}/p_H,4),"")`, '', '0.00%');
+    K(`site${k}_unserved_h`, `Tidak terlayani L${k} (j)`, `IF(${k}<=p_K,x_SO${k},"")`, '', '0.00');
     K(`site${k}_delivered_m3`, `Diterima L${k} (m³)`, `IF(${k}<=p_K,${lastv(`IDL${k}`)},"")`, '', '#,##0');
     K(`site${k}_calls`, `Bongkar L${k} (kali)`, `IF(${k}<=p_K,COUNTIFS(s_DEC,"CE_U",s_P,${k}),"")`);
   }
@@ -650,7 +652,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   wv.set(5, 1, 'Butir dibandingkan').set(6, 1, 'Butir SAMA').set(7, 1, 'Butir BEDA').set(8, 1, 'Kesimpulan');
   ['Kunci', 'Indikator', 'Excel', 'Kode', 'Selisih', 'Toleransi', 'Status'].forEach((h, k) => hdr(wv, 10, 1 + k, h));
   let vr = 11;
-  const tol = (key) => (key === 'service_level' || key === 'fill_rate' || key.includes('availability') ? 0.0002 : key.endsWith('m3') || key.endsWith('_nm') ? 1
+  const tol = (key) => (key.endsWith('service_level') || key === 'fill_rate' || key.includes('availability') ? 0.0002 : key.endsWith('m3') || key.endsWith('_nm') ? 1
     : ['vwrm_hs_warn', 'vwrm_hs_avoid', 'vwrm_wind_warn', 'vwrm_wind_avoid', 'vwrm_max_hs', 'nominal_cycle_h'].includes(key) ? 0.01
       : ['trips', 'vwrm_legs', 'vwrm_shelters', 'vwrm_reroutes', 'tom_calls', 'tom_stops', 'tom_restarts', 'tom_aborted'].includes(key) || key.endsWith('_calls') ? 0 : 0.1);
   for (const [key, label] of KROWS) {
@@ -802,7 +804,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
         .set(rw, 3, { f: `MIN(hr_mother_rate,MAX(0,hr_hub_storage-${pv}))` }, { fmt: '#,##0' })
         .set(rw, 4, { f: `MIN(hr_demand_down,hr_feeder_rate,MAX(0,${pv}+C${rw}-hr_hub_heel))` }, { fmt: '#,##0' })
         .set(rw, 5, { f: `${pv}*hr_bor_pct_day/100` }, { fmt: '#,##0' })
-        .set(rw, 6, { f: `MAX(hr_hub_heel,${pv}+C${rw}-D${rw}-E${rw})` }, { fmt: '#,##0' })
+        .set(rw, 6, { f: `MAX(MIN(hr_hub_heel,${pv}),${pv}+C${rw}-D${rw}-E${rw})` }, { fmt: '#,##0' })
         .set(rw, 7, { f: 'hr_demand_down' }, { fmt: '#,##0' })
         .set(rw, 8, { f: `MAX(0,G${rw}-D${rw})` }, { fmt: '#,##0' });
     }
@@ -815,7 +817,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
         .set(r, 6, { f: `IF(ABS(C${r}-E${r})<=${tol},"≈ COCOK","BEDA (agregat vs event)")` }, ST.B);
       r++;
     };
-    cmp('Service level', `1-SUM(H${first}:H${ledBot})/SUM(G${first}:G${ledBot})`, +(sim.serviceLevel || 0), '0.00%', 0.05);
+    cmp('Service level', `1-SUM(H${first}:H${ledBot})/SUM(G${first}:G${ledBot})`, +(sim.kpi?.energyServiceLevel ?? sim.serviceLevel ?? 0), '0.00%', 0.05);
     cmp('Inventori hub akhir', `F${ledBot}`, Math.round(H.endInventoryM3 || 0), '#,##0', Math.max(500, storage * 0.1));
     cmp('Inventori hub minimum', `MIN(F${first}:F${ledBot})`, Math.round(H.minInventoryM3 || 0), '#,##0', Math.max(500, storage * 0.1));
     whr.freeze(first, 3);
@@ -876,7 +878,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
             .set(rw, 6, { f: `MIN(MAX(0,${prevInv}-${P}_heel),${P}_dem*E${rw})` }, { fmt: '#,##0' })
             .set(rw, 7, { f: `MAX(0,${P}_dem*E${rw}-MAX(0,${prevInv}-${P}_heel))` }, { fmt: '#,##0' })
             .set(rw, 8, { f: `MIN(MAX(0,(${prevInv}-F${rw})-${P}_heel),(${prevInv}-F${rw})*${P}_bor/100*E${rw}/24)` }, { fmt: '#,##0' })
-            .set(rw, 9, { f: `MAX(${P}_heel,MIN(${P}_cap,(${prevInv}-F${rw}-H${rw})+N(D${rw})))` }, { fmt: '#,##0' });
+            .set(rw, 9, { f: `MAX(MIN(${P}_heel,${prevInv}),MIN(${P}_cap,(${prevInv}-F${rw}-H${rw})+N(D${rw})))` }, { fmt: '#,##0' });
           if (row.order === 1 && Number.isFinite(row.eng)) {
             wf.set(rw, 10, Math.round(row.eng), { color: '0000FF', fmt: '#,##0' })
               .set(rw, 11, { f: `I${rw}-J${rw}` }, { fmt: '#,##0' })
@@ -916,7 +918,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
     ['n', '• Model kecepatan: V = V0 · (1 − min(0,6; 0,02·Hs² + 0,0004·U²)); Z2 → min(V; 0,85·V0); Z4 → min(V; 0,6·V0); manuver → min(V; faktor·V0).'],
     ...(meta.notes || []).map((t) => ['n', `• ${t}`]),
     ['h', 'Logika per iterasi (sheet Sim, kolom Keputusan)'],
-    ['n', 'DSP — dispatch di terminal: perawatan sekali saat t ≥ 0,45·H; berangkat bila ruang tangki (proyeksi lead 0,4·siklus) ≥ 0,8·min(muatan bersih; Σ ruang), jika tidak tunggu 6 j.'],
+    ['n', 'DSP — dispatch di terminal: perawatan sekali mulai 10 November (atau 0,86·H bila tanggal itu di luar horizon); berangkat bila ruang tangki (proyeksi lead 0,4·siklus) ≥ 0,8·min(muatan bersih; Σ ruang) atau stok salah satu lokasi di bawah titik pesan ulang, jika tidak tunggu 6 j.'],
     ['n', 'CA — tiba & tunggu sandar (0,5 j): GO bila pilot OK di PBS dan forecast window [t; t+min(h; lead)] tanpa breach stop cargo serta berthing start OK selama berth + connect.'],
     ['n', 'AF — all fast: tunggu connect (departure breach = contingency); GO bila window connect + transfer + shutdown OK → connect + cooldown + ramp-up (½ laju).'],
     ['n', 'XF — transfer per 0,5 j: FIX_D angin ≥ 32 kn disconnect, ≥ 30 kn stop, 28–30 kn lanjut (prepare); breach stop → stop; breach dalam shutdown berikutnya → planned early stop.'],

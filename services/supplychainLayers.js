@@ -28,6 +28,7 @@ const { persistLayer2Telemetry } = require('./layered/layer2Telemetry');
 // TOM Rev.03.1 + VWRM + inventori sepanjang time horizon (Layer 2) dan playback horizon (Layer 3)
 const { runLayer2Operability, normalizeLayer2Options } = require('./layered/tom/layer2Operability');
 const { resolveHorizon } = require('./layered/tom/horizonSimulator');
+const { ghvBtuScfFor, demandMmscfdOf, demandBbtudOf } = require('./layered/demandUnits');
 const { resolveWeatherWindow, describeHorizonWeather, applyHorizonCorridor } = require('./layered/layer2SeaPassage');
 
 const SECTIONS = ['II.1', 'II.2', 'II.3', 'II.4', 'II.5', 'II.6', 'II.7', 'II.8'];
@@ -88,6 +89,7 @@ const cleanVesselName = (n) => String(n ?? '')
   .replace(/^\s*\[K\d+\]\s*/i, '')
   .replace(/\s*\((?:Armada Kembar|M|F\d+)\)\s*$/i, '')
   .trim();
+const { designOf, candidateName, vesselsOf } = require('./layered/l1Design');
 const splitVesselNames = (vessel) => String(vessel ?? '').split(/ -> | \+ /).map(cleanVesselName).filter(Boolean);
 // Topologi dijalankan langsung oleh engine Layer 1 (sama seperti tombol Run): point-to-point = satu kapal dedikasi per
 // lokasi (kapal tunggal bila 1 lokasi), milk-run, hub-spoke. Label metode pada log/laporan selalu mengikuti topologi.
@@ -148,7 +150,7 @@ async function layer1(body) {
 
 async function layer1Inner(body, snap) {
   const pyears = Number(body.params?.Penyaluran) || 20;
-  const demandOf = (n) => Number(body.demand?.[n]) || 0;
+  const demandOf = (n) => demandBbtudOf(body, n); // input MMSCFD → BBTUD
   // Klasifikasi site penerima selalu memakai maksimum historis angin dan gelombang (WeatherGridFrame), tanpa centang.
   // Radius kosong = 25 km; bila tidak ada pusat grid di dalamnya dicoba 50 km lalu 100 km (weatherHistory.js).
   const radiusInput = body.historicalWeatherRadiusKm;
@@ -200,7 +202,7 @@ async function layer1Inner(body, snap) {
       cp1.push({
         sc: sc.id, scName: sc.name, topology: n === 1 ? 'point-to-point' : method, runKey: out.runKey,
         top: rows.slice(0, 5).map((r) => summarizeRow(r, pyears)),
-        all: rows.map((r) => summarizeRow(r, pyears)), // seluruh kapal layak (untuk Layer 2: semua kapal diuji); dibuang sebelum respons
+        all: rows.map((r) => Object.defineProperty(summarizeRow(r, pyears), 'row', { value: r, enumerable: false })), // seluruh kapal layak (untuk Layer 2: semua kapal diuji); dibuang sebelum respons
       });
     }
   }
@@ -267,7 +269,6 @@ async function layer1Inner(body, snap) {
     const vessel = {
       name: refV.name, capacityM3: refV.capacityM3, draft: refV.draft || 8, speedKnot: refV.speedKnot,
     };
-    const hv = Number(body.params?.heating_value) || 1050;
     const ctxYear = { analysisYear: body.params?.analysis_year, inflationRate: body.params?.inflation_rate };
     const ref = await refCurves.load(true);
     const fx = S.ASSUMPTIONS.fx.idrPerUsd;
@@ -276,7 +277,7 @@ async function layer1Inner(body, snap) {
     for (const { loc, site, history, historyNote, forecast } of detections) {
       const bbtud = demandOf(loc.name);
       const dailyM3 = (bbtud * 1000) / S.lngEnergyMmbtuPerM3For(scope.terminal?.name);
-      const mmscfd = (bbtud * 1000) / hv;
+      const mmscfd = demandMmscfdOf(body, loc.name);
       const analysisYear = ctxYear.analysisYear ?? new Date().getFullYear();
       const orf = refCurves.oruOrfCapexUsd(ref, mmscfd, { idrPerUsd: fx, analysisYear, inflation: ctxYear.inflationRate ?? 0.03 });
       if (!orf || orf.orfCapacityMmscfd == null) throw new Error(`Data CAPEX ORF tidak tersedia untuk ${loc.name}`);
@@ -383,20 +384,20 @@ async function layer1Inner(body, snap) {
 
     // Kandidat Layer 2 = SEMUA kapal yang layak di salah satu skenario × topologi Layer 1 (biaya termurahnya),
     // urut: kapal Top Skenario dulu lalu termurah. Shortlist top-K tetap dipakai sub-engine (A* + forecast) yang lebih berat.
+    // Tiap kandidat membawa rancangan Layer 1 termurahnya (hub, feeder, urutan rute, storage per lokasi); hub-spoke = satu kandidat per mother.
     const l2Candidates = [];
-    const fleetOf = (name) => { const m = String(name || '').match(/^\s*(\d+)x\s+/); return m ? Number(m[1]) : null; };
+    const terminalName = scope.terminal?.name;
     const seenAll = new Set();
-    for (const t of primaryRun?.all || primaryRun?.top || []) for (const vn of vesselNamesOf(t.vessel)) {
-      if (seenAll.has(vn)) continue; seenAll.add(vn);
-      l2Candidates.push({ vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: primaryRun.sc, topology: primaryRun.topology, primary: true, fleetCount: fleetOf(t.vessel) });
-    }
-    const cheapestAll = new Map();
-    for (const r of okRows) for (const t of r.all || r.top) for (const vn of vesselNamesOf(t.vessel)) {
-      if (seenAll.has(vn)) continue;
-      const cur = cheapestAll.get(vn);
-      if (!cur || t.costUsdMmbtu < cur.bestCostUsdMmbtu) cheapestAll.set(vn, { vessel: vn, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology, primary: false, fleetCount: fleetOf(t.vessel) });
-    }
-    l2Candidates.push(...[...cheapestAll.values()].sort((a, b) => a.bestCostUsdMmbtu - b.bestCostUsdMmbtu));
+    const addCandidates = (list, primary) => {
+      for (const { r, t } of list) {
+        const design = designOf(t.row, r.topology, terminalName);
+        const vessel = candidateName(design, t.vessel);
+        if (!vessel || seenAll.has(vessel)) continue; seenAll.add(vessel);
+        l2Candidates.push({ vessel, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology, primary, fleetCount: design?.partitions?.length || (String(t.vessel || '').match(/^\s*(\d+)x\s+/) || [])[1] * 1 || null, design });
+      }
+    };
+    addCandidates((primaryRun?.all || []).map((t) => ({ r: primaryRun, t })), true);
+    addCandidates(okRows.flatMap((r) => (r.all || []).map((t) => ({ r, t }))).sort((a, b) => a.t.costUsdMmbtu - b.t.costUsdMmbtu), false);
     for (const r of cp1) delete r.all;
 
     // per-location infra choice (map selector): user choice via body.infraByLocation, otherwise detected level + cheapest feasible RC
@@ -445,7 +446,7 @@ async function layeredBody(body, shortlist, infraPlan = []) {
     throw Object.assign(new Error('Demand positif wajib diisi untuk setiap lokasi sub-engine'), { statusCode: 422 });
   }
   const demands = {};
-  scope.stops.forEach((s) => { demands[s.id] = Number(body.demand?.[s.name]) || undefined; });
+  scope.stops.forEach((s) => { demands[s.id] = demandBbtudOf(body, s.name, scope.terminal.name) || undefined; });
   const overrides = {};
   for (const s of scope.stops) {
     const o = body.infraByLocation?.[s.name] || {};
@@ -458,7 +459,7 @@ async function layeredBody(body, shortlist, infraPlan = []) {
     sourceId: scope.terminal?.id, stopIds: scope.stops.map((s) => s.id), demands, vesselNames: shortlist.map((s) => s.vessel), overrides,
     topK: body.topK, forecastDays: body.forecastDays, mcSamples: body.mcSamples,
     topologyMode: body.topologyMode || 'hybrid',
-    analysisYear: body.params?.analysis_year, inflationRate: body.params?.inflation_rate, heatingValue: body.params?.heating_value,
+    analysisYear: body.params?.analysis_year, inflationRate: body.params?.inflation_rate, heatingValue: ghvBtuScfFor(body, scope.terminal.name),
     fuelUsdPerTon: body.layer2FuelUsdPerTon,
     ownership: 'charter',
     // Layer 2 (TOM Rev.03.1 + inventori horizon): diteruskan ke ctx runLayer2 oleh services/layered/index.js
@@ -469,7 +470,7 @@ async function layeredBody(body, shortlist, infraPlan = []) {
     vwrmOptions: body.vwrmOptions || undefined,
     // Parameter tangki & muatan Layer 1 agar inventori sub-engine tidak melanggar asumsi L1
     l1Params: { filling_pct: body.params?.filling_pct, unpumpable_pct: body.params?.unpumpable_pct, maintenance_days: body.params?.maintenance_days },
-    layer2InitialFillPct: body.layer2InitialFillPct,
+    layer2InitialFillPct: normalizeLayer2Options(body).initialFillPct,
   };
 }
 
@@ -552,7 +553,8 @@ async function weatherRerun(body, l1, weatherWindow) {
   return result;
 }
 
-async function runLayers(upTo, body = {}) {
+// persistRoutes: simpan rute 3 jam tiap kapal ke SpatialRouteCache. Hanya dari UI; skrip benchmark tidak memenuhi database.
+async function runLayers(upTo, body = {}, { persistRoutes = false } = {}) {
   const key = body.runId || null;
   if (key && !runs.has(key)) throw Object.assign(new Error('Hasil run kedaluwarsa atau tidak ditemukan; jalankan kembali Layer 1'), { statusCode: 409 });
   const rec = key ? runs.get(key) : { id: `sc${crypto.randomBytes(12).toString('hex')}`, l1: null, l2: null, l3: null, body };
@@ -617,7 +619,7 @@ async function runLayers(upTo, body = {}) {
     let operability = null;
     try {
       operability = await runLayer2Operability({
-        base, l1: rec.l1, engine, prisma, W, runKey: rec.id, log: l2log,
+        base, l1: rec.l1, engine, prisma, W, runKey: rec.id, log: l2log, persistRoutes,
         onSeries: ({ series, horizon }) => {
           if (!engine.view) return;
           engine.view = applyHorizonCorridor({ view: engine.view, series, horizon, body: base });
@@ -647,7 +649,9 @@ async function runLayers(upTo, body = {}) {
     if (!currentVersion || currentVersion.version !== rec.l1.configVersion) throw Object.assign(new Error('Data supply chain berubah; jalankan kembali Layer 1'), { statusCode: 409 });
     // Layer 3 hanya meranking kapal yang lolos engine cuaca DAN lolos service level horizon Layer 2 (bila ada yang lolos).
     const enginePassed = rec.l2?.engine?.passedVessels || [];
-    const opPassed = rec.l2?.operability?.passedVessels || [];
+    // Armada campuran ("A + B") dan hub-spoke diteruskan sebagai kapal penyusunnya (mother beserta feeder).
+    const opResults = rec.l2?.operability?.results || [];
+    const opPassed = [...new Set((rec.l2?.operability?.passedVessels || []).flatMap((v) => [...splitVesselNames(v), ...vesselsOf(opResults.find((x) => x.vessel === v)?.l1?.design)]))];
     const both = enginePassed.length ? opPassed.filter((v) => enginePassed.includes(v)) : opPassed;
     const restrictL3 = both.length ? both : enginePassed;
     const lay = await L.runLayer(3, { ...(await layeredBody(base, rec.l1.shortlist, rec.l1.infraPlan)), ...(rec.l2?.weatherWindow ? { forecastEnd: rec.l2.weatherWindow.forecastEnd, forecastDays: rec.l2.weatherWindow.forecastDays } : {}), ...(restrictL3.length ? { restrictVessels: restrictL3 } : {}), ...(rec.l2?.engine?.engineRoutes && Object.keys(rec.l2.engine.engineRoutes).length ? { engineRoutes: rec.l2.engine.engineRoutes } : {}), runId: rec.layeredRunId });

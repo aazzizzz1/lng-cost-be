@@ -11,9 +11,21 @@
 
 const crypto = require('crypto');
 const prisma = require('../config/db');
-const { getBatnas, getGebco } = require('./bathymetryService');
-const { resolveCoastalWeatherSite, haversineDistanceKm, getSeaRegionName } = require('./coastalWeatherService');
+const {
+  getBatnas,
+  getGebco,
+  BATNAS_BOUNDS,
+  isWithinBatnasBounds,
+  normalizeLonDeg,
+} = require('./bathymetryService');
+const {
+  resolveCoastalWeatherSite,
+  haversineDistanceKm,
+  getSeaRegionName,
+  isWithinSeaWeatherBounds,
+} = require('./coastalWeatherService');
 const { calcSpeedLoss, bearingDeg } = require('./weatherService');
+const { updateJobProgress } = require('./runProgressService');
 
 const fs = require('fs');
 const path = require('path');
@@ -44,8 +56,9 @@ try {
  */
 function isLandNearPoint(lat, lon, radiusKm = 10.0) {
   if (!coastlineBBoxes || !coastlineBBoxes.length) return false;
+  const normLon = normalizeLonDeg(lon);
   const dDeg = radiusKm / 111.0;
-  const pBbox = [lon - dDeg, lat - dDeg, lon + dDeg, lat + dDeg];
+  const pBbox = [normLon - dDeg, lat - dDeg, normLon + dDeg, lat + dDeg];
   for (const item of coastlineBBoxes) {
     const fb = item.bbox;
     if (fb[0] > pBbox[2] || fb[2] < pBbox[0] || fb[1] > pBbox[3] || fb[3] < pBbox[1]) continue;
@@ -55,6 +68,175 @@ function isLandNearPoint(lat, lon, radiusKm = 10.0) {
     }
   }
   return false;
+}
+
+function unwrapLonNear(refLon, lon) {
+  let x = normalizeLonDeg(lon);
+  const ref = Number(refLon);
+  if (!Number.isFinite(ref) || !Number.isFinite(x)) return lon;
+  while (x - ref > 180) x -= 360;
+  while (x - ref < -180) x += 360;
+  return x;
+}
+
+function snapPointToNavigableOceanCell(pt, win, baseSafeD, maxRadiusPx = 12) {
+  if (!win || !pt) return pt;
+  const r0 = Math.trunc(Math.max(0, Math.min(win.height - 1, pyRound((pt[0] - win.latStart) / win.latStep))));
+  const c0 = Math.trunc(Math.max(0, Math.min(win.width - 1, pyRound((pt[1] - win.lonStart) / win.lonStep))));
+  if (getElevationClean(win, r0, c0) <= baseSafeD) return pt;
+
+  // Rev.9.2.2: Utamakan sel laut yang terhubung ke >=2 tetangga navigabel (hindari terjebak 1-piksel teluk tertutup)
+  const countNavNeighbors = (rr, cc) => {
+    let cnt = 0;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr === 0 && dc === 0) continue;
+        const nr = rr + dr, nc = cc + dc;
+        if (nr >= 0 && nr < win.height && nc >= 0 && nc < win.width && getElevationClean(win, nr, nc) <= baseSafeD) {
+          cnt++;
+        }
+      }
+    }
+    return cnt;
+  };
+
+  let bestOpenPt = null;
+  let bestOpenDistSq = Infinity;
+  let bestAnyPt = null;
+  let bestAnyDistSq = Infinity;
+  for (let rad = 1; rad <= maxRadiusPx; rad++) {
+    const rMin = Math.max(0, r0 - rad), rMax = Math.min(win.height - 1, r0 + rad);
+    const cMin = Math.max(0, c0 - rad), cMax = Math.min(win.width - 1, c0 + rad);
+    for (let r = rMin; r <= rMax; r++) {
+      for (let c = cMin; c <= cMax; c++) {
+        if (Math.abs(r - r0) !== rad && Math.abs(c - c0) !== rad) continue;
+        if (getElevationClean(win, r, c) <= baseSafeD) {
+          const dSq = (r - r0) * (r - r0) + (c - c0) * (c - c0);
+          if (dSq < bestAnyDistSq) {
+            bestAnyDistSq = dSq;
+            bestAnyPt = [win.latStart + r * win.latStep, win.lonStart + c * win.lonStep];
+          }
+          if (countNavNeighbors(r, c) >= 2 && dSq < bestOpenDistSq) {
+            bestOpenDistSq = dSq;
+            bestOpenPt = [win.latStart + r * win.latStep, win.lonStart + c * win.lonStep];
+          }
+        }
+      }
+    }
+    if (bestOpenPt) return bestOpenPt;
+  }
+  return bestAnyPt || pt;
+}
+
+/**
+ * Rev.9.2.2 (Strictly Fallback-Only):
+ * Mencari alur keluar murni air pada tile pesisir beresolusi penuh (0.5 deg)
+ * dari titik sandar menuju perairan terbuka yang tetap navigabel pada peta coarse (oceanMaxDim 1600/900).
+ * Hanya dipanggil jika pencarian A* normal gagal total (menghindari false dead-end pada teluk sempit).
+ */
+function findFullResCoastalExit(berthLat, berthLon, localWin, baseSafeD, maxVisited = 18000) {
+  if (!localWin || !localWin.data) return null;
+  const h = localWin.height, w = localWin.width;
+  let r0 = Math.trunc(Math.max(0, Math.min(h - 1, pyRound((berthLat - localWin.latStart) / localWin.latStep))));
+  let c0 = Math.trunc(Math.max(0, Math.min(w - 1, pyRound((berthLon - localWin.lonStart) / localWin.lonStep))));
+
+  // Jika piksel persis di berth sedikit lebih dangkal dari baseSafeD (mis. berth UKC 10% vs channel 12%),
+  // geser 1..5 piksel (~180-900m) ke sel air terdekat di tile penuh.
+  if (getElevationClean(localWin, r0, c0) > baseSafeD) {
+    let found = false;
+    for (let rad = 1; rad <= 6 && !found; rad++) {
+      for (let dr = -rad; dr <= rad && !found; dr++) {
+        for (let dc = -rad; dc <= rad && !found; dc++) {
+          if (Math.abs(dr) !== rad && Math.abs(dc) !== rad) continue;
+          const nr = r0 + dr, nc = c0 + dc;
+          if (nr >= 0 && nr < h && nc >= 0 && nc < w && getElevationClean(localWin, nr, nc) <= baseSafeD) {
+            r0 = nr; c0 = nc; found = true;
+          }
+        }
+      }
+    }
+    if (!found) return null;
+  }
+
+  // Rev.9.2.2: Ambang adaptif PIANC (bukan hardcoded -18m) agar juga bekerja pada
+  // paparan dangkal Indonesia Barat/Selatan (Pantura, Kalbar, Riau, Merauke) sambil
+  // tetap ketat >= 2m lebih dalam dari baseSafeD & dikelilingi blok 7x7 air aman.
+  const openDepthTarget = Math.min(baseSafeD - 2.0, baseSafeD * 1.15);
+  const isOpenWaterCell = (r, c) => {
+    if (r < 3 || r >= h - 3 || c < 3 || c >= w - 3) return false;
+    if (getElevationClean(localWin, r, c) > openDepthTarget) return false;
+    // Pastikan blok 7x7 (~1.2 km x 1.2 km) seluruhnya aman <= baseSafeD agar lolos saat di-downsample
+    for (let dr = -3; dr <= 3; dr++) {
+      for (let dc = -3; dc <= 3; dc++) {
+        if (getElevationClean(localWin, r + dr, c + dc) > baseSafeD) return false;
+      }
+    }
+    return true;
+  };
+
+  const visited = new Uint8Array(h * w);
+  const parent = new Int32Array(h * w).fill(-1);
+  const queue = new Int32Array(maxVisited + 1024);
+  let qHead = 0, qTail = 0;
+  const startIdx = r0 * w + c0;
+  visited[startIdx] = 1;
+  queue[qTail++] = startIdx;
+
+  let targetIdx = -1;
+  let visitedCount = 0;
+  const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
+
+  while (qHead < qTail && visitedCount < maxVisited) {
+    const cur = queue[qHead++];
+    visitedCount++;
+    const r = Math.trunc(cur / w);
+    const c = cur - r * w;
+    if (visitedCount > 1 && isOpenWaterCell(r, c)) {
+      targetIdx = cur;
+      break;
+    }
+    for (const [dr, dc] of dirs) {
+      const nr = r + dr, nc = c + dc;
+      if (nr < 0 || nr >= h || nc < 0 || nc >= w) continue;
+      const nIdx = nr * w + nc;
+      if (visited[nIdx]) continue;
+      if (getElevationClean(localWin, nr, nc) > baseSafeD) continue;
+      visited[nIdx] = 1;
+      parent[nIdx] = cur;
+      if (qTail < queue.length) queue[qTail++] = nIdx;
+    }
+  }
+
+  if (targetIdx === -1) return null;
+
+  // Rekonstruksi jalur keluar teluk & ambil titik setiap 3 sel (~500m)
+  const rawPts = [];
+  let p = targetIdx;
+  while (p !== -1) {
+    const r = Math.trunc(p / w);
+    const c = p - r * w;
+    rawPts.push([localWin.latStart + r * localWin.latStep, localWin.lonStart + c * localWin.lonStep]);
+    p = parent[p];
+  }
+  rawPts.reverse();
+
+  const channelWaypoints = [];
+  for (let i = 1; i < rawPts.length - 1; i += 3) {
+    channelWaypoints.push(rawPts[i]);
+  }
+  const exitPt = rawPts[rawPts.length - 1];
+  const fullSeq = [[berthLat, berthLon], ...channelWaypoints, exitPt];
+  let distNm = 0;
+  for (let i = 0; i < fullSeq.length - 1; i++) {
+    distNm += fast_nm_dist(fullSeq[i], fullSeq[i + 1]);
+  }
+  return {
+    lat: exitPt[0],
+    lon: exitPt[1],
+    channelWaypoints,
+    distNm,
+    isDirect: false,
+  };
 }
 
 const MAX_LPP = 175.0;
@@ -178,6 +360,38 @@ function findNearestSafeSeaPoint(jettyLat, jettyLon, win, safeDepth, terminalKey
     };
   }
 
+  // Jika terminal Arun: tetap berangkat dari titik jetty master [5.217829, 97.098863],
+  // namun keluar secara bertahap lewat tengah kolam & mulut alur pelabuhan (-17 m)
+  // menuju perairan terbuka (-52 m) agar tidak menabrak pemecah ombak barat (+2 m) maupun Muara Satu.
+  if (terminalKey === 'arun' || (Math.abs(jettyLat - 5.2178) < 0.05 && Math.abs(jettyLon - 97.0988) < 0.05)) {
+    const channelWaypoints = [
+      [5.219500, 97.103500], // Tengah kolam pelabuhan Arun (-17 m)
+      [5.225000, 97.104500], // Tengah mulut breakwater (-17 m)
+    ];
+    const scanLat = 5.233500; // Perairan lepas di luar mulut pelabuhan (-52 m BATNAS / -37..-52 m GEBCO)
+    const scanLon = 97.108500;
+    const pathPts = [[jettyLat, jettyLon], ...channelWaypoints, [scanLat, scanLon]];
+    const cosLat = Math.cos(jettyLat * Math.PI / 180);
+    let dKm = 0;
+    for (let k = 0; k < pathPts.length - 1; k++) {
+      dKm += Math.hypot((pathPts[k + 1][0] - pathPts[k][0]) * 111.32, (pathPts[k + 1][1] - pathPts[k][1]) * 111.32 * cosLat);
+    }
+    const rScan = Math.trunc((scanLat - win.latStart) / win.latStep);
+    const cScan = Math.trunc((scanLon - win.lonStart) / win.lonStep);
+    const elevScan = (rScan >= 0 && rScan < win.height && cScan >= 0 && cScan < win.width)
+      ? win.data[rScan * win.width + cScan]
+      : -52.0;
+    return {
+      lat: scanLat,
+      lon: scanLon,
+      channelWaypoints,
+      elev: parseFloat(elevScan.toFixed(1)),
+      distKm: parseFloat(dKm.toFixed(2)),
+      distNm: parseFloat((dKm / 1.852).toFixed(2)),
+      isDirect: false
+    };
+  }
+
   // Jika titik dermaga sendiri sudah memenuhi safeDepth dan perairan murni
   if (r0 >= 0 && r0 < win.height && c0 >= 0 && c0 < win.width) {
     const elev0 = win.data[r0 * win.width + c0];
@@ -218,11 +432,20 @@ const IHO_ZONE_BBOXES = [];
  * @param {boolean} [params.isAtBerth=false] Apakah di titik sandar
  * @returns {{ ratio: number, ukcPercent: number, ukcMeters: number, minDepthMeters: number, safeDepth: number, category: string }}
  */
+function resolveOuterChannelHs(options = {}) {
+  const raw = options?.outerChannelHs ?? options?.outerHs;
+  if (raw === undefined || raw === null || raw === '') return 1.5;
+  const parsed = parseFloat(raw);
+  if (!Number.isFinite(parsed)) return 1.5;
+  return Math.max(0, Math.min(15, parsed));
+}
+
 function calculatePiancUKC({
   draft,
   speedKts = 12,
   hs = 0,
   isAtBerth = false,
+  isOuterChannel = false,
   bottomTypeInner = 'mud',
   bottomTypeOuter = 'mud'
 }) {
@@ -236,10 +459,10 @@ function calculatePiancUKC({
   const normOuter = String(bottomTypeOuter || 'mud').toLowerCase().replace(/[\s\/-]/g, '_');
 
   const bottomInnerAdd = (normInner.includes('rock') || normInner.includes('coral')) ? 0.6 :
-                         (normInner.includes('sand') || normInner.includes('clay')) ? 0.4 : 0.0;
+    (normInner.includes('sand') || normInner.includes('clay')) ? 0.4 : 0.0;
 
   const bottomOuterAdd = (normOuter.includes('rock') || normOuter.includes('coral')) ? 1.0 :
-                         (normOuter.includes('sand') || normOuter.includes('clay')) ? 0.5 : 0.0;
+    (normOuter.includes('sand') || normOuter.includes('clay')) ? 0.5 : 0.0;
 
   // Note 1: Assumes T > 10 m. If T < 10 m, use value for T = 10 m for the ship-related UKC margin
   const baselineT = Math.max(d, 10.0);
@@ -252,7 +475,7 @@ function calculatePiancUKC({
     const ratio = minDepthM / d;
     const ukcPct = (ratio - 1) * 100;
     const soilLabel = (normInner.includes('rock') || normInner.includes('coral')) ? 'Batu/Karang (+0.6m)' :
-                      (normInner.includes('sand') || normInner.includes('clay')) ? 'Pasir (+0.4m)' : 'Lumpur (+0.0m)';
+      (normInner.includes('sand') || normInner.includes('clay')) ? 'Pasir (+0.4m)' : 'Lumpur (+0.0m)';
     return {
       draft: d,
       hydroAllowanceM: parseFloat(hydroAllowanceM.toFixed(3)),
@@ -272,8 +495,8 @@ function calculatePiancUKC({
   const waveHeight = parseFloat(hs) || 0;
   const speed = parseFloat(speedKts) || 12;
 
-  // 2. Inner Channel (Hs <= 1.0 m)
-  if (waveHeight <= 1.0) {
+  // 2. Inner Channel (Hs <= 1.0 m, bukan segmen Outer Channel)
+  if (!isOuterChannel && waveHeight <= 1.0) {
     let factor = 1.10;
     if (speed > 15) {
       factor = 1.15;
@@ -286,7 +509,7 @@ function calculatePiancUKC({
     const ratio = minDepthM / d;
     const ukcPct = (ratio - 1.0) * 100;
     const soilLabel = (normInner.includes('rock') || normInner.includes('coral')) ? 'Batu/Karang (+0.6m)' :
-                      (normInner.includes('sand') || normInner.includes('clay')) ? 'Pasir (+0.4m)' : 'Lumpur (+0.0m)';
+      (normInner.includes('sand') || normInner.includes('clay')) ? 'Pasir (+0.4m)' : 'Lumpur (+0.0m)';
 
     return {
       draft: d,
@@ -321,7 +544,7 @@ function calculatePiancUKC({
   const ratio = minDepthM / d;
   const ukcPct = (ratio - 1.0) * 100;
   const soilLabel = (normOuter.includes('rock') || normOuter.includes('coral')) ? 'Batu/Karang (+1.0m)' :
-                    (normOuter.includes('sand') || normOuter.includes('clay')) ? 'Pasir (+0.5m)' : 'Lumpur (+0.0m)';
+    (normOuter.includes('sand') || normOuter.includes('clay')) ? 'Pasir (+0.5m)' : 'Lumpur (+0.0m)';
 
   return {
     draft: d,
@@ -379,7 +602,8 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
     bottomTypeOuter = 'mud',
     originName = 'Origin',
     destName = 'Destination',
-    siteWeatherEnabled = true,
+    siteWeatherEnabled: siteWeatherOption = true,
+    outerChannelHs = 1.5,
     weatherEnabled = false,
     timeHorizon = null,
     analysisYear = 2026,
@@ -387,8 +611,13 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
     weatherField = null,
     routeMinDepth = null,
     routeMaxDepth = null,
-    quiet = false
+    quiet = false,
+    silentConsole = false
   } = options;
+  // Layer 2 (weatherField): segmen memakai cuaca 3 jam periode run, bukan opsi Site Condition historis Layer 1.
+  const siteWeatherEnabled = weatherField ? true : siteWeatherOption;
+  const isQuietCorridorLog = Boolean(quiet || silentConsole);
+  const userOuterHs = resolveOuterChannelHs({ outerChannelHs });
 
   // 1. Refinemen Waypoints: Sisipkan titik transisi alur pesisir 10 km (5.4 NM)
   // jika lompatan pertama atau terakhir dari/ke dermaga lebih dari 10 km
@@ -454,11 +683,12 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
       if (val !== 9999) elev = val;
     }
 
-    // Evaluasi cuaca historis terburuk dari 39.891 sel spasial maritim Copernicus
+    // Evaluasi cuaca historis terburuk dari 39.891 sel spasial maritim Copernicus (hanya Asia Tenggara)
     let cellIdx = null;
     let regionName = 'Laut Lepas';
     let gridLat = pt[0];
     let gridLon = pt[1];
+    let outOfSeaCoverage = !weatherField && !isWithinSeaWeatherBounds(pt[0], normalizeLonDeg(pt[1]));
 
     if (weatherField && typeof weatherField.peakAt === 'function') {
       // Layer 2: puncak Hs/angin sel ini di sepanjang time horizon run (deret 3 jam yang sama dengan simulasi horizon).
@@ -476,7 +706,7 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
       }
       regionName = getSeaRegionName(pt[0], pt[1]) || 'Laut Terbuka';
       zoneName = pk ? regionName : `${regionName} (tanpa data cuaca)`;
-      ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
+      siteKey = null; siteCondition = null; // kelas site hanya dari histori (Layer 1)
     } else if (weatherField) {
       // Opsi Y (Layer 2): cuaca per-segmen dari window Copernicus 3-jam yang DIPAKAI Layer 2 untuk
       // simulasi (bukan maksimum historis 20 tahun). Sampling pada posisi waypoint & perkiraan waktu tiba.
@@ -501,69 +731,95 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
       gridLat = pt[0];
       gridLon = pt[1];
       zoneName = `${regionName} (cuaca 3-jam)`;
-      ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
-    } else if (siteWeatherEnabled !== false) {
+      siteKey = null; siteCondition = null; // kelas site hanya dari histori (Layer 1)
+    } else if (siteWeatherEnabled !== false && !outOfSeaCoverage) {
       try {
         const cRes = resolveCoastalWeatherSite({
           lat: pt[0],
-          lon: pt[1],
+          lon: normalizeLonDeg(pt[1]),
           siteWeatherEnabled: true,
           timeHorizon,
           analysisYear
         });
-        hs = cRes.waveHeightM || 0;
-        windKts = cRes.windSpeedKnots || 0;
-        windMs = cRes.windSpeedMs || 0;
-        siteKey = cRes.siteKey || 'SITE_1';
-        siteCondition = cRes.siteCondition || 'SAFE';
-        worstWaveMonth = cRes.worstWaveMonth || null;
-        worstWindMonth = cRes.worstWindMonth || null;
-        distToSensorKm = cRes.distanceKm || 0;
-        cellIdx = cRes.cellIndex != null ? cRes.cellIndex : null;
-        regionName = cRes.regionName || 'Laut Terbuka';
-        gridLat = cRes.gridLat != null ? cRes.gridLat : pt[0];
-        gridLon = cRes.gridLon != null ? cRes.gridLon : pt[1];
-        zoneName = cRes.nearestPoint ? String(cRes.nearestPoint).replace(/_/g, ' ') : `${regionName} (Sel #${cellIdx})`;
+        if (cRes.outOfSeaCoverage) {
+          outOfSeaCoverage = true;
+          siteKey = 'BASE';
+          siteCondition = 'Non-ASEAN (BASE)';
+        } else {
+          hs = cRes.waveHeightM || 0;
+          windKts = cRes.windSpeedKnots || 0;
+          windMs = cRes.windSpeedMs || 0;
+          siteKey = cRes.siteKey || 'SITE_1';
+          siteCondition = cRes.siteCondition || 'SAFE';
+          worstWaveMonth = cRes.worstWaveMonth || null;
+          worstWindMonth = cRes.worstWindMonth || null;
+          distToSensorKm = cRes.distanceKm || 0;
+          cellIdx = cRes.cellIndex != null ? cRes.cellIndex : null;
+          regionName = cRes.regionName || 'Laut Terbuka';
+          gridLat = cRes.gridLat != null ? cRes.gridLat : pt[0];
+          gridLon = cRes.gridLon != null ? cRes.gridLon : pt[1];
+          zoneName = cRes.nearestPoint ? String(cRes.nearestPoint).replace(/_/g, ' ') : `${regionName} (Sel #${cellIdx})`;
+        }
       } catch (_) {
         zoneName = 'Laut Lepas';
       }
+    } else if (outOfSeaCoverage) {
+      siteKey = 'BASE';
+      siteCondition = 'Non-ASEAN (BASE)';
+      zoneName = 'Laut Terbuka (Non-ASEAN / BASE)';
     }
 
     if (i === 0) {
       channelType = 'Titik Sandar (Berth)';
       zoneName = `Dermaga ${originName}`;
       isBerth = true;
-      hs = 0.30;
-      siteKey = 'SITE_1';
-      siteCondition = 'SAFE (Terlindung)';
+      hs = weatherField ? hs : (outOfSeaCoverage || siteWeatherEnabled === false ? 0 : 0.30);
+      siteKey = weatherField ? null : (outOfSeaCoverage || siteWeatherEnabled === false ? 'BASE' : 'SITE_1');
+      siteCondition = weatherField ? null : (outOfSeaCoverage ? 'Non-ASEAN (BASE)' : (siteWeatherEnabled === false ? 'BASE' : 'SAFE (Terlindung)'));
     } else if (i === activeWps.length - 1) {
       channelType = 'Titik Sandar (Berth)';
       zoneName = `Dermaga ${destName}`;
       isBerth = true;
-      hs = 0.30;
-      siteKey = 'SITE_1';
-      siteCondition = 'SAFE (Terlindung)';
+      hs = weatherField ? hs : (outOfSeaCoverage || siteWeatherEnabled === false ? 0 : 0.30);
+      siteKey = weatherField ? null : (outOfSeaCoverage || siteWeatherEnabled === false ? 'BASE' : 'SITE_1');
+      siteCondition = weatherField ? null : (outOfSeaCoverage ? 'Non-ASEAN (BASE)' : (siteWeatherEnabled === false ? 'BASE' : 'SAFE (Terlindung)'));
     } else if (isNearLand) {
       // Dalam radius lingkaran 10 km dari dermaga/fasilitas
       isInner = true;
       channelType = 'Inner Channel';
       zoneName = dOrigKm <= LAND_RADIUS_KM ? `Alur Pesisir ${originName}` : (dDestKm <= LAND_RADIUS_KM ? `Alur Pesisir ${destName}` : `Alur Terlindung (${regionName})`);
-      hs = Math.min(1.0, hs || 0.5);
-      // Alur pesisir terlindung: kelas site harus mengikuti Hs segmen yang sudah di-cap,
-      // bukan maksimum historis sel laut terbuka terdekat (hindari "SITE 5 VERY BAD" padahal Hs <= 1 m).
-      ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
+      if (weatherField) {
+        // Layer 2: Hs asli sel ini pada periode run, tanpa pembatasan 1 m
+      } else if (outOfSeaCoverage || siteWeatherEnabled === false) {
+        hs = 0;
+        siteKey = 'BASE';
+        siteCondition = outOfSeaCoverage ? 'Non-ASEAN (BASE)' : 'BASE';
+      } else {
+        hs = Math.min(1.0, hs || 0.5);
+        // Alur pesisir terlindung: kelas site mengikuti Hs segmen yang sudah dibatasi, bukan maksimum historis sel laut
+        // terbuka terdekat (hindari "SITE 5 VERY BAD" padahal Hs <= 1 m).
+        ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
+      }
+    } else if (outOfSeaCoverage || siteWeatherEnabled === false) {
+      isInner = false;
+      channelType = 'Outer Channel';
+      zoneName = outOfSeaCoverage ? 'Laut Terbuka (Non-ASEAN / BASE)' : `Laut Terbuka (${regionName})`;
+      hs = userOuterHs;
+      siteKey = 'BASE';
+      siteCondition = outOfSeaCoverage ? `Non-ASEAN (Outer Hs ${userOuterHs.toFixed(1)}m)` : `Manual Outer Hs (${userOuterHs.toFixed(1)}m)`;
     } else if (hs <= 1.0) {
       // Selat terlindung di tengah laut dengan ombak tenang
       isInner = true;
       channelType = 'Inner Channel';
       zoneName = `Alur Terlindung (${regionName})`;
-      // Selaraskan kelas site dengan Hs tenang segmen ini.
-      ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
+      if (!weatherField) ({ siteKey, siteCondition } = classifyCoastalSiteFromHs(hs));
     }
 
     let swellCategory = 'Terlindung';
     if (channelType === 'Outer Channel') {
-      if (hs > 2.0) swellCategory = 'Heavy Swell';
+      if (outOfSeaCoverage) swellCategory = `Non-ASEAN (Outer Hs ${userOuterHs.toFixed(1)}m)`;
+      else if (siteWeatherEnabled === false) swellCategory = `Manual Outer Hs (${userOuterHs.toFixed(1)}m)`;
+      else if (hs > 2.0) swellCategory = 'Heavy Swell';
       else if (hs > 1.0) swellCategory = 'Moderate Swell';
       else swellCategory = 'Low Swell';
     }
@@ -578,14 +834,16 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
         speedKts: Math.min(10.0, designSpeed),
         hs: Math.min(1.0, hs || 0.5),
         isAtBerth: false,
+        isOuterChannel: false,
         bottomTypeInner
       });
     } else {
       pianc = calculatePiancUKC({
         draft: d,
         speedKts: designSpeed,
-        hs,
+        hs: (outOfSeaCoverage || siteWeatherEnabled === false) ? userOuterHs : hs,
         isAtBerth: false,
+        isOuterChannel: true,
         bottomTypeOuter
       });
     }
@@ -697,7 +955,7 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
       channelType: s.channelType,
       siteKey: s.siteKey,
       siteCondition: s.siteCondition,
-      siteBadge: `${s.siteKey?.replace('_', ' ')} · ${s.siteCondition}`,
+      siteBadge: s.siteKey ? `${s.siteKey.replace('_', ' ')} · ${s.siteCondition}` : null,
       startNm: s.startNm,
       endNm: s.endNm,
       distNm,
@@ -833,7 +1091,7 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
       ? `${s.zoneName} [${s.cellsCount} Sel Cuaca]`
       : s.zoneName;
 
-    const siteBadge = `${s.siteKey?.replace('_', ' ')} · ${s.siteCondition}`;
+    const siteBadge = s.siteKey ? `${s.siteKey.replace('_', ' ')} · ${s.siteCondition}` : null;
 
     const segObj = {
       segNo: idx + 1,
@@ -891,7 +1149,7 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
   const finalGov = governing || (corridor.length > 0 ? corridor[0] : null);
 
   // ── CETAK LOG LENGKAP ANALISIS KORIDOR CUACA SEPANJANG RUTE ──
-  if (!quiet) {
+  if (!isQuietCorridorLog) {
     console.log(`\n   🌊 ANALISIS KORIDOR CUACA SEPANJANG RUTE (${totalNm.toFixed(1)} NM) [Basis: Copernicus 39k Sel (${fullWeatherCells.length} Sel Real) & Batimetri]:`);
     corridor.forEach(s => {
       console.log(`      • Segmen ${String(s.segNo).padStart(2, ' ')} (${s.startNm.toFixed(1).padStart(5, ' ')} - ${s.endNm.toFixed(1).padStart(5, ' ')} NM, ${s.distNm.toFixed(1).padStart(5, ' ')} NM): ${s.name.padEnd(32, ' ')} | Kedalaman Laut: ${s.actualDepthM.toFixed(1)}m (Elev: ${s.actualElevM}m) | Syarat: ≥ ${s.requiredDepthM}m | Hs: ${s.hs.toFixed(2)}m | ${s.depthStatus}`);
@@ -906,7 +1164,9 @@ function analyzeRouteCorridor(waypoints, draft = 6.5, speedKts = 13.0, options =
     corridor,
     governing: finalGov,
     fullWeatherCells,
-    totalRealSegments: fullWeatherCells.length
+    totalRealSegments: fullWeatherCells.length,
+    siteWeatherEnabled: siteWeatherEnabled !== false,
+    outerChannelHsUsed: siteWeatherEnabled === false ? userOuterHs : null
   };
 }
 
@@ -945,13 +1205,13 @@ class MinHeap {
   push(priority, cost, item, path) { this.h.push({ priority, cost, item, path }); this._up(this.h.length - 1); }
   pop() { const top = this.h[0], last = this.h.pop(); if (this.h.length) { this.h[0] = last; this._down(0); } return top; }
   get size() { return this.h.length; }
-  _up(i) { while (i > 0) { const p = (i - 1) >> 1; if (this.h[p].priority <= this.h[i].priority) break; [this.h[p], this.h[i]] = [this.h[i], this.h[p]]; i = p; } }
+  _up(i) { while (i > 0) { const p = (i - 1) >> 1; if (this.h[p].priority <= this.h[i].priority) break;[this.h[p], this.h[i]] = [this.h[i], this.h[p]]; i = p; } }
   _down(i) {
     while (true) {
       let m = i, l = 2 * i + 1, r = 2 * i + 2;
       if (l < this.h.length && this.h[l].priority < this.h[m].priority) m = l;
       if (r < this.h.length && this.h[r].priority < this.h[m].priority) m = r;
-      if (m === i) break; [this.h[m], this.h[i]] = [this.h[i], this.h[m]]; i = m;
+      if (m === i) break;[this.h[m], this.h[i]] = [this.h[i], this.h[m]]; i = m;
     }
   }
 }
@@ -960,7 +1220,7 @@ class KDTree {
   constructor(coords) {
     this.coords = coords;
     this.grid = new Map();
-    this.cellSize = 0.05; 
+    this.cellSize = 0.05;
     for (let i = 0; i < coords.length; i++) {
       const r = Math.floor(coords[i][0] / this.cellSize), c = Math.floor(coords[i][1] / this.cellSize);
       const key = `${r},${c}`;
@@ -971,11 +1231,11 @@ class KDTree {
   query(point, k = 1, distance_upper_bound = Infinity) {
     let cands = [];
     const rSq = distance_upper_bound === Infinity ? Infinity : distance_upper_bound * distance_upper_bound;
-    
+
     if (distance_upper_bound === Infinity) {
       for (let i = 0; i < this.coords.length; i++) {
         const dlat = point[0] - this.coords[i][0], dlon = point[1] - this.coords[i][1];
-        cands.push({ d: Math.sqrt(dlat*dlat + dlon*dlon), idx: i });
+        cands.push({ d: Math.sqrt(dlat * dlat + dlon * dlon), idx: i });
       }
     } else {
       const rC = Math.floor(point[0] / this.cellSize), cC = Math.floor(point[1] / this.cellSize);
@@ -987,18 +1247,18 @@ class KDTree {
             for (let i = 0; i < bucket.length; i++) {
               const idx = bucket[i];
               const dlat = point[0] - this.coords[idx][0], dlon = point[1] - this.coords[idx][1];
-              const d2 = dlat*dlat + dlon*dlon;
+              const d2 = dlat * dlat + dlon * dlon;
               if (d2 <= rSq) cands.push({ d: Math.sqrt(d2), idx });
             }
           }
         }
       }
     }
-    
+
     cands.sort((a, b) => a.d - b.d);
     if (k === 1) {
       if (cands.length === 0) return [[Infinity], [-1]];
-      return [[cands[0].d], [cands[0].idx]]; 
+      return [[cands[0].d], [cands[0].idx]];
     }
     const topK = cands.slice(0, k);
     return [topK.map(x => x.d), topK.map(x => x.idx)];
@@ -1020,11 +1280,11 @@ function getSpeedBandRank(band) {
 }
 
 function buildRouteKeyTail(extra = {}, includeBottomType = false) {
-  const { bathyEngine, maxJettyM, clearancePx, landCostPerM, jettyCostPerM, bottomTypeInner, bottomTypeOuter } = extra || {};
+  const { bathyEngine, maxJettyM, clearancePx, landCostPerM, jettyCostPerM, bottomTypeInner, bottomTypeOuter, siteWeatherEnabled, outerChannelHs } = extra || {};
   if (!bathyEngine) return '';
   const isNonDefault = (clearancePx != null && Number(clearancePx) !== 0) ||
-                       (landCostPerM != null && Number(landCostPerM) !== 1) ||
-                       (jettyCostPerM != null && Number(jettyCostPerM) !== 1);
+    (landCostPerM != null && Number(landCostPerM) !== 1) ||
+    (jettyCostPerM != null && Number(jettyCostPerM) !== 1);
   const tail = isNonDefault ? `|c${clearancePx ?? 0}_l${landCostPerM ?? 1}_j${jettyCostPerM ?? 1}` : '';
   let btTag = '';
   if (includeBottomType) {
@@ -1034,7 +1294,11 @@ function buildRouteKeyTail(extra = {}, includeBottomType = false) {
       btTag = `|bt_${bi}_${bo}`;
     }
   }
-  return `|${bathyEngine}|${maxJettyM || 0}${tail}${btTag}`;
+  const userOuterHs = resolveOuterChannelHs({ outerChannelHs });
+  const ohsTag = (siteWeatherEnabled === false && Math.abs(userOuterHs - 1.5) > 1e-6)
+    ? `|ohs${userOuterHs.toFixed(2)}`
+    : '';
+  return `|${bathyEngine}|${maxJettyM || 0}${tail}${btTag}${ohsTag}`;
 }
 
 function makeLegacyRouteKey(origin, destination, draft, vesselName = 'Unknown', extra = {}) {
@@ -1070,9 +1334,9 @@ function makeJettyKey({ name, lat, lon, draft, maxJettyM = 0, bathyEngine = 'geb
   const latVal = (lat != null && !isNaN(parseFloat(lat))) ? parseFloat(lat).toFixed(4) : '0.0000';
   const lonVal = (lon != null && !isNaN(parseFloat(lon))) ? parseFloat(lon).toFixed(4) : '0.0000';
 
-  const isNonDefault = (clearancePx != null && Number(clearancePx) !== 0) || 
-                       (landCostPerM != null && Number(landCostPerM) !== 1) || 
-                       (jettyCostPerM != null && Number(jettyCostPerM) !== 1);
+  const isNonDefault = (clearancePx != null && Number(clearancePx) !== 0) ||
+    (landCostPerM != null && Number(landCostPerM) !== 1) ||
+    (jettyCostPerM != null && Number(jettyCostPerM) !== 1);
   const tail = isNonDefault ? `|c${clearancePx ?? 0}_l${landCostPerM ?? 1}_j${jettyCostPerM ?? 1}` : '';
   return `${name || 'Loc'}|${latVal},${lonVal}|${dVal}|${jmVal}|${bathyEngine || 'gebco'}${tail}${wxKeySuffix(weatherCacheByZone)}`;
 }
@@ -1095,7 +1359,7 @@ function geodesic_nm(c1, c2) {
   do {
     sinLambda = Math.sin(lambda); cosLambda = Math.cos(lambda);
     sinSigma = Math.sqrt((cosU2 * sinLambda) ** 2 + (cosU1 * sinU2 - sinU1 * cosU2 * cosLambda) ** 2);
-    if (sinSigma === 0) return 0; 
+    if (sinSigma === 0) return 0;
     cosSigma = sinU1 * sinU2 + cosU1 * cosU2 * cosLambda;
     sigma = Math.atan2(sinSigma, cosSigma);
     sinAlpha = cosU1 * cosU2 * sinLambda / sinSigma;
@@ -1111,7 +1375,7 @@ function geodesic_nm(c1, c2) {
   const B = uSq / 1024 * (256 + uSq * (-128 + uSq * (74 - 47 * uSq)));
   const deltaSigma = B * sinSigma * (cos2SigmaM + B / 4 * (cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM) - B / 6 * cos2SigmaM * (-3 + 4 * sinSigma * sinSigma) * (-3 + 4 * cos2SigmaM * cos2SigmaM)));
   const s = b * A * (sigma - deltaSigma);
-  return s / 1852.0; 
+  return s / 1852.0;
 }
 
 function fast_nm_dist(c1, c2) {
@@ -1142,7 +1406,7 @@ function fast_safe_corridor_numpy(p1, p2, win, limit_depth, buffer_px = 0, isBat
   const dlat = Math.abs(p2[0] - p1[0]), dlon = Math.abs(p2[1] - p1[1]);
   const lat_step_abs = Math.abs(win.latStep), lon_step_abs = Math.abs(win.lonStep);
   const factor = isBatnas ? 1.5 : 10.0;
-  
+
   const pixel_steps = Math.trunc(Math.max(dlat / lat_step_abs, dlon / lon_step_abs) * factor);
   const steps = Math.max(isBatnas ? 5 : 10, pixel_steps);
 
@@ -1171,9 +1435,9 @@ function fast_safe_corridor_numpy(p1, p2, win, limit_depth, buffer_px = 0, isBat
       const l_rt = Math.min(win.width - 1, c + buffer_px), l_lf = Math.max(0, c - buffer_px);
       // Buffer pixel memakai effectiveLimit yang sama (piksel buffer sangat dekat dengan titik utama)
       if (getElevationClean(win, l_up, c) > effectiveLimit || getElevationClean(win, l_dn, c) > effectiveLimit ||
-          getElevationClean(win, r, l_rt) > effectiveLimit || getElevationClean(win, r, l_lf) > effectiveLimit ||
-          getElevationClean(win, l_up, l_rt) > effectiveLimit || getElevationClean(win, l_up, l_lf) > effectiveLimit ||
-          getElevationClean(win, l_dn, l_rt) > effectiveLimit || getElevationClean(win, l_dn, l_lf) > effectiveLimit) {
+        getElevationClean(win, r, l_rt) > effectiveLimit || getElevationClean(win, r, l_lf) > effectiveLimit ||
+        getElevationClean(win, l_up, l_rt) > effectiveLimit || getElevationClean(win, l_up, l_lf) > effectiveLimit ||
+        getElevationClean(win, l_dn, l_rt) > effectiveLimit || getElevationClean(win, l_dn, l_lf) > effectiveLimit) {
         return false;
       }
     }
@@ -1183,19 +1447,19 @@ function fast_safe_corridor_numpy(p1, p2, win, limit_depth, buffer_px = 0, isBat
 
 const yieldToEventLoop = () => new Promise((resolve) => setImmediate(resolve));
 
-async function live_astar_path(G_nodes, G_edges, source, target, heuristic) {
+async function live_astar_path(G_nodes, G_edges, source, target, heuristic, silentConsole = false) {
   const queue = new MinHeap();
   queue.push(0, 0, source, null);
   const visited = new Set();
   const came_from = new Map();
   const g_score = new Map();
   g_score.set(source, 0);
-  
+
   const start_time = Date.now();
   const start_dist = heuristic(G_nodes[source], G_nodes[target]);
   let nodes_explored = 0;
 
-  process.stdout.write(`        🧭 Memulai inisiasi AI Navigasi...\r`);
+  if (!silentConsole) process.stdout.write(`        🧭 Memulai inisiasi AI Navigasi...\r`);
 
   while (queue.size) {
     const { cost, item: curr } = queue.pop();
@@ -1207,7 +1471,7 @@ async function live_astar_path(G_nodes, G_edges, source, target, heuristic) {
       await yieldToEventLoop();
     }
 
-    if (nodes_explored % 100 === 0) {
+    if (!silentConsole && nodes_explored % 100 === 0) {
       const curr_dist = heuristic(G_nodes[curr], G_nodes[target]);
       const pct = Math.max(0.0, Math.min(99.9, 100.0 - (curr_dist / start_dist * 100.0)));
       const elapsed = (Date.now() - start_time) / 1000;
@@ -1216,7 +1480,9 @@ async function live_astar_path(G_nodes, G_edges, source, target, heuristic) {
 
     if (curr === target) {
       const elapsed = (Date.now() - start_time) / 1000;
-      console.log(`        🧭 Navigasi AI: 100.0% Selesai | Titik Diproses: ${nodes_explored} | Berhasil dalam ${elapsed.toFixed(1)}s          `);
+      if (!silentConsole) {
+        console.log(`        🧭 Navigasi AI: 100.0% Selesai | Titik Diproses: ${nodes_explored} | Berhasil dalam ${elapsed.toFixed(1)}s          `);
+      }
       const path = [];
       let step = curr;
       while (step !== undefined && step !== null) {
@@ -1321,8 +1587,9 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
   if (baseSafeD === undefined || baseSafeD === null) {
     throw new Error(`[Sistem Terkunci] Pengecekan akses pelabuhan ${pt_name} gagal karena kedalaman dinamis kapal (baseSafeD) tidak dikirim!`);
   }
+  const quietLog = Boolean(berthOpts && berthOpts.silentConsole);
 
-  console.log(`  🏗️ Menganalisis akses pesisir untuk [${pt_name}] di koordinat ${pt_pos[0].toFixed(4)}, ${pt_pos[1].toFixed(4)}`);
+  if (!quietLog) console.log(`  🏗️ Menganalisis akses pesisir untuk [${pt_name}] di koordinat ${pt_pos[0].toFixed(4)}, ${pt_pos[1].toFixed(4)}`);
 
   // navBase: kedalaman navigasi koridor laut jika ditentukan, fallback ke baseSafeD
   const navBase = (navBaseSafeD !== null && navBaseSafeD !== undefined) ? navBaseSafeD : baseSafeD;
@@ -1331,10 +1598,10 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
   const PORT_SAFE_DEPTH = Math.min(baseSafeD, getDynamicSafeD(pt_pos[0], pt_pos[1], navBase, waveAdj));
 
   // Item 5: Bobot biaya darat vs jetty dan toleransi ruang gerak manuver
-  const landCostPerM  = (berthOpts && berthOpts.landCostPerM != null) ? berthOpts.landCostPerM : 1;
+  const landCostPerM = (berthOpts && berthOpts.landCostPerM != null) ? berthOpts.landCostPerM : 1;
   const jettyCostPerM = (berthOpts && berthOpts.jettyCostPerM != null) ? berthOpts.jettyCostPerM : 1;
-  const clearancePx   = (berthOpts && berthOpts.clearancePx != null) ? berthOpts.clearancePx : 0;
-  let accessReduced   = false;
+  const clearancePx = (berthOpts && berthOpts.clearancePx != null) ? berthOpts.clearancePx : 0;
+  let accessReduced = false;
 
   // 1. Pemetaan Area Laut Dalam
   // Mencari perairan terdekat yang memenuhi syarat sandar (baseSafeD) DAN syarat alur navigasi keluar (navSafeD)
@@ -1366,17 +1633,17 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
         q[0] = i;
         compLabels[i] = currLabel;
         let head = 0, tail = 1;
-        
+
         while (head < tail) {
           const curr = q[head++];
           size++;
           const r = Math.floor(curr / win.width);
           const c = curr % win.width;
-          
+
           if (r === 0 || r === win.height - 1 || c === 0 || c === win.width - 1) {
             touchesBorder = true;
           }
-          
+
           for (let dr = -1; dr <= 1; dr++) {
             for (let dc = -1; dc <= 1; dc++) {
               if (dr === 0 && dc === 0) continue;
@@ -1391,7 +1658,7 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
             }
           }
         }
-        
+
         if (touchesBorder || size > (numPixels * 0.05)) {
           oceanSet.add(currLabel);
         }
@@ -1423,7 +1690,7 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
 
   let ocean_coords = collectOceanCoords(accessMask, oceanLabels, componentLabels);
   if (ocean_coords.length === 0 && clearancePx > 0) {
-    console.log(`      ⚠️ Tidak ada kandidat titik sandar lolos syarat ruang manuver (clearancePx=${clearancePx}). Fallback ke clearancePx=0.`);
+    if (!quietLog) console.log(`      ⚠️ Tidak ada kandidat titik sandar lolos syarat ruang manuver (clearancePx=${clearancePx}). Fallback ke clearancePx=0.`);
     accessReduced = true;
     const fallbackBfs = runOceanBFS(isDeep);
     componentLabels = fallbackBfs.componentLabels;
@@ -1443,14 +1710,14 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
 
   if (ocean_coords.length > 0) {
     const tree = new KDTree(ocean_coords.map(x => [x[0], x[1]]));
-    
+
     // 🚀 UPGRADE 1: Radar 360 Derajat. Evaluasi 300 titik terdekat untuk komputasi super kilat.
     const [d_degs, idxs] = tree.query(pt_pos, Math.min(300, ocean_coords.length));
-    
-    let bestCandidate      = null;   // Kandidat terbaik dalam batasan maxJettyM
-    let minPenalty         = Infinity;
-    let bestCandidateFree  = null;   // Kandidat terbaik TANPA batasan (fallback)
-    let minPenaltyFree     = Infinity;
+
+    let bestCandidate = null;   // Kandidat terbaik dalam batasan maxJettyM
+    let minPenalty = Infinity;
+    let bestCandidateFree = null;   // Kandidat terbaik TANPA batasan (fallback)
+    let minPenaltyFree = Infinity;
 
     for (let k = 0; k < idxs.length; k++) {
       const c_lat = ocean_coords[idxs[k]][0];
@@ -1459,10 +1726,10 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
       const c_dist_nm = fast_nm_dist(pt_pos, [c_lat, c_lon]);
       const c_dist_m = c_dist_nm * 1852.0;
       const c_dist_km = c_dist_m / 1000.0;
-      
+
       // Resolusi ray-casting dikurangi menjadi tiap ~100 meter agar CPU lebih lega
-      const steps = Math.max(10, Math.trunc(c_dist_km * 10)); 
-      
+      const steps = Math.max(10, Math.trunc(c_dist_km * 10));
+
       // 🚀 UPGRADE 2: Ray-Casting Akumulatif. Menjumlahkan *setiap* piksel daratan/gunung yang terpotong.
       let c_land_m = 0;
       let c_water_m = 0;
@@ -1474,9 +1741,9 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
         const sLon = pt_pos[1] + t * (c_lon - pt_pos[1]);
         const r = Math.trunc(Math.max(0, Math.min(win.height - 1, pyRound((sLat - win.latStart) / win.latStep))));
         const c = Math.trunc(Math.max(0, Math.min(win.width - 1, pyRound((sLon - win.lonStart) / win.lonStep))));
-        
+
         const step_dist = fast_nm_dist(last_pt, [sLat, sLon]) * 1852.0;
-        
+
         if (getElevationClean(win, r, c) > 0.0) {
           c_land_m += step_dist; // Jika menembus gunung/pulau, catat sebagai darat!
         } else {
@@ -1484,10 +1751,10 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
         }
         last_pt = [sLat, sLon];
       }
-      
+
       // 🚀 UPGRADE 3: Penalti Biaya Terbobot (Item 5)
       const penalty = (c_land_m * landCostPerM) + (c_water_m * jettyCostPerM);
-      
+
       // Selalu lacak kandidat terbaik tanpa batas (fallback)
       if (penalty < minPenaltyFree) {
         minPenaltyFree = penalty;
@@ -1516,7 +1783,7 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
     if (maxJettyM > 0 && !bestCandidate && bestCandidateFree) {
       bestCandidate = bestCandidateFree;
       maxJettyExceeded = true;
-      console.log(`      ⚠️ Tidak ada titik sandar dengan panjang jetty ≤ ${maxJettyM}m. Sistem otomatis memilih titik terbaik tanpa batasan (jetty: ${bestCandidateFree.jettyM.toFixed(0)}m).`);
+      if (!quietLog) console.log(`      ⚠️ Tidak ada titik sandar dengan panjang jetty ≤ ${maxJettyM}m. Sistem otomatis memilih titik terbaik tanpa batasan (jetty: ${bestCandidateFree.jettyM.toFixed(0)}m).`);
     }
 
     if (bestCandidate) {
@@ -1529,17 +1796,17 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
       dist_km_total = bestCandidate.totalDistKm;
     }
   }
-  
+
   const land_m = land_km * 1000;
 
-  if (total_dist_m > 50) {
-     console.log(`      ⚠️ Kapal tidak bisa mendekat. Menggeser titik Sandar sejauh ${(dist_km_total).toFixed(2)} KM menuju laut lepas.`);
+  if (!quietLog && total_dist_m > 50) {
+    console.log(`      ⚠️ Kapal tidak bisa mendekat. Menggeser titik Sandar sejauh ${(dist_km_total).toFixed(2)} KM menuju laut lepas.`);
   }
-  console.log(`      ✅ Akses Detail: Darat murni (${land_m.toFixed(0)} M) | Pipa Laut/Jetty (${jetty_m.toFixed(0)} M) | Kedalaman Sandar: ${berthDepth.toFixed(1)} m`);
-  if (waveAdj > 0) {
+  if (!quietLog) console.log(`      ✅ Akses Detail: Darat murni (${land_m.toFixed(0)} M) | Pipa Laut/Jetty (${jetty_m.toFixed(0)} M) | Kedalaman Sandar: ${berthDepth.toFixed(1)} m`);
+  if (!quietLog && waveAdj > 0) {
     console.log(`      🌊 Dynamic Depth: waveAdj=${waveAdj.toFixed(2)}m (Metocean lokal aktif) → effectiveSafeD=${PORT_SAFE_DEPTH.toFixed(2)}m`);
   }
-  
+
   // ── OVERRIDE DENGAN VECTOR COASTLINE (GEOJSON) JIKA TERSEDIA ──
   // Default titik bibir pantai: interpolasi sepanjang ray dari darat ke titik sandar
   const rayRatio = total_dist_m > 0 ? Math.min(0.99, Math.max(0, (land_km * 1000) / total_dist_m)) : 0;
@@ -1551,33 +1818,33 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
       const termPt = turf.point([pt_pos[1], pt_pos[0]]);
       const ancPt = turf.point([berthLon, berthLat]);
       const line = turf.lineString([termPt.geometry.coordinates, ancPt.geometry.coordinates]);
-      
+
       const pad = 0.05;
       const bbox = [
-          Math.min(termPt.geometry.coordinates[0], ancPt.geometry.coordinates[0]) - pad,
-          Math.min(termPt.geometry.coordinates[1], ancPt.geometry.coordinates[1]) - pad,
-          Math.max(termPt.geometry.coordinates[0], ancPt.geometry.coordinates[0]) + pad,
-          Math.max(termPt.geometry.coordinates[1], ancPt.geometry.coordinates[1]) + pad
+        Math.min(termPt.geometry.coordinates[0], ancPt.geometry.coordinates[0]) - pad,
+        Math.min(termPt.geometry.coordinates[1], ancPt.geometry.coordinates[1]) - pad,
+        Math.max(termPt.geometry.coordinates[0], ancPt.geometry.coordinates[0]) + pad,
+        Math.max(termPt.geometry.coordinates[1], ancPt.geometry.coordinates[1]) + pad
       ];
-      
+
       let localPolys = [];
       for (const f of coastlineFeatureCollection.features) {
-          const c = turf.bboxClip(f, bbox);
-          if (c.geometry.coordinates.length > 0) localPolys.push(c);
+        const c = turf.bboxClip(f, bbox);
+        if (c.geometry.coordinates.length > 0) localPolys.push(c);
       }
 
       let intersects = [];
       for (const p of localPolys) {
-          const ixs = turf.lineIntersect(line, p);
-          for (const ix of ixs.features) {
-              intersects.push(ix.geometry.coordinates);
-          }
+        const ixs = turf.lineIntersect(line, p);
+        for (const ix of ixs.features) {
+          intersects.push(ix.geometry.coordinates);
+        }
       }
-      
+
       if (intersects.length > 0) {
         let closestIntersect = null;
         let minDistKm = Infinity;
-        
+
         for (const coord of intersects) {
           const dist = turf.distance(termPt, turf.point(coord), { units: 'kilometers' });
           if (dist < minDistKm) {
@@ -1585,36 +1852,36 @@ async function calculate_access_and_jetty(pt_name, pt_pos, win, weatherCacheByZo
             closestIntersect = coord;
           }
         }
-        
+
         if (closestIntersect) {
           const trestleKm = turf.distance(turf.point(closestIntersect), ancPt, { units: 'kilometers' });
-          
+
           land_km = minDistKm;
           jetty_m = trestleKm * 1000;
           shoreLat = closestIntersect[1];
           shoreLon = closestIntersect[0];
-          console.log(`      ✨ [GeoJSON Override] Darat murni: ${(land_km*1000).toFixed(0)} M | Trestle: ${jetty_m.toFixed(0)} M`);
+          if (!quietLog) console.log(`      ✨ [GeoJSON Override] Darat murni: ${(land_km * 1000).toFixed(0)} M | Trestle: ${jetty_m.toFixed(0)} M`);
         }
       }
     } catch (err) {
-      console.log(`      ⚠️ [GeoJSON Error] Gagal menghitung intersect garis pantai:`, err.message);
+      if (!quietLog) console.log(`      ⚠️ [GeoJSON Error] Gagal menghitung intersect garis pantai:`, err.message);
     }
   }
 
-  return { 
+  return {
     locationName: pt_name,
     origLat: pt_pos[0],
     origLon: pt_pos[1],
-    berthLat, 
-    berthLon, 
-    berthDepth, 
-    landKm: land_km, 
-    jettyM: jetty_m, 
-    safeD: PORT_SAFE_DEPTH, 
-    maxJettyExceeded, 
-    accessReduced, 
-    shoreLat, 
-    shoreLon 
+    berthLat,
+    berthLon,
+    berthDepth,
+    landKm: land_km,
+    jettyM: jetty_m,
+    safeD: PORT_SAFE_DEPTH,
+    maxJettyExceeded,
+    accessReduced,
+    shoreLat,
+    shoreLon
   };
 }
 
@@ -1626,7 +1893,7 @@ function applyBezierManeuvers(pathCoords, win, safeD, isBatnas, waveAdj = 0) {
   const turn_radius_m = 5.0 * MAX_LPP;
   const R_nm = turn_radius_m / 1852.0;
   const result = [pathCoords[0]];
-  
+
   for (let k = 1; k < pathCoords.length - 1; k++) {
     const pPrev = pathCoords[k - 1], pCurr = pathCoords[k], pNext = pathCoords[k + 1];
     const dPrevNm = fast_nm_dist(pPrev, pCurr), dNextNm = fast_nm_dist(pCurr, pNext);
@@ -1635,23 +1902,23 @@ function applyBezierManeuvers(pathCoords, win, safeD, isBatnas, waveAdj = 0) {
     const cutNm = Math.min(R_nm, dPrevNm / 2.1, dNextNm / 2.1);
     const vPrev = [pPrev[0] - pCurr[0], pPrev[1] - pCurr[1]], vNext = [pNext[0] - pCurr[0], pNext[1] - pCurr[1]];
     const lonScale = Math.cos(pCurr[0] * Math.PI / 180);
-    const dist_prev_deg = Math.sqrt(vPrev[0]**2 + (vPrev[1]*lonScale)**2), dist_next_deg = Math.sqrt(vNext[0]**2 + (vNext[1]*lonScale)**2);
-    
+    const dist_prev_deg = Math.sqrt(vPrev[0] ** 2 + (vPrev[1] * lonScale) ** 2), dist_next_deg = Math.sqrt(vNext[0] ** 2 + (vNext[1] * lonScale) ** 2);
+
     const cut_deg_prev = dist_prev_deg > 0 ? (cutNm / 60.0) : 0;
     const cut_deg_next = dist_next_deg > 0 ? (cutNm / 60.0) : 0;
 
-    const p0 = dist_prev_deg > 0 ? [pCurr[0] + vPrev[0]*(cut_deg_prev/dist_prev_deg), pCurr[1] + vPrev[1]*(cut_deg_prev/dist_prev_deg)] : pCurr;
-    const p2 = dist_next_deg > 0 ? [pCurr[0] + vNext[0]*(cut_deg_next/dist_next_deg), pCurr[1] + vNext[1]*(cut_deg_next/dist_next_deg)] : pCurr;
-    
+    const p0 = dist_prev_deg > 0 ? [pCurr[0] + vPrev[0] * (cut_deg_prev / dist_prev_deg), pCurr[1] + vPrev[1] * (cut_deg_prev / dist_prev_deg)] : pCurr;
+    const p2 = dist_next_deg > 0 ? [pCurr[0] + vNext[0] * (cut_deg_next / dist_next_deg), pCurr[1] + vNext[1] * (cut_deg_next / dist_next_deg)] : pCurr;
+
     const curvePts = [];
     for (const t of [0.0, 0.25, 0.5, 0.75, 1.0]) {
-      curvePts.push([(1-t)**2 * p0[0] + 2*(1-t)*t * pCurr[0] + t**2 * p2[0], (1-t)**2 * p0[1] + 2*(1-t)*t * pCurr[1] + t**2 * p2[1]]);
+      curvePts.push([(1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * pCurr[0] + t ** 2 * p2[0], (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * pCurr[1] + t ** 2 * p2[1]]);
     }
-    
+
     // STRICT AUDIT BEZIER: Pastikan hasil curve tidak memotong ujung daratan (corner cutting)
     let isValidCurve = true;
     for (let i = 0; i < curvePts.length - 1; i++) {
-      if (!fast_safe_corridor_numpy(curvePts[i], curvePts[i+1], win, safeD, 0, isBatnas, waveAdj)) {
+      if (!fast_safe_corridor_numpy(curvePts[i], curvePts[i + 1], win, safeD, 0, isBatnas, waveAdj)) {
         isValidCurve = false;
         break;
       }
@@ -1677,7 +1944,7 @@ function applyOrganicInterpolation(pathCoords) {
       const num_inserts = Math.floor(dist_leg / 3.0);
       for (let ins = 1; ins <= num_inserts; ins++) {
         const frac = ins / (num_inserts + 1);
-        out.push([p1[0] + (p2[0]-p1[0])*frac, p1[1] + (p2[1]-p1[1])*frac]);
+        out.push([p1[0] + (p2[0] - p1[0]) * frac, p1[1] + (p2[1] - p1[1]) * frac]);
       }
     }
     out.push(p2);
@@ -1711,31 +1978,51 @@ function weatherEdgeFactor(ptA, ptB, wa, originPt) {
   return { mult: 1 + k * ((hs - warn) / Math.max(1e-6, avoid - warn)), blocked: false };
 }
 
-async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v, weatherAvoid = null) {
-  const dist_nm_total_log = geodesic_nm(cu, cv); 
+async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v, silentConsole = false, weatherAvoid = null) {
+  const dist_nm_total_log = geodesic_nm(cu, cv);
   const lat_step_abs = Math.abs(win.latStep);
   const lon_step_abs = Math.abs(win.lonStep);
+  const isCoarseOceanWin = Math.max(lat_step_abs, lon_step_abs) > 0.015;
+  // Rev.9.2.2: Aktifkan snapping sel laut navigabel juga saat BATNAS/GEBCO di-downsample (oceanMaxDim = 1600/900)
+  // agar titik sandar valid di teluk sempit tidak jatuh ke piksel darat/dangkal hasil downsample.
+  // NO-OP total jika piksel (r0, c0) sudah navigabel (<= baseSafeD).
+  const isDownsampledWin = isCoarseOceanWin || Math.max(lat_step_abs, lon_step_abs) > (isBatnas ? 0.0022 : 0.005);
 
-  console.log(`   --------------------------------------------------------`);
-  console.log(`   🚦 Memproses Rute: ${u} <--> ${v} (Jarak Lurus: ${dist_nm_total_log.toFixed(1)} NM)`);
+  const cuOcean = isDownsampledWin ? snapPointToNavigableOceanCell(cu, win, baseSafeD, 16) : cu;
+  const cvOcean = isDownsampledWin ? snapPointToNavigableOceanCell(cv, win, baseSafeD, 16) : cv;
+  const origWasSnapped = cuOcean[0] !== cu[0] || cuOcean[1] !== cu[1];
+  const destWasSnapped = cvOcean[0] !== cv[0] || cvOcean[1] !== cv[1];
+
+  if (!silentConsole) {
+    console.log(`   --------------------------------------------------------`);
+    console.log(`   🚦 Memproses Rute: ${u} <--> ${v} (Jarak Lurus: ${dist_nm_total_log.toFixed(1)} NM)`);
+  }
 
   let auto_waypoints = [];
-  
+  let attemptedMacro = false;
+
   // =========================================================================
   // STRICT MACRO SATELLITE (Aktif jika > 150 NM ATAU jika jalur lurus terhalang darat/pulau & > 25 NM)
   // =========================================================================
-  const directCorridorClear = fast_safe_corridor_numpy(cu, cv, win, baseSafeD, 3, isBatnas, waveAdj);
+  const directCorridorClear = fast_safe_corridor_numpy(cuOcean, cvOcean, win, baseSafeD, 3, isBatnas, waveAdj);
   if (dist_nm_total_log > 150.0 || (!directCorridorClear && dist_nm_total_log > 25.0)) {
-    const stride_r_base = Math.max(1, Math.trunc(0.025 / lat_step_abs));
-    const stride_c_base = Math.max(1, Math.trunc(0.025 / lon_step_abs));
-    const rA = Math.trunc(Math.max(0, Math.min(win.height-1, pyRound((cu[0] - win.latStart) / win.latStep))));
-    const cA = Math.trunc(Math.max(0, Math.min(win.width-1, pyRound((cu[1] - win.lonStart) / win.lonStep))));
-    const rB = Math.trunc(Math.max(0, Math.min(win.height-1, pyRound((cv[0] - win.latStart) / win.latStep))));
-    const cB = Math.trunc(Math.max(0, Math.min(win.width-1, pyRound((cv[1] - win.lonStart) / win.lonStep))));
+    attemptedMacro = true;
+    // Skala langkah adaptif agar Macro A* tetap di kisaran grid ~250-350 sel untuk rute Nusantara hingga lintas samudra
+    const targetMacroCells = 320;
+    const minStrideR = Math.max(1, Math.trunc(win.height / targetMacroCells));
+    const minStrideC = Math.max(1, Math.trunc(win.width / targetMacroCells));
+    const stride_r_base = Math.max(minStrideR, Math.trunc(0.025 / lat_step_abs));
+    const stride_c_base = Math.max(minStrideC, Math.trunc(0.025 / lon_step_abs));
+    const rA = Math.trunc(Math.max(0, Math.min(win.height - 1, pyRound((cuOcean[0] - win.latStart) / win.latStep))));
+    const cA = Math.trunc(Math.max(0, Math.min(win.width - 1, pyRound((cuOcean[1] - win.lonStart) / win.lonStep))));
+    const rB = Math.trunc(Math.max(0, Math.min(win.height - 1, pyRound((cvOcean[0] - win.latStart) / win.latStep))));
+    const cB = Math.trunc(Math.max(0, Math.min(win.width - 1, pyRound((cvOcean[1] - win.lonStart) / win.lonStep))));
 
-    // DYNAMIC ADAPTIVE MACRO: Coba dengan langkah raksasa (Gigi 5). Jika gagal (terjebak pesisir), turunkan gigi.
-    const gears = [1.0, 0.5, 0.25]; // 100%, 50%, 25% langkah
-    
+    // DYNAMIC ADAPTIVE MACRO: Coba langkah besar dulu; jika sempit, turunkan gigi dengan batas aman iterasi
+    const gears = isCoarseOceanWin ? [1.0, 0.5] : [1.0, 0.5, 0.25];
+    const MAX_MACRO_VISITED = isCoarseOceanWin ? 60000 : 80000;
+    let lastHeartbeatMs = Date.now();
+
     for (const gear of gears) {
       const stride_r = Math.max(1, Math.trunc(stride_r_base * gear));
       const stride_c = Math.max(1, Math.trunc(stride_c_base * gear));
@@ -1744,35 +2031,45 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
       const visited_macro = new Set();
       const came_from = new Map();
       const g_score = new Map();
-      
+
       const start_key = `${rA},${cA}`;
       queue_macro.push(0, 0, start_key, null);
       g_score.set(start_key, 0);
-      
+
       let found_target = null;
       let macroIter = 0;
-      
-      while(queue_macro.size) {
+
+      while (queue_macro.size) {
         if (++macroIter % 200 === 0) {
           await yieldToEventLoop();
+          if (Date.now() - lastHeartbeatMs >= 15000) {
+            lastHeartbeatMs = Date.now();
+            console.log(`[A* Macro Heartbeat] ${u} <-> ${v} (gear=${gear}, visited=${visited_macro.size})...`);
+            updateJobProgress({
+              detail: `Navigasi A* (${u} → ${v}): menelusuri koridor laut (visited ${visited_macro.size.toLocaleString('en-US')} sel)...`,
+            });
+          }
+        }
+        if (visited_macro.size >= MAX_MACRO_VISITED) {
+          break;
         }
         const { cost, item } = queue_macro.pop();
         if (visited_macro.has(item)) continue; visited_macro.add(item);
         const [r, c] = item.split(',').map(Number);
-  
+
         // Jika sudah dekat dengan tujuan sesuai toleransi langkah gigi ini
         if (Math.abs(r - rB) <= stride_r * 3 && Math.abs(c - cB) <= stride_c * 3) {
           found_target = item;
           break;
         }
-  
+
         const moves_16 = [
           [-stride_r, 0], [stride_r, 0], [0, -stride_c], [0, stride_c],
           [-stride_r, -stride_c], [-stride_r, stride_c], [stride_r, -stride_c], [stride_r, stride_c],
-          [-stride_r*2, -stride_c], [-stride_r*2, stride_c], [stride_r*2, -stride_c], [stride_r*2, stride_c],
-          [-stride_r, -stride_c*2], [-stride_r, stride_c*2], [stride_r, -stride_c*2], [stride_r, stride_c*2]
+          [-stride_r * 2, -stride_c], [-stride_r * 2, stride_c], [stride_r * 2, -stride_c], [stride_r * 2, stride_c],
+          [-stride_r, -stride_c * 2], [-stride_r, stride_c * 2], [stride_r, -stride_c * 2], [stride_r, stride_c * 2]
         ];
-        
+
         for (const [dr, dc] of moves_16) {
           const nr = r + dr, nc = c + dc;
           if (nr >= 0 && nr < win.height && nc >= 0 && nc < win.width) {
@@ -1781,16 +2078,16 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
               const elev_next = getElevationClean(win, nr, nc);
               const ptR = [win.latStart + r * win.latStep, win.lonStart + c * win.lonStep];
               const ptNr = [win.latStart + nr * win.latStep, win.lonStart + nc * win.lonStep];
-              
+
               // STRICT AUDIT: Cek koridor lurus wajib tembus tanpa nabrak
               if (elev_next <= baseSafeD && fast_safe_corridor_numpy(ptR, ptNr, win, baseSafeD, 0, isBatnas, waveAdj)) {
                 const penalty = 1.0;
-                const tentative_g = cost + (Math.sqrt(dr*dr + dc*dc) * penalty);
-                
+                const tentative_g = cost + (Math.sqrt(dr * dr + dc * dc) * penalty);
+
                 if (!g_score.has(next_key) || tentative_g < g_score.get(next_key)) {
                   came_from.set(next_key, item);
                   g_score.set(next_key, tentative_g);
-                  const heuristic = Math.sqrt((nr - rB)**2 + (nc - cB)**2);
+                  const heuristic = Math.sqrt((nr - rB) ** 2 + (nc - cB) ** 2);
                   queue_macro.push(tentative_g + heuristic, tentative_g, next_key, null);
                 }
               }
@@ -1798,7 +2095,7 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
           }
         }
       }
-      
+
       if (found_target) {
         let curr = found_target;
         const path = [];
@@ -1810,23 +2107,22 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
         path.push([rA, cA]);
         path.reverse();
         path.push([rB, cB]);
-        
+
         // 1. Ekstrak titik-titik padat dari jalur Makro
         const dense_step = Math.max(2, Math.trunc(0.1 / (stride_r * lat_step_abs)));
-        const dense_waypoints = [cu];
+        const dense_waypoints = [cuOcean];
         for (let i = dense_step; i < path.length - 1; i += dense_step) {
           dense_waypoints.push([win.latStart + path[i][0] * win.latStep, win.lonStart + path[i][1] * win.lonStep]);
         }
-        dense_waypoints.push(cv);
-        
+        dense_waypoints.push(cvOcean);
+
         // 2. TALI KARET (String Pulling): Hapus zig-zag dengan audit Sonar (Item 9: buffer_px = 3)
         const smoothed_waypoints = [dense_waypoints[0]];
         let curr_idx = 0;
-        
+
         while (curr_idx < dense_waypoints.length - 1) {
           let furthest = curr_idx + 1;
           for (let j = dense_waypoints.length - 1; j > curr_idx + 1; j--) {
-            // Sonar mengecek kedalaman rute lurus yang baru dengan ruang aman 3 piksel
             if (fast_safe_corridor_numpy(dense_waypoints[curr_idx], dense_waypoints[j], win, baseSafeD, 3, isBatnas, waveAdj)) {
               furthest = j;
               break;
@@ -1837,48 +2133,65 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
           }
           curr_idx = furthest;
         }
-        
-        smoothed_waypoints.shift(); // Buang 'cu' karena akan digabung di route_segments
+
+        smoothed_waypoints.shift(); // Buang cuOcean karena sudah menjadi titik awal
         auto_waypoints.push(...smoothed_waypoints);
-        
-        console.log(`      ✅ Satelit Makro (Gigi ${gear}x) + Tali Karet memangkas jalur jadi ${auto_waypoints.length} Titik Sudut!          `);
+
+        if (!silentConsole) console.log(`      ✅ Satelit Makro (Gigi ${gear}x) + Tali Karet memangkas jalur jadi ${auto_waypoints.length} Titik Sudut!          `);
         break;
       }
-      
-      // Jika berhasil menemukan titik transit (lolos ke samudera), tidak perlu turun gigi lagi!
+
       if (auto_waypoints.length > 0) break;
+    }
+
+    // FIX KRUSIAL: Jika rute jarak jauh (> 150 NM) atau blokade besar gagal ditembus Macro A*,
+    // jangan pernah jatuh ke Micro KDTree ribuan piksel pada garis lurus; kembalikan null agar pad peta segera diperbesar!
+    if (auto_waypoints.length === 0 && (dist_nm_total_log > 150.0 || dist_nm_total_log > 80.0)) {
+      if (!silentConsole) console.log(`      ⚠️ Macro A* tidak menemukan jalan pada kotak peta ini — meminta perluasan area (pad)...`);
+      return null;
     }
   }
 
-  const route_segments = [cu, ...auto_waypoints, cv];
+  const route_segments = [cuOcean, ...auto_waypoints, cvOcean];
   const full_organic_path = [];
 
   // =========================================================================
   // STRICT MICRO CAPSULE ROUTING
   // =========================================================================
   for (let seg_idx = 0; seg_idx < route_segments.length - 1; seg_idx++) {
-    const p_start = route_segments[seg_idx], p_end = route_segments[seg_idx+1];
+    const p_start = route_segments[seg_idx], p_end = route_segments[seg_idx + 1];
 
-    if (fast_safe_corridor_numpy(p_start, p_end, win, baseSafeD, 3, isBatnas, waveAdj)) {
+    if (fast_safe_corridor_numpy(p_start, p_end, win, baseSafeD, isCoarseOceanWin ? 1 : 3, isBatnas, waveAdj)) {
       if (full_organic_path.length === 0) full_organic_path.push(p_start, p_end);
       else full_organic_path.push(p_end);
       continue;
+    }
+
+    // Pada grid laut samudra coarse (antar-pulau sangat panjang / lintas benua), jangan jalankan Micro KDTree untuk segmen > 180 NM
+    const segDistNm = fast_nm_dist(p_start, p_end);
+    if (attemptedMacro && segDistNm > 180.0) {
+      if (isCoarseOceanWin && fast_safe_corridor_numpy(p_start, p_end, win, baseSafeD, 0, isBatnas, waveAdj)) {
+        if (full_organic_path.length === 0) full_organic_path.push(p_start, p_end);
+        else full_organic_path.push(p_end);
+        continue;
+      }
+      return null;
     }
 
     let success_micro = false, pad_iter = isBatnas ? 0.6 : 1.2, c_factor = 1;
     let segPath = [];
     let prevBounds = null;
 
-    while (pad_iter <= 15.0 && !success_micro) {
+    while (pad_iter <= 4.0 && !success_micro) {
       const min_lat_iter = Math.min(p_start[0], p_end[0]) - pad_iter, max_lat_iter = Math.max(p_start[0], p_end[0]) + pad_iter;
       const min_lon_iter = Math.min(p_start[1], p_end[1]) - pad_iter, max_lon_iter = Math.max(p_start[1], p_end[1]) + pad_iter;
-      
-      const idx1 = Math.trunc(Math.max(0, Math.min(win.height-1, pyRound((max_lat_iter - win.latStart) / win.latStep))));
-      const idx2 = Math.trunc(Math.max(0, Math.min(win.height-1, pyRound((min_lat_iter - win.latStart) / win.latStep))));
+
+      const idx1 = Math.trunc(Math.max(0, Math.min(win.height - 1, pyRound((max_lat_iter - win.latStart) / win.latStep))));
+      const idx2 = Math.trunc(Math.max(0, Math.min(win.height - 1, pyRound((min_lat_iter - win.latStart) / win.latStep))));
       const y_min_idx = Math.min(idx1, idx2), y_max_idx = Math.max(idx1, idx2);
-      
-      const idx3 = Math.trunc(Math.max(0, Math.min(win.width-1, pyRound((min_lon_iter - win.lonStart) / win.lonStep))));
-      const idx4 = Math.trunc(Math.max(0, Math.min(win.width-1, pyRound((max_lon_iter - win.lonStart) / win.lonStep))));
+
+      const idx3 = Math.trunc(Math.max(0, Math.min(win.width - 1, pyRound((min_lon_iter - win.lonStart) / win.lonStep))));
+      const idx4 = Math.trunc(Math.max(0, Math.min(win.width - 1, pyRound((max_lon_iter - win.lonStart) / win.lonStep))));
       const x_min_idx = Math.min(idx3, idx4), x_max_idx = Math.max(idx3, idx4);
 
       // Item 10: Hentikan perluasan kotak pencarian jika bounds tidak bertambah luas (menyentuh batas window)
@@ -1888,7 +2201,9 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
       }
       prevBounds = boundsKey;
 
-      const B_cells = 10 * c_factor;
+      const minBoxSpan = Math.max(y_max_idx - y_min_idx, x_max_idx - x_min_idx);
+      const minDynamicStep = Math.max(1, Math.ceil(minBoxSpan / 220));
+      const B_cells = Math.max(10 * c_factor, minDynamicStep);
       const final_coords = [];
       let biCount = 0;
 
@@ -1897,34 +2212,40 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
           await yieldToEventLoop();
         }
         for (let bj = x_min_idx; bj < x_max_idx; bj += B_cells) {
-          const r_end = Math.min(bi+B_cells, y_max_idx), c_end = Math.min(bj+B_cells, x_max_idx);
+          const r_end = Math.min(bi + B_cells, y_max_idx), c_end = Math.min(bj + B_cells, x_max_idx);
           let hasShallow = false;
-          
+
           outer_b: for (let r = bi; r < r_end; r++) {
-              for (let c = bj; c < c_end; c++) {
-                  if (getElevationClean(win, r, c) > baseSafeD) { hasShallow = true; break outer_b; } // Patokan Dangkal = baseSafeD
-              }
+            for (let c = bj; c < c_end; c++) {
+              if (getElevationClean(win, r, c) > baseSafeD) { hasShallow = true; break outer_b; } // Patokan Dangkal = baseSafeD
+            }
           }
-          
+
           if (hasShallow) {
-            for (let r = bi; r < r_end; r += c_factor) {
-              for (let c = bj; c < c_end; c += c_factor) {
-                if (getElevationClean(win, r, c) <= baseSafeD) final_coords.push([win.latStart+r*win.latStep, win.lonStart+c*win.lonStep]);
+            const subStep = Math.max(c_factor, Math.ceil((r_end - bi) / 5));
+            for (let r = bi; r < r_end; r += subStep) {
+              for (let c = bj; c < c_end; c += subStep) {
+                if (getElevationClean(win, r, c) <= baseSafeD) final_coords.push([win.latStart + r * win.latStep, win.lonStart + c * win.lonStep]);
               }
             }
           } else {
-            const r = Math.floor((bi+r_end)/2), c = Math.floor((bj+c_end)/2);
-            if (getElevationClean(win, r, c) <= baseSafeD) final_coords.push([win.latStart+r*win.latStep, win.lonStart+c*win.lonStep]);
+            const r = Math.floor((bi + r_end) / 2), c = Math.floor((bj + c_end) / 2);
+            if (getElevationClean(win, r, c) <= baseSafeD) final_coords.push([win.latStart + r * win.latStep, win.lonStart + c * win.lonStep]);
           }
         }
+      }
+      if (final_coords.length > 45000) {
+        pad_iter += 2.0;
+        c_factor += 2;
+        continue;
       }
 
       const haloRad = Math.max(25, c_factor * 6);
       for (const pt of [p_start, p_end]) {
-        const tr = Math.round((pt[0]-win.latStart)/win.latStep), tc = Math.round((pt[1]-win.lonStart)/win.lonStep);
-        for (let r = Math.max(0, tr-haloRad); r <= Math.min(win.height-1, tr+haloRad); r++) {
-          for (let c = Math.max(0, tc-haloRad); c <= Math.min(win.width-1, tc+haloRad); c++) {
-            if (getElevationClean(win, r, c) <= baseSafeD) final_coords.push([win.latStart+r*win.latStep, win.lonStart+c*win.lonStep]);
+        const tr = Math.round((pt[0] - win.latStart) / win.latStep), tc = Math.round((pt[1] - win.lonStart) / win.lonStep);
+        for (let r = Math.max(0, tr - haloRad); r <= Math.min(win.height - 1, tr + haloRad); r++) {
+          for (let c = Math.max(0, tc - haloRad); c <= Math.min(win.width - 1, tc + haloRad); c++) {
+            if (getElevationClean(win, r, c) <= baseSafeD) final_coords.push([win.latStart + r * win.latStep, win.lonStart + c * win.lonStep]);
           }
         }
       }
@@ -1945,10 +2266,10 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
           await yieldToEventLoop();
         }
         const pt = final_coords[i];
-        
-        const r = pyRound((pt[0]-win.latStart)/win.latStep), c = pyRound((pt[1]-win.lonStart)/win.lonStep);
+
+        const r = pyRound((pt[0] - win.latStart) / win.latStep), c = pyRound((pt[1] - win.lonStart) / win.lonStep);
         const key = `${r},${c}`;
-        
+
         if (seen.has(key)) {
           if (i === si) { G_nodes[nodeIdx] = pt; valid_nodes.push({ i: nodeIdx, danger: 1.0 }); realSi = nodeIdx; nodeIdx++; }
           else if (i === ei) { G_nodes[nodeIdx] = pt; valid_nodes.push({ i: nodeIdx, danger: 1.0 }); realEi = nodeIdx; nodeIdx++; }
@@ -1956,29 +2277,29 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
         }
         seen.add(key);
 
-        const r_up = Math.min(win.height-1, r+3), r_dn = Math.max(0, r-3);
-        const c_rt = Math.min(win.width-1, c+3), c_lf = Math.max(0, c-3);
-        
+        const r_up = Math.min(win.height - 1, r + 3), r_dn = Math.max(0, r - 3);
+        const c_rt = Math.min(win.width - 1, c + 3), c_lf = Math.max(0, c - 3);
+
         let danger = 1.0;
         let el = getElevationClean(win, r, c);
 
         // PENALTY SYSTEM
         if (el > baseSafeD) {
-            danger = 5.0; // Seharusnya tidak terjadi karena sudah di-filter baseSafeD
+          danger = 5.0; // Seharusnya tidak terjadi karena sudah di-filter baseSafeD
         } else {
-            outer_dang: for (let nr = r_dn; nr <= r_up; nr++) {
-                for (let nc = c_lf; nc <= c_rt; nc++) {
-                    if (getElevationClean(win, nr, nc) > baseSafeD) { 
-                        danger = 1.7; // Kapal menjauh dari dinding laut dangkal
-                        break outer_dang; 
-                    }
-                }
+          outer_dang: for (let nr = r_dn; nr <= r_up; nr++) {
+            for (let nc = c_lf; nc <= c_rt; nc++) {
+              if (getElevationClean(win, nr, nc) > baseSafeD) {
+                danger = 1.7; // Kapal menjauh dari dinding laut dangkal
+                break outer_dang;
+              }
             }
+          }
         }
-        
+
         G_nodes[nodeIdx] = pt;
         valid_nodes.push({ i: nodeIdx, danger });
-        
+
         if (i === si) realSi = nodeIdx;
         if (i === ei) realEi = nodeIdx;
         nodeIdx++;
@@ -1997,11 +2318,11 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
         const nA = valid_nodes[a];
         const [dists_deg, indices] = tree_grid.query(G_nodes[nA.i], 16, max_jump_deg);
         if (!G_edges.has(nA.i)) G_edges.set(nA.i, []);
-        
+
         for (let j = 0; j < indices.length; j++) {
           const nB = valid_nodes[indices[j]];
           if (nA.i >= nB.i) continue;
-          
+
           const ptA = G_nodes[nA.i], ptB = G_nodes[nB.i];
           const d_nm = fast_nm_dist(ptA, ptB);
           const penalty = Math.max(nA.danger, nB.danger);
@@ -2024,18 +2345,18 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
         if (!G_edges.has(vi)) G_edges.set(vi, []);
         const [dists, indices] = tree_grid.query(G_nodes[vi], 500, Infinity);
         let conn = 0;
-        
+
         for (let j = 0; j < indices.length; j++) {
           const nB = valid_nodes[indices[j]];
           if (vi === nB.i) continue;
-          
+
           const pt_A = G_nodes[vi], pt_B = G_nodes[nB.i];
 
           // STRICT AUDIT: Menghubungkan Terminal (Pusat ke Edge) dgn dynamic safeD
           if (fast_safe_corridor_numpy(pt_A, pt_B, win, baseSafeD, 1, isBatnas, waveAdj)) {
             const w = fast_nm_dist(pt_A, pt_B);
             let d_vi = 1.0;
-            for(let k=0; k<valid_nodes.length; k++) if(valid_nodes[k].i === vi) { d_vi = valid_nodes[k].danger; break; }
+            for (let k = 0; k < valid_nodes.length; k++) if (valid_nodes[k].i === vi) { d_vi = valid_nodes[k].danger; break; }
             const penalty = Math.max(d_vi, nB.danger);
             const ww = weatherAvoid ? w * penalty * wxEdge(pt_A, pt_B).mult : w * penalty;
             G_edges.get(vi).push({ ni: nB.i, w: ww });
@@ -2044,14 +2365,14 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
             if (++conn >= 15) break;
           }
         }
-        
+
         if (conn === 0) {
           for (let j = 0; j < indices.length; j++) {
             const nB = valid_nodes[indices[j]];
             if (vi === nB.i) continue;
-            
+
             if (G_edges.has(nB.i) && G_edges.get(nB.i).length >= 1) {
-               const pt_A = G_nodes[vi], pt_B = G_nodes[nB.i];
+              const pt_A = G_nodes[vi], pt_B = G_nodes[nB.i];
 
                if (fast_safe_corridor_numpy(pt_A, pt_B, win, baseSafeD, 0, isBatnas, waveAdj)) {
                    const w = fast_nm_dist(pt_A, pt_B);
@@ -2070,19 +2391,19 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
       }
 
       const heuristic_dist = (n1_pt, n2_pt) => fast_nm_dist(n1_pt, n2_pt);
-      const raw_path = await live_astar_path(G_nodes, G_edges, realSi, realEi, heuristic_dist);
+      const raw_path = await live_astar_path(G_nodes, G_edges, realSi, realEi, heuristic_dist, silentConsole);
 
       if (raw_path) {
         segPath = raw_path.map(idx => G_nodes[idx]);
         success_micro = true;
       } else {
-        pad_iter += 2.0; 
-        c_factor += 1; 
+        pad_iter += 2.0;
+        c_factor += 1;
       }
     }
 
     if (!success_micro) {
-      console.log(`      ❌ SEGMEN GAGAL (KANDAS MUTLAK): Terhalang perairan dangkal yang tidak dapat ditembus pada syarat baseSafeD=${baseSafeD.toFixed(1)}m.`);
+      if (!silentConsole) console.log(`      ❌ SEGMEN GAGAL (KANDAS MUTLAK): Terhalang perairan dangkal yang tidak dapat ditembus pada syarat baseSafeD=${baseSafeD.toFixed(1)}m.`);
       return null; // Return null akan otomatis menggagalkan rute secara jujur (berth terjebak total)
     }
 
@@ -2113,10 +2434,16 @@ async function run_spatial_core(cu, cv, baseSafeD, waveAdj, win, isBatnas, u, v,
   // Inject win dan safeD ke Bezier agar sudut lengkungan tervalidasi (dynamic depth)
   const with_bezier = applyBezierManeuvers(global_smoothed, win, baseSafeD, isBatnas, waveAdj);
   const final_wp = applyOrganicInterpolation(with_bezier);
+  if (origWasSnapped && final_wp.length > 0 && (final_wp[0][0] !== cu[0] || final_wp[0][1] !== cu[1])) {
+    final_wp.unshift(cu);
+  }
+  if (destWasSnapped && final_wp.length > 0 && (final_wp[final_wp.length - 1][0] !== cv[0] || final_wp[final_wp.length - 1][1] !== cv[1])) {
+    final_wp.push(cv);
+  }
 
   let dist = 0;
-  for (let i = 0; i < final_wp.length - 1; i++) dist += fast_nm_dist(final_wp[i], final_wp[i+1]);
-  console.log(`      ✅ RUTE DITEMUKAN | Jarak Laut Aktual (Telah Diluruskan): ${dist.toFixed(1)} NM | Waypoint Akhir: ${final_wp.length}          `);
+  for (let i = 0; i < final_wp.length - 1; i++) dist += fast_nm_dist(final_wp[i], final_wp[i + 1]);
+  if (!silentConsole) console.log(`      ✅ RUTE DITEMUKAN | Jarak Laut Aktual (Telah Diluruskan): ${dist.toFixed(1)} NM | Waypoint Akhir: ${final_wp.length}          `);
   return { waypoints: final_wp, distanceNm: dist };
 }
 
@@ -2155,6 +2482,7 @@ function makeRouteMemoryCacheKey(routeKey, origName, destName, vesselDraft, opti
   const btI = String(options.bottomTypeInner || 'mud').toLowerCase();
   const btO = String(options.bottomTypeOuter || 'mud').toLowerCase();
   const swEn = options.siteWeatherEnabled !== false ? 1 : 0;
+  const ohs = swEn === 0 ? resolveOuterChannelHs(options).toFixed(2) : 'auto';
   const wEn = options.weatherEnabled ? 1 : 0;
   const th = options.timeHorizon
     ? `${options.timeHorizon.startDate || ''}:${options.timeHorizon.endDate || ''}`
@@ -2162,7 +2490,7 @@ function makeRouteMemoryCacheKey(routeKey, origName, destName, vesselDraft, opti
   const ay = options.analysisYear || 2026;
   const wv = Number(options.waveHeight || 0).toFixed(2);
   const wzMax = Number(extractMaxWave(options.weatherCacheByZone) || 0).toFixed(2);
-  return `${routeKey}|${origName}->${destName}|d=${vesselDraft}|v=${spd}|${btI}|${btO}|sw=${swEn}|w=${wEn}|th=${th}|y=${ay}|wh=${wv}|wz=${wzMax}`;
+  return `${routeKey}|${origName}->${destName}|d=${vesselDraft}|v=${spd}|${btI}|${btO}|sw=${swEn}|ohs=${ohs}|w=${wEn}|th=${th}|y=${ay}|wh=${wv}|wz=${wzMax}`;
 }
 
 function clearRouteMemoryCache() {
@@ -2197,12 +2525,25 @@ function isKnownDeadRoute(origName, destName, draft, speedBand, extra = {}) {
 
 async function computeRoute(origin, destination, options = {}) {
   if (!options.draft || isNaN(parseFloat(options.draft))) {
-     throw new Error(`[A* Engine Stop] Proses rute spasial ditolak. Parameter 'draft' kapal WAJIB diinput!`);
+    throw new Error(`[A* Engine Stop] Proses rute spasial ditolak. Parameter 'draft' kapal WAJIB diinput!`);
   }
+  const quietLog = Boolean(options.silentConsole);
   const vesselDraft = parseFloat(options.draft);
   const origName = origin.name || `${origin.lat},${origin.lon}`;
   const destName = destination.name || `${destination.lat},${destination.lon}`;
+
+  if (options.bathyEngine === 'batnas') {
+    const outOrig = !isWithinBatnasBounds(origin.lat, origin.lon);
+    const outDest = !isWithinBatnasBounds(destination.lat, destination.lon);
+    if (outOrig || outDest) {
+      const badName = outOrig ? origName : destName;
+      throw new Error(
+        `[BATNAS Out of Bounds] Lokasi "${badName}" berada di luar cakupan peta BATNAS (${BATNAS_BOUNDS.minLon}°E–${BATNAS_BOUNDS.maxLon}°E, ${BATNAS_BOUNDS.minLat}°S–${BATNAS_BOUNDS.maxLat}°N). Harap ganti opsi Batimetri ke GEBCO (Global).`
+      );
+    }
+  }
   const speedBand = getPiancSpeedBand(options.speedKts || options.speed);
+  const userOuterHs = resolveOuterChannelHs(options);
   const keyExtra = {
     bathyEngine: options.bathyEngine,
     maxJettyM: options.maxJettyM,
@@ -2211,6 +2552,8 @@ async function computeRoute(origin, destination, options = {}) {
     jettyCostPerM: options.jettyCostPerM,
     bottomTypeInner: options.bottomTypeInner,
     bottomTypeOuter: options.bottomTypeOuter,
+    siteWeatherEnabled: options.siteWeatherEnabled !== false,
+    outerChannelHs: userOuterHs,
     speedBand,
   };
   // Run dengan jendela cuaca 3-jam (Layer 2/3) memakai kunci cache terpisah dari Layer 1 (tanpa jendela cuaca).
@@ -2236,7 +2579,7 @@ async function computeRoute(origin, destination, options = {}) {
   if (!options.forceRecompute && !bypassCache && !wxSuffix) {
     const knownDead = isKnownDeadRoute(origName, destName, vesselDraft, speedBand, keyExtra);
     if (knownDead) {
-      console.log(`      ⏭️ [Skip Rute Buntu] ${origName} ↔ ${destName} (Draft ${vesselDraft}m ≥ ${knownDead.draft}m yang sudah buntu total).`);
+      if (!quietLog) console.log(`      ⏭️ [Skip Rute Buntu] ${origName} ↔ ${destName} (Draft ${vesselDraft}m ≥ ${knownDead.draft}m yang sudah buntu total).`);
       return { waypoints: [], distanceNm: -1.0, minDepth: 0, maxDepth: 0, safeDepth: 0, status: 'Buntu', fromCache: true };
     }
   }
@@ -2244,14 +2587,17 @@ async function computeRoute(origin, destination, options = {}) {
   // Helper lokal untuk menyusun payload hasil dari cachedRoute (searah atau terbalik)
   const buildFromCachedRecord = (rec, isReversed) => {
     const vesselSpeed = options.speedKts || options.speed || 12;
-    const maxWave = extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0;
+    const anyInSeaWx = isWithinSeaWeatherBounds(origin.lat, origin.lon) || isWithinSeaWeatherBounds(destination.lat, destination.lon);
+    const maxWave = anyInSeaWx ? (extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0) : 0;
     const ihoZones = Array.isArray(rec.weatherZones) ? rec.weatherZones : [];
     const isTraversingOpenSea = ihoZones.length > 0 || maxWave > 1.0;
+    const isSiteWxOff = options.siteWeatherEnabled === false;
     const pianc = calculatePiancUKC({
       draft: vesselDraft,
       speedKts: vesselSpeed,
-      hs: isTraversingOpenSea ? (maxWave > 0 ? maxWave : 1.5) : Math.min(1.0, maxWave || 0.5),
+      hs: isSiteWxOff ? userOuterHs : (isTraversingOpenSea ? (maxWave > 0 ? maxWave : userOuterHs) : Math.min(1.0, maxWave || 0.5)),
       isAtBerth: false,
+      isOuterChannel: isSiteWxOff || isTraversingOpenSea,
       bottomTypeInner: options.bottomTypeInner,
       bottomTypeOuter: options.bottomTypeOuter,
     });
@@ -2263,6 +2609,7 @@ async function computeRoute(origin, destination, options = {}) {
       bottomTypeInner: options.bottomTypeInner,
       bottomTypeOuter: options.bottomTypeOuter,
       siteWeatherEnabled: options.siteWeatherEnabled !== false,
+      outerChannelHs: userOuterHs,
       weatherEnabled: Boolean(options.weatherEnabled),
       timeHorizon: options.timeHorizon,
       analysisYear: options.analysisYear,
@@ -2307,11 +2654,11 @@ async function computeRoute(origin, destination, options = {}) {
           return { waypoints: [], distanceNm: -1.0, minDepth: 0, maxDepth: 0, safeDepth: 0, status: 'Buntu', fromCache: true };
         }
         if (matchedFwd && Array.isArray(matchedFwd.waypoints) && matchedFwd.waypoints.length > 0) {
-          console.log(`      ⚡ CACHE DITEMUKAN | Memuat Rute: ${origName} <--> ${destName} (${speedBand}, d=${vesselDraft}m) dalam 0.0s`);
+          if (!quietLog) console.log(`      ⚡ CACHE DITEMUKAN | Memuat Rute: ${origName} <--> ${destName} (${speedBand}, d=${vesselDraft}m) dalam 0.0s`);
           return buildFromCachedRecord(matchedFwd, false);
         }
         if (matchedRev && Array.isArray(matchedRev.waypoints) && matchedRev.waypoints.length > 0) {
-          console.log(`      ⚡ CACHE DITEMUKAN (Rute Simetris Dibalik) | Memuat: ${origName} <--> ${destName} (${speedBand}, d=${vesselDraft}m) dalam 0.0s`);
+          if (!quietLog) console.log(`      ⚡ CACHE DITEMUKAN (Rute Simetris Dibalik) | Memuat: ${origName} <--> ${destName} (${speedBand}, d=${vesselDraft}m) dalam 0.0s`);
           return buildFromCachedRecord(matchedRev, true);
         }
       }
@@ -2324,8 +2671,13 @@ async function computeRoute(origin, destination, options = {}) {
   _def.catch(() => {}); // Prevent unhandled promise rejection crash
   if (!options.forceRecompute && !bypassCache) _pendingRoutes.set(key, _def);
   try {
+    const routeCalcStartMs = Date.now();
     const vesselSpeed = options.speedKts || options.speed || 12;
-    const maxWave = extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0;
+    if (quietLog) {
+      console.log(`[SpatialRoute] 🚢 Hitung rute baru: ${origName} -> ${destName} (${(options.bathyEngine || 'gebco').toUpperCase()}, draft ${vesselDraft}m)...`);
+    }
+    const anyInSeaWx = isWithinSeaWeatherBounds(origin.lat, origin.lon) || isWithinSeaWeatherBounds(destination.lat, destination.lon);
+    const maxWave = anyInSeaWx ? (extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0) : 0;
 
     // Kalkulasi Standar PIANC (Option 1: Batas Atas Murni) dengan Jenis Dasar Alur (Table 2.2)
     const shelteredPianc = calculatePiancUKC({
@@ -2339,8 +2691,9 @@ async function computeRoute(origin, destination, options = {}) {
     const openSeaPianc = calculatePiancUKC({
       draft: vesselDraft,
       speedKts: vesselSpeed,
-      hs: maxWave > 1.0 ? maxWave : 1.5,
+      hs: options.siteWeatherEnabled === false ? userOuterHs : (maxWave > 1.0 ? maxWave : userOuterHs),
       isAtBerth: false,
+      isOuterChannel: true,
       bottomTypeInner: options.bottomTypeInner,
       bottomTypeOuter: options.bottomTypeOuter,
     });
@@ -2356,51 +2709,177 @@ async function computeRoute(origin, destination, options = {}) {
     const waveAdj = Math.max(0, Math.abs(openSafeD) - Math.abs(baseSafeD));
     const berthSafeD = berthPianc.safeDepth;
 
-    console.log(`\n🕸️ MERAKIT JARINGAN NAVIGASI (STANDAR PIANC DYNAMIC DEPTH & UKC)...`);
-    console.log(`   ⚓ DRAFT KAPAL: ${vesselDraft.toFixed(2)}m | KECEPATAN: ${vesselSpeed.toFixed(1)} kn`);
-    console.log(`   🏷️  PIANC Titik Sandar : safeD=${berthSafeD.toFixed(2)}m (UKC ${berthPianc.ukcPercent}%, ${berthPianc.ukcMeters.toFixed(2)}m)`);
-    console.log(`   🏷️  PIANC Rute Terlindung: safeD=${baseSafeD.toFixed(2)}m (UKC ${shelteredPianc.ukcPercent}%, ratio ${shelteredPianc.ratio.toFixed(2)}x)`);
-    console.log(`   🏷️  PIANC Rute Terbuka   : safeD=${openSafeD.toFixed(2)}m (UKC ${openSeaPianc.ukcPercent}%, ratio ${openSeaPianc.ratio.toFixed(2)}x)`);
-    console.log(`   📐 PANJANG KAPAL (LPP) MAKSIMAL: ${MAX_LPP.toFixed(1)}m`);
-    console.log(`\n   🏗️  MENGKALKULASI AKSES PESISIR (DARAT -> PANTAI -> JETTY/KERUK)...`);
-    console.log(`      (berthSafeD=${berthSafeD.toFixed(2)}m; shelteredSafeD=${baseSafeD.toFixed(2)}m; openSeaSafeD=${openSafeD.toFixed(2)}m)`);
+    if (!quietLog) {
+      console.log(`\n🕸️ MERAKIT JARINGAN NAVIGASI (STANDAR PIANC DYNAMIC DEPTH & UKC)...`);
+      console.log(`   ⚓ DRAFT KAPAL: ${vesselDraft.toFixed(2)}m | KECEPATAN: ${vesselSpeed.toFixed(1)} kn`);
+      console.log(`   🏷️  PIANC Titik Sandar : safeD=${berthSafeD.toFixed(2)}m (UKC ${berthPianc.ukcPercent}%, ${berthPianc.ukcMeters.toFixed(2)}m)`);
+      console.log(`   🏷️  PIANC Rute Terlindung: safeD=${baseSafeD.toFixed(2)}m (UKC ${shelteredPianc.ukcPercent}%, ratio ${shelteredPianc.ratio.toFixed(2)}x)`);
+      console.log(`   🏷️  PIANC Rute Terbuka   : safeD=${openSafeD.toFixed(2)}m (UKC ${openSeaPianc.ukcPercent}%, ratio ${openSeaPianc.ratio.toFixed(2)}x)`);
+      console.log(`   📐 PANJANG KAPAL (LPP) MAKSIMAL: ${MAX_LPP.toFixed(1)}m`);
+      console.log(`\n   🏗️  MENGKALKULASI AKSES PESISIR (DARAT -> PANTAI -> JETTY/KERUK)...`);
+      console.log(`      (berthSafeD=${berthSafeD.toFixed(2)}m; shelteredSafeD=${baseSafeD.toFixed(2)}m; openSeaSafeD=${openSafeD.toFixed(2)}m)`);
+    }
 
-    // 🌟 BOUNDING BOX DINAMIS (INCREMENTAL SEARCH) 🌟
-    // Item 11: GEBCO dapat memperluas pencarian hingga 3.0 derajat
-    let pad = options.bathyEngine === 'batnas' ? 0.5 : 1.0; 
-    let maxPad = 3.0;
-    const padStep = options.bathyEngine === 'batnas' ? 0.5 : 1.0;
-    
+    // Hitung akses pesisir Origin & Dest SEKALI saja pada tile lokal 0.5 deg beresolusi penuh
+    const maxJettyM = options.maxJettyM || 0;
+    const berthOpts = {
+      landCostPerM: options.landCostPerM,
+      jettyCostPerM: options.jettyCostPerM,
+      clearancePx: options.clearancePx,
+      silentConsole: quietLog,
+    };
+
+    const loadLocalCoastalWin = async (ptLat, ptLon) => {
+      const cPad = 0.5;
+      const w = options.bathyEngine === 'batnas'
+        ? await getBatnas(ptLat - cPad, ptLat + cPad, ptLon - cPad, ptLon + cPad)
+        : await getGebco(ptLat - cPad, ptLat + cPad, ptLon - cPad, ptLon + cPad);
+      if (w) {
+        for (let i = 0; i < w.data.length; i++) {
+          if (w.data[i] > 8000 || w.data[i] < -11000 || isNaN(w.data[i])) w.data[i] = 9999;
+        }
+      }
+      return w;
+    };
+
+    const dedicatedOrig = getDedicatedTerminalJetty(origin.name);
+    let bOrig = null;
+    let bDest = null;
+    const localOrigWin = await loadLocalCoastalWin(origin.lat, origin.lon);
+    if (!localOrigWin && !dedicatedOrig) {
+      throw new Error(`Data bathymetri pesisir gagal dimuat untuk origin ${origName}.`);
+    }
+    if (dedicatedOrig) {
+      bOrig = {
+        locationName: origin.name,
+        origLat: origin.lat,
+        origLon: origin.lon,
+        shoreLat: origin.lat,
+        shoreLon: origin.lon,
+        berthLat: dedicatedOrig.berthLat,
+        berthLon: dedicatedOrig.berthLon,
+        landKm: 0,
+        jettyM: 0,
+        berthDepth: dedicatedOrig.berthDepth,
+        safeDepth: parseFloat(berthSafeD.toFixed(3)),
+        status: 'Aman',
+        engineUsed: 'dedicated_terminal_master',
+        accessReduced: false,
+        maxJettyExceeded: false,
+        pianc: berthPianc,
+      };
+    } else {
+      bOrig = await calculate_access_and_jetty(origin.name || 'Origin', [origin.lat, origin.lon], localOrigWin, options.weatherCacheByZone, berthSafeD, maxJettyM, berthOpts, waveAdj, baseSafeD);
+    }
+
+    const dedicatedDest = getDedicatedTerminalJetty(destination.name);
+    const localDestWin = await loadLocalCoastalWin(destination.lat, destination.lon);
+    if (!localDestWin && !dedicatedDest) {
+      throw new Error(`Data bathymetri pesisir gagal dimuat untuk destination ${destName}.`);
+    }
+    if (dedicatedDest) {
+      bDest = {
+        locationName: destination.name,
+        origLat: destination.lat,
+        origLon: destination.lon,
+        shoreLat: destination.lat,
+        shoreLon: destination.lon,
+        berthLat: dedicatedDest.berthLat,
+        berthLon: dedicatedDest.berthLon,
+        landKm: 0,
+        jettyM: 0,
+        berthDepth: dedicatedDest.berthDepth,
+        safeDepth: parseFloat(berthSafeD.toFixed(3)),
+        status: 'Aman',
+        engineUsed: 'dedicated_terminal_master',
+        accessReduced: false,
+        maxJettyExceeded: false,
+        pianc: berthPianc,
+      };
+    } else {
+      bDest = await calculate_access_and_jetty(destination.name || 'Dest', [destination.lat, destination.lon], localDestWin, options.weatherCacheByZone, berthSafeD, maxJettyM, berthOpts, waveAdj, baseSafeD);
+    }
+
+    let origHandover = null;
+    if (dedicatedOrig && localOrigWin) {
+      origHandover = findNearestSafeSeaPoint(bOrig.berthLat, bOrig.berthLon, localOrigWin, baseSafeD, dedicatedOrig.key);
+    }
+    let destHandover = null;
+    if (dedicatedDest && localDestWin) {
+      destHandover = findNearestSafeSeaPoint(bDest.berthLat, bDest.berthLon, localDestWin, baseSafeD, dedicatedDest.key);
+    }
+
+    const startPtRaw = (origHandover && !origHandover.isDirect)
+      ? [origHandover.lat, origHandover.lon]
+      : [bOrig.berthLat, bOrig.berthLon];
+
+    const endPtReal = (destHandover && !destHandover.isDirect)
+      ? [destHandover.lat, destHandover.lon]
+      : [bDest.berthLat, bDest.berthLon];
+
+    // Unwrap bujur tujuan terhadap origin agar rute lintas Pasifik (±180°, mis. Indo <-> Amerika) memilih busur terpendek kontinu
+    const useWrappedGlobal = options.bathyEngine !== 'batnas';
+    const endLonOcean = useWrappedGlobal ? unwrapLonNear(startPtRaw[1], endPtReal[1]) : endPtReal[1];
+    const endPtOcean = [endPtReal[0], endLonOcean];
+
+    const straightNmApprox = fast_nm_dist(startPtRaw, endPtOcean);
+    const spanLatDeg = Math.abs(endPtOcean[0] - startPtRaw[0]);
+    const spanLonDeg = Math.abs(endPtOcean[1] - startPtRaw[1]);
+
+    // 🌟 BOUNDING BOX ADAPTIF (Menghindari terjebak pad 0.5° pada rute lintas Papua / antar-benua) 🌟
+    let pad = options.bathyEngine === 'batnas' ? 0.5 : 1.0;
+    let padStep = options.bathyEngine === 'batnas' ? 0.5 : 1.0;
+    let maxPad = options.bathyEngine === 'batnas' ? 4.0 : 10.0;
+    if (straightNmApprox >= 2500 || spanLonDeg >= 40) {
+      pad = 6.0;
+      padStep = 6.0;
+      maxPad = 24.0;
+    } else if (straightNmApprox >= 750 || spanLonDeg >= 10 || spanLatDeg >= 8) {
+      pad = 4.0;
+      padStep = 4.0;
+      maxPad = options.bathyEngine === 'batnas' ? 8.0 : 16.0;
+    }
+
     let routeResult = null;
-    let bOrig = null, bDest = null;
     let win = null;
+    let padAttempt = 0;
 
     while (pad <= maxPad) {
+      padAttempt += 1;
+      if (!quietLog) {
+        console.log(`\n   🔍 MENDOWNLOAD PETA LAUT DENGAN RADIUS (PAD): ${pad.toFixed(1)} derajat...`);
+      } else if (padAttempt > 1) {
+        console.log(`[SpatialRoute] 🔍 Perluas area (${origName} -> ${destName}, pad=${pad.toFixed(1)}°)...`);
+      }
+      updateJobProgress({
+        detail: `Membaca peta batimetri ${(options.bathyEngine || 'gebco').toUpperCase()} (${origName} → ${destName}, pad=${pad.toFixed(1)}°)...`,
+      });
+
+      const lats = [origin.lat, destination.lat, startPtRaw[0], endPtOcean[0]];
+      const lons = [
+        origin.lon,
+        useWrappedGlobal ? unwrapLonNear(startPtRaw[1], destination.lon) : destination.lon,
+        startPtRaw[1],
+        endPtOcean[1],
+      ];
+      let minLatSearch = Math.max(-89.9, Math.min(...lats) - pad);
+      let maxLatSearch = Math.min(89.9, Math.max(...lats) + pad);
+      let minLonSearch = Math.min(...lons) - pad;
+      let maxLonSearch = Math.max(...lons) + pad;
+
       if (options.bathyEngine === 'batnas') {
-        console.log(`\n   🔍 MENDOWNLOAD PETA DENGAN RADIUS (PAD): ${pad.toFixed(1)} derajat...`);
+        minLatSearch = Math.max(BATNAS_BOUNDS.minLat, minLatSearch);
+        maxLatSearch = Math.min(BATNAS_BOUNDS.maxLat, maxLatSearch);
+        minLonSearch = Math.max(BATNAS_BOUNDS.minLon, minLonSearch);
+        maxLonSearch = Math.min(BATNAS_BOUNDS.maxLon, maxLonSearch);
       }
-      
-      // Kumpulkan titik origin dan destination untuk radius download peta
-      const lats = [origin.lat, destination.lat];
-      const lons = [origin.lon, destination.lon];
-      const dOrigInit = getDedicatedTerminalJetty(origin.name);
-      if (dOrigInit) {
-        lats.push(dOrigInit.berthLat);
-        lons.push(dOrigInit.berthLon);
-      }
-      const dDestInit = getDedicatedTerminalJetty(destination.name);
-      if (dDestInit) {
-        lats.push(dDestInit.berthLat);
-        lons.push(dDestInit.berthLon);
-      }
-      const minLatSearch = Math.min(...lats) - pad;
-      const maxLatSearch = Math.max(...lats) + pad;
-      const minLonSearch = Math.min(...lons) - pad;
-      const maxLonSearch = Math.max(...lons) + pad;
+
+      const boxSpanMax = Math.max(maxLatSearch - minLatSearch, maxLonSearch - minLonSearch);
+      const oceanMaxDim = boxSpanMax > 30 ? 900 : (boxSpanMax > 8 ? 1600 : 0);
 
       win = options.bathyEngine === 'batnas'
-        ? await getBatnas(minLatSearch, maxLatSearch, minLonSearch, maxLonSearch)
-        : await getGebco(minLatSearch, maxLatSearch, minLonSearch, maxLonSearch);
+        ? await getBatnas(minLatSearch, maxLatSearch, minLonSearch, maxLonSearch, oceanMaxDim ? { maxDim: oceanMaxDim } : {})
+        : await getGebco(minLatSearch, maxLatSearch, minLonSearch, maxLonSearch, oceanMaxDim ? { maxDim: oceanMaxDim } : {});
 
       if (!win) throw new Error(`Data bathymetri gagal dimuat untuk rute ini.`);
 
@@ -2410,117 +2889,117 @@ async function computeRoute(origin, destination, options = {}) {
         }
       }
 
-      const maxJettyM = options.maxJettyM || 0;
-      const berthOpts = {
-        landCostPerM: options.landCostPerM,
-        jettyCostPerM: options.jettyCostPerM,
-        clearancePx: options.clearancePx,
-      };
-
-      const dedicatedOrig = getDedicatedTerminalJetty(origin.name);
-      if (dedicatedOrig) {
-        bOrig = {
-          locationName: origin.name,
-          origLat: origin.lat,
-          origLon: origin.lon,
-          shoreLat: origin.lat,
-          shoreLon: origin.lon,
-          berthLat: dedicatedOrig.berthLat,
-          berthLon: dedicatedOrig.berthLon,
-          landKm: 0,
-          jettyM: 0,
-          berthDepth: dedicatedOrig.berthDepth,
-          safeDepth: parseFloat(berthSafeD.toFixed(3)),
-          status: 'Aman',
-          engineUsed: 'dedicated_terminal_master',
-          accessReduced: false,
-          maxJettyExceeded: false,
-          pianc: berthPianc,
-        };
-      } else {
-        bOrig = await calculate_access_and_jetty(origin.name || 'Origin', [origin.lat, origin.lon], win, options.weatherCacheByZone, berthSafeD, maxJettyM, berthOpts, waveAdj, baseSafeD);
-      }
-
-      const dedicatedDest = getDedicatedTerminalJetty(destination.name);
-      if (dedicatedDest) {
-        bDest = {
-          locationName: destination.name,
-          origLat: destination.lat,
-          origLon: destination.lon,
-          shoreLat: destination.lat,
-          shoreLon: destination.lon,
-          berthLat: dedicatedDest.berthLat,
-          berthLon: dedicatedDest.berthLon,
-          landKm: 0,
-          jettyM: 0,
-          berthDepth: dedicatedDest.berthDepth,
-          safeDepth: parseFloat(berthSafeD.toFixed(3)),
-          status: 'Aman',
-          engineUsed: 'dedicated_terminal_master',
-          accessReduced: false,
-          maxJettyExceeded: false,
-          pianc: berthPianc,
-        };
-      } else {
-        bDest = await calculate_access_and_jetty(destination.name || 'Dest', [destination.lat, destination.lon], win, options.weatherCacheByZone, berthSafeD, maxJettyM, berthOpts, waveAdj, baseSafeD);
-      }
-
-      // ── SCANNING DINAMIS PERAIRAN AMAN TERDEKAT MENUJU LAUT LEPAS ──
-      // Tidak menggunakan patokan manual (hardcoded fairwayExit).
-      // Memindai perairan murni air terdekat yang memenuhi syarat kedalaman navigasi.
-      let origHandover = null;
-      if (dedicatedOrig) {
-        origHandover = findNearestSafeSeaPoint(bOrig.berthLat, bOrig.berthLon, win, baseSafeD, dedicatedOrig.key);
-      }
-      let destHandover = null;
-      if (dedicatedDest) {
-        destHandover = findNearestSafeSeaPoint(bDest.berthLat, bDest.berthLon, win, baseSafeD, dedicatedDest.key);
-      }
-
-      const startPt = (origHandover && !origHandover.isDirect)
-        ? [origHandover.lat, origHandover.lon]
-        : [bOrig.berthLat, bOrig.berthLon];
-
-      const endPt = (destHandover && !destHandover.isDirect)
-        ? [destHandover.lat, destHandover.lon]
-        : [bDest.berthLat, bDest.berthLon];
-
-      console.log(`\n   🗺️ MEMULAI KALKULASI RUTE (SMART A-STAR ENGINE)...\n`);
-      routeResult = await run_spatial_core(startPt, endPt, baseSafeD, waveAdj, win, options.bathyEngine === 'batnas', origin.name || 'Origin', destination.name || 'Dest', options.weatherAvoid || null);
+      if (!quietLog) console.log(`\n   🗺️ MEMULAI KALKULASI RUTE (SMART A-STAR ENGINE)...\n`);
+      updateJobProgress({
+        detail: `Menghitung jalur laut aman A* (${origName} → ${destName}, draft ${vesselDraft}m)...`,
+      });
+      routeResult = await run_spatial_core(startPtRaw, endPtOcean, baseSafeD, waveAdj, win, options.bathyEngine === 'batnas', origin.name || 'Origin', destination.name || 'Dest', quietLog, options.weatherAvoid || null);
 
       if (routeResult && routeResult.waypoints.length >= 2) {
-          // Hubungkan segmen hasil scanning dinamis dari dermaga ke titik awal rute laut lepas
+        // Hubungkan segmen hasil scanning dinamis dari dermaga ke titik awal rute laut lepas
+        if (origHandover && !origHandover.isDirect) {
+          const scanDist = origHandover.distNm;
+          const origPrepend = [[bOrig.berthLat, bOrig.berthLon], ...(origHandover.channelWaypoints || [])];
+          routeResult.waypoints.unshift(...origPrepend);
+          routeResult.distanceNm += scanDist;
+          if (!quietLog) console.log(`      ⚓ [Dynamic Scanning] Menghubungkan Dermaga [${dedicatedOrig.terminalName}] ke Perairan Aman Terdekat: [${origHandover.lat.toFixed(4)}, ${origHandover.lon.toFixed(4)}] (Kedalaman: ${origHandover.elev}m, +${scanDist.toFixed(2)} NM)`);
+        }
+        if (destHandover && !destHandover.isDirect) {
+          const scanDist = destHandover.distNm;
+          const bDestLonOcean = useWrappedGlobal ? unwrapLonNear(endPtOcean[1], bDest.berthLon) : bDest.berthLon;
+          const destChannel = Array.isArray(destHandover.channelWaypoints)
+            ? [...destHandover.channelWaypoints].reverse().map(([clat, clon]) => [
+                clat,
+                useWrappedGlobal ? unwrapLonNear(endPtOcean[1], clon) : clon,
+              ])
+            : [];
+          routeResult.waypoints.push(...destChannel, [bDest.berthLat, bDestLonOcean]);
+          routeResult.distanceNm += scanDist;
+          if (!quietLog) console.log(`      ⚓ [Dynamic Scanning] Menghubungkan Perairan Aman ke Dermaga [${dedicatedDest.terminalName}]: [${destHandover.lat.toFixed(4)}, ${destHandover.lon.toFixed(4)}] (Kedalaman: ${destHandover.elev}m, +${scanDist.toFixed(2)} NM)`);
+        }
+        break; // RUTE SUKSES DITEMUKAN
+      } else {
+        if (!quietLog) console.log(`      ⚠️ Rute BUNTU dengan pad=${pad.toFixed(1)}. Kapal terjebak pulau. Memperbesar area pencarian...`);
+        pad += padStep; // Tambah luas area lalu ulangi pencarian
+      }
+    }
+
+    // Rev.9.2.2 (Strictly Fallback-Only): Jika seluruh loop pad normal masih gagal total,
+    // coba keluar dari teluk sempit menggunakan tile pesisir resolusi penuh (localOrigWin / localDestWin)
+    // menuju perairan terbuka sebelum menyambung ke Macro A* laut lepas pada `win` terakhir.
+    if ((!routeResult || routeResult.waypoints.length < 2) && win) {
+      const fbOrig = (!origHandover || origHandover.isDirect) && localOrigWin
+        ? findFullResCoastalExit(bOrig.berthLat, bOrig.berthLon, localOrigWin, baseSafeD)
+        : null;
+      const fbDest = (!destHandover || destHandover.isDirect) && localDestWin
+        ? findFullResCoastalExit(bDest.berthLat, bDest.berthLon, localDestWin, baseSafeD)
+        : null;
+
+      if (fbOrig || fbDest) {
+        const fbStart = fbOrig ? [fbOrig.lat, fbOrig.lon] : startPtRaw;
+        const fbEndReal = fbDest ? [fbDest.lat, fbDest.lon] : endPtReal;
+        const fbEndLon = useWrappedGlobal ? unwrapLonNear(fbStart[1], fbEndReal[1]) : fbEndReal[1];
+        const fbEnd = [fbEndReal[0], fbEndLon];
+        if (!quietLog) {
+          console.log(`      ⚓ [Rev.9.2.2 Fallback Coastal Exit] Menarik titik keluar teluk sempit beresolusi penuh (orig=${fbOrig ? fbOrig.distNm.toFixed(1) + ' NM' : 'direct'}, dest=${fbDest ? fbDest.distNm.toFixed(1) + ' NM' : 'direct'})...`);
+        }
+        const fbRes = await run_spatial_core(fbStart, fbEnd, baseSafeD, waveAdj, win, options.bathyEngine === 'batnas', origin.name || 'Origin', destination.name || 'Dest', quietLog, options.weatherAvoid || null);
+        if (fbRes && fbRes.waypoints.length >= 2) {
+          if (fbOrig) {
+            origHandover = fbOrig;
+          }
+          if (fbDest) {
+            destHandover = fbDest;
+          }
           if (origHandover && !origHandover.isDirect) {
-            const scanDist = origHandover.distNm;
-            routeResult.waypoints.unshift([bOrig.berthLat, bOrig.berthLon]);
-            routeResult.distanceNm += scanDist;
-            console.log(`      ⚓ [Dynamic Scanning] Menghubungkan Dermaga [${dedicatedOrig.terminalName}] ke Perairan Aman Terdekat: [${origHandover.lat.toFixed(4)}, ${origHandover.lon.toFixed(4)}] (Kedalaman: ${origHandover.elev}m, +${scanDist.toFixed(2)} NM)`);
+            const origPrepend = [[bOrig.berthLat, bOrig.berthLon], ...(origHandover.channelWaypoints || [])];
+            fbRes.waypoints.unshift(...origPrepend);
+            fbRes.distanceNm += origHandover.distNm;
           }
           if (destHandover && !destHandover.isDirect) {
-            const scanDist = destHandover.distNm;
-            routeResult.waypoints.push([bDest.berthLat, bDest.berthLon]);
-            routeResult.distanceNm += scanDist;
-            console.log(`      ⚓ [Dynamic Scanning] Menghubungkan Perairan Aman ke Dermaga [${dedicatedDest.terminalName}]: [${destHandover.lat.toFixed(4)}, ${destHandover.lon.toFixed(4)}] (Kedalaman: ${destHandover.elev}m, +${scanDist.toFixed(2)} NM)`);
+            const bDestLonOcean = useWrappedGlobal ? unwrapLonNear(fbEnd[1], bDest.berthLon) : bDest.berthLon;
+            const destChannel = Array.isArray(destHandover.channelWaypoints)
+              ? [...destHandover.channelWaypoints].reverse().map(([clat, clon]) => [
+                  clat,
+                  useWrappedGlobal ? unwrapLonNear(fbEnd[1], clon) : clon,
+                ])
+              : [];
+            fbRes.waypoints.push(...destChannel, [bDest.berthLat, bDestLonOcean]);
+            fbRes.distanceNm += destHandover.distNm;
           }
-          break; // RUTE SUKSES DITEMUKAN
-      } else {
-          console.log(`      ⚠️ Rute BUNTU dengan pad=${pad.toFixed(1)}. Kapal terjebak pulau. Memperbesar area pencarian...`);
-          pad += padStep; // Tambah luas area lalu ulangi pencarian
+          routeResult = fbRes;
+        }
       }
     }
 
     if (!routeResult || routeResult.waypoints.length < 2) {
+      if (!quietLog) {
         console.log(`      ⚠️ RUTE ALAMI BUNTU TOTAL: Tidak ada jalur murni air hingga batas pad=${maxPad}.`);
         console.log(`      ⚠️ Mengirimkan data kosong agar rute dicoret dari sistem.`);
-        routeResult = { waypoints: [], distanceNm: -1.0 };
-        if (!wxSuffix && !bypassCache) recordDeadRoute(origName, destName, vesselDraft, speedBand, keyExtra);
+      }
+      routeResult = { waypoints: [], distanceNm: -1.0 };
+      if (!wxSuffix && !bypassCache) recordDeadRoute(origName, destName, vesselDraft, speedBand, keyExtra);
     }
 
     let mn = Infinity, mx = -Infinity;
     const waypointsWithElevation = [];
-    for (const pt of routeResult.waypoints) {
-      const r = Math.round((pt[0]-win.latStart)/win.latStep), c = Math.round((pt[1]-win.lonStart)/win.lonStep);
-      const d = getElevationClean(win, r, c);
+    const origChanLen = (origHandover && !origHandover.isDirect && Array.isArray(origHandover.channelWaypoints))
+      ? origHandover.channelWaypoints.length
+      : 0;
+    const destChanLen = (destHandover && !destHandover.isDirect && Array.isArray(destHandover.channelWaypoints))
+      ? destHandover.channelWaypoints.length
+      : 0;
+    for (let wpIdx = 0; wpIdx < routeResult.waypoints.length; wpIdx++) {
+      const pt = routeResult.waypoints[wpIdx];
+      let d = 9999;
+      if (wpIdx <= origChanLen && bOrig && typeof bOrig.berthDepth === 'number' && bOrig.berthDepth < 0) {
+        d = bOrig.berthDepth;
+      } else if (wpIdx >= (routeResult.waypoints.length - 1 - destChanLen) && bDest && typeof bDest.berthDepth === 'number' && bDest.berthDepth < 0) {
+        d = bDest.berthDepth;
+      } else {
+        const r = Math.round((pt[0] - win.latStart) / win.latStep), c = Math.round((pt[1] - win.lonStart) / win.lonStep);
+        d = getElevationClean(win, r, c);
+      }
       if (d !== 9999) { mn = Math.min(mn, d); mx = Math.max(mx, d); }
       const el = (d !== 9999) ? parseFloat(d.toFixed(2)) : -15.0;
       waypointsWithElevation.push([pt[0], pt[1], el]);
@@ -2539,7 +3018,7 @@ async function computeRoute(origin, destination, options = {}) {
       vesselId: options.vesselId || null,
       vesselName: options.vesselName || null,
       draft: vesselDraft,
-      waypoints: waypointsWithElevation, 
+      waypoints: waypointsWithElevation,
       distanceNm: parseFloat(routeResult.distanceNm.toFixed(3)), // Ubah ke 3
       minDepth: mn === Infinity ? 0 : parseFloat(mn.toFixed(3)), // Ubah ke 3
       maxDepth: mx === -Infinity ? 0 : parseFloat(mx.toFixed(3)), // Ubah ke 3
@@ -2608,14 +3087,24 @@ async function computeRoute(origin, destination, options = {}) {
       bottomTypeInner: options.bottomTypeInner,
       bottomTypeOuter: options.bottomTypeOuter,
       siteWeatherEnabled: options.siteWeatherEnabled !== false,
+      outerChannelHs: userOuterHs,
       weatherEnabled: Boolean(options.weatherEnabled),
       timeHorizon: options.timeHorizon,
       analysisYear: options.analysisYear,
       win,
       routeMinDepth: mn,
-      routeMaxDepth: mx
+      routeMaxDepth: mx,
+      quiet: quietLog,
     });
     const res = { ...dbRecord, status, pianc: finalPianc, weatherCorridor: corridorAnalysis.corridor, governingSegment: corridorAnalysis.governing, fullWeatherCells: corridorAnalysis.fullWeatherCells, totalRealSegments: corridorAnalysis.totalRealSegments, fromCache: false };
+    if (quietLog) {
+      const elapsedRouteSec = ((Date.now() - routeCalcStartMs) / 1000).toFixed(1);
+      if (dbRecord.distanceNm > 0) {
+        console.log(`[SpatialRoute] ✅ Selesai (${elapsedRouteSec}s): ${origName} -> ${destName} | ${dbRecord.distanceNm.toFixed(1)} NM | ${waypointsWithElevation.length} wp | ${status}`);
+      } else {
+        console.log(`[SpatialRoute] ⛔ Buntu (${elapsedRouteSec}s): ${origName} -> ${destName} (draft ${vesselDraft}m)`);
+      }
+    }
     if (!bypassCache) setRouteMemCache(routeMemKey, { ...res, fromCache: true });
     if (_res) _res(res); return res;
   } catch (e) {
@@ -2656,9 +3145,14 @@ async function computeJettyReport(locationName, lat, lon, options = {}) {
 
   // Validasi Mutlak
   if (!options.draft || isNaN(parseFloat(options.draft))) {
-     throw new Error(`[Jetty Report] Gagal! Anda harus mengirimkan parameter options.draft dari kapal yang diuji.`);
+    throw new Error(`[Jetty Report] Gagal! Anda harus mengirimkan parameter options.draft dari kapal yang diuji.`);
   }
-  
+  if (options.bathyEngine === 'batnas' && !isWithinBatnasBounds(lat, lon)) {
+    throw new Error(
+      `[BATNAS Out of Bounds] Lokasi "${locationName}" (${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}) berada di luar cakupan peta BATNAS (${BATNAS_BOUNDS.minLon}°E–${BATNAS_BOUNDS.maxLon}°E, ${BATNAS_BOUNDS.minLat}°S–${BATNAS_BOUNDS.maxLat}°N). Harap ganti opsi Batimetri ke GEBCO (Global).`
+    );
+  }
+
   const vesselDraft = parseFloat(options.draft);
   // Standar PIANC Titik Sandar: Draft + maks(10% draft, 0.5 m) + bottomTypeInner
   const berthPianc = calculatePiancUKC({
@@ -2674,6 +3168,7 @@ async function computeJettyReport(locationName, lat, lon, options = {}) {
     landCostPerM: options.landCostPerM,
     jettyCostPerM: options.jettyCostPerM,
     clearancePx: options.clearancePx,
+    silentConsole: Boolean(options.silentConsole),
   };
 
   const jettyKey = makeJettyKey({
@@ -2695,15 +3190,15 @@ async function computeJettyReport(locationName, lat, lon, options = {}) {
     try {
       const cachedJetty = await prisma.jettyBerthReport.findUnique({ where: { cacheKey: jettyKey } });
       if (cachedJetty) {
-        return { 
-          ...cachedJetty, 
+        return {
+          ...cachedJetty,
           safeDepth: parseFloat(jettySafeD.toFixed(3)),
           pianc: berthPianc,
           status: cachedJetty.berthDepth <= jettySafeD ? 'Aman' : 'Rawan Kandas',
-          landM: parseFloat((cachedJetty.landKm * 1000).toFixed(0)), 
+          landM: parseFloat((cachedJetty.landKm * 1000).toFixed(0)),
           accessReduced: !!cachedJetty.accessReduced,
           maxJettyExceeded: !!cachedJetty.maxJettyExceeded,
-          fromCache: true 
+          fromCache: true
         };
       }
     } catch (e) {
@@ -2712,18 +3207,21 @@ async function computeJettyReport(locationName, lat, lon, options = {}) {
   }
   // ⚡ [AKHIR BLOK TAMBAHAN] ⚡
   const pad = 0.5;
-  
+
   const win = options.bathyEngine === 'batnas'
     ? await getBatnas(lat - pad, lat + pad, lon - pad, lon + pad)
     : await getGebco(lat - pad, lat + pad, lon - pad, lon + pad);
 
-  if (!win) return { locationName, origLat: lat, origLon: lon, shoreLat: lat, shoreLon: lon, berthLat: lat, berthLon: lon, landKm: 0, jettyM: 0, berthDepth: 0, engineUsed: 'none', safeDepth: jettySafeD, pianc: berthPianc };
+  if (!win) {
+    throw new Error(`Data batimetri (${options.bathyEngine || 'gebco'}) gagal dimuat untuk lokasi ${locationName}.`);
+  }
 
   for (let i = 0; i < win.data.length; i++) {
     if (win.data[i] > 8000 || win.data[i] < -11000 || isNaN(win.data[i])) win.data[i] = 9999; // Item 1: data kosong/invalid dianggap darat (+9999)
   }
 
-  const maxWave = extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0;
+  const inSeaWx = isWithinSeaWeatherBounds(lat, lon);
+  const maxWave = inSeaWx ? (extractMaxWave(options.weatherCacheByZone) || options.waveHeight || 0) : 0;
   const shelteredPianc = calculatePiancUKC({
     draft: vesselDraft,
     speedKts: options.speedKts || 12,
@@ -2747,14 +3245,14 @@ async function computeJettyReport(locationName, lat, lon, options = {}) {
 
   const safeDepth = parseFloat(jettySafeD.toFixed(3));
   const berthStatus = berth.berthDepth <= jettySafeD ? 'Aman' : 'Rawan Kandas';
-  
+
   const dbReport = {
     cacheKey: jettyKey,
-    locationName, 
+    locationName,
     vesselName: options.vesselName || 'Unknown',
     draft: vesselDraft,
-    origLat: lat, origLon: lon, 
-    shoreLat: berth.shoreLat !== undefined ? berth.shoreLat : lat, 
+    origLat: lat, origLon: lon,
+    shoreLat: berth.shoreLat !== undefined ? berth.shoreLat : lat,
     shoreLon: berth.shoreLon !== undefined ? berth.shoreLon : lon,
     berthLat: berth.berthLat, berthLon: berth.berthLon,
     landKm: parseFloat(berth.landKm.toFixed(3)),
@@ -2781,7 +3279,7 @@ async function computeJettyReport(locationName, lat, lon, options = {}) {
   if (berth.accessReduced) {
     extra.accessReduced = true;
   }
-  
+
   return { ...dbReport, landM: parseFloat((berth.landKm * 1000).toFixed(3)), accessReduced: !!berth.accessReduced, maxJettyExceeded: !!berth.maxJettyExceeded, ...extra };
 }
 
@@ -2830,7 +3328,7 @@ async function computeDynamicVoyageHours(waypoints, vessel, weatherCacheByZone, 
 }
 
 const IKK_DATA_FALLBACK = { 'Aceh': 96.61, 'Sumatera Utara': 97.45, 'Sumatera Barat': 93.06, 'Riau': 96.1, 'Jambi': 95.32, 'Sumatera Selatan': 90.62, 'Bengkulu': 94.2, 'Lampung': 89.12, 'Kepulauan Bangka Belitung': 105.37, 'Kepulauan Riau': 111.94, 'Dki Jakarta': 114.79, 'Jawa Barat': 105.3, 'Jawa Tengah': 102.08, 'Di Yogyakarta': 104.88, 'Jawa Timur': 96.29, 'Banten': 94.18, 'Bali': 107.46, 'Nusa Tenggara Barat': 104.09, 'Nusa Tenggara Timur': 92.42, 'Kalimantan Barat': 107.34, 'Kalimantan Tengah': 106.56, 'Kalimantan Selatan': 100.7, 'Kalimantan Timur': 118.3, 'Kalimantan Utara': 107.52, 'Sulawesi Utara': 100.77, 'Sulawesi Tengah': 91.82, 'Sulawesi Selatan': 95.91, 'Sulawesi Tenggara': 94.71, 'Gorontalo': 96.51, 'Sulawesi Barat': 91.63, 'Maluku': 106.52, 'Maluku Utara': 114.09, 'Papua Barat': 124.71, 'Papua Barat Daya': 122.21, 'Papua': 134.96, 'Papua Selatan': 142.98, 'Papua Tengah': 209.28, 'Papua Pegunungan': 249.12 };
-const ORU_DB_FALLBACK = [ { cap: 4.89,  unit: 'MMSCFD', cost: 23582442.21, year: 2024, refLoc: 'Papua' }, { cap: 16.39, unit: 'MMSCFD', cost: 26430984.51, year: 2024, refLoc: 'Papua' }, { cap: 3.6,   unit: 'BBTUD',  cost: 6956193.77,  year: 2022, refLoc: 'Nusa Tenggara Barat' }, { cap: 2.9,   unit: 'BBTUD',  cost: 7013640.21,  year: 2022, refLoc: 'Nusa Tenggara Timur' }, { cap: 1.65,  unit: 'BBTUD',  cost: 7185979.55,  year: 2022, refLoc: 'Nusa Tenggara Timur' }, { cap: 6.13,  unit: 'BBTUD',  cost: 6994491.40,  year: 2022, refLoc: 'Nusa Tenggara Barat' }, { cap: 6.13,  unit: 'BBTUD',  cost: 7071086.66,  year: 2022, refLoc: 'Nusa Tenggara Barat' }, { cap: 2.9,   unit: 'BBTUD',  cost: 7043320.88,  year: 2022, refLoc: 'Nusa Tenggara Timur' }, { cap: 1.3,   unit: 'BBTUD',  cost: 6851832.73,  year: 2022, refLoc: 'Nusa Tenggara Timur' }, { cap: 1.3,   unit: 'BBTUD',  cost: 7043320.88,  year: 2022, refLoc: 'Nusa Tenggara Timur' } ];
+const ORU_DB_FALLBACK = [{ cap: 4.89, unit: 'MMSCFD', cost: 23582442.21, year: 2024, refLoc: 'Papua' }, { cap: 16.39, unit: 'MMSCFD', cost: 26430984.51, year: 2024, refLoc: 'Papua' }, { cap: 3.6, unit: 'BBTUD', cost: 6956193.77, year: 2022, refLoc: 'Nusa Tenggara Barat' }, { cap: 2.9, unit: 'BBTUD', cost: 7013640.21, year: 2022, refLoc: 'Nusa Tenggara Timur' }, { cap: 1.65, unit: 'BBTUD', cost: 7185979.55, year: 2022, refLoc: 'Nusa Tenggara Timur' }, { cap: 6.13, unit: 'BBTUD', cost: 6994491.40, year: 2022, refLoc: 'Nusa Tenggara Barat' }, { cap: 6.13, unit: 'BBTUD', cost: 7071086.66, year: 2022, refLoc: 'Nusa Tenggara Barat' }, { cap: 2.9, unit: 'BBTUD', cost: 7043320.88, year: 2022, refLoc: 'Nusa Tenggara Timur' }, { cap: 1.3, unit: 'BBTUD', cost: 6851832.73, year: 2022, refLoc: 'Nusa Tenggara Timur' }, { cap: 1.3, unit: 'BBTUD', cost: 7043320.88, year: 2022, refLoc: 'Nusa Tenggara Timur' }];
 
 function lookupIkk(ikkMap, prov) {
   if (!prov) return 100.0;
@@ -2840,7 +3338,11 @@ function lookupIkk(ikkMap, prov) {
   return 100.0;
 }
 
-async function getDynamicOruCapex(demandBbtud, targetProv, analysisYear, inflationRate, heatingValue = 1050) {
+async function getDynamicOruCapex(demandBbtud, targetProv, analysisYear, inflationRate, heatingValue = null) {
+  const { getLngEnergyFactors } = require('../utils/lngEnergyHelper');
+  const resolvedHv = (Number.isFinite(Number(heatingValue)) && Number(heatingValue) > 0)
+    ? Number(heatingValue)
+    : getLngEnergyFactors('Badak NGL Bontang').ghvBtuScf;
   let ikkMap = IKK_DATA_FALLBACK;
   try { const cciRows = await prisma.cci.findMany(); if (cciRows.length > 0) { ikkMap = {}; for (const r of cciRows) ikkMap[r.provinsi] = r.cci; } } catch (_) { }
 
@@ -2851,8 +3353,8 @@ async function getDynamicOruCapex(demandBbtud, targetProv, analysisYear, inflati
   } catch (_) { }
   if (oruDb.length < 1) oruDb = ORU_DB_FALLBACK;
 
-  const oruInBbtud = oruDb.map(item => { return { ...item, capBbtud: item.unit === 'MMSCFD' ? (item.cap * heatingValue) / 1000.0 : item.cap }; });
-  
+  const oruInBbtud = oruDb.map(item => { return { ...item, capBbtud: item.unit === 'MMSCFD' ? (item.cap * resolvedHv) / 1000.0 : item.cap }; });
+
   const bestMatch = oruInBbtud.reduce((prev, curr) => {
     const diffCurr = Math.abs(curr.capBbtud - demandBbtud);
     const diffPrev = Math.abs(prev.capBbtud - demandBbtud);
@@ -2865,7 +3367,7 @@ async function getDynamicOruCapex(demandBbtud, targetProv, analysisYear, inflati
   const scaledBaseCost = bestMatch.cost * capacityFactor;
 
   const ikkTarget = lookupIkk(ikkMap, targetProv);
-  const ikkRef    = lookupIkk(ikkMap, bestMatch.refLoc);
+  const ikkRef = lookupIkk(ikkMap, bestMatch.refLoc);
   const inflatedCost = scaledBaseCost * Math.pow(1 + inflationRate, analysisYear - bestMatch.year);
   const finalCapexUsd = inflatedCost * (ikkTarget / ikkRef);
 
@@ -2874,6 +3376,7 @@ async function getDynamicOruCapex(demandBbtud, targetProv, analysisYear, inflati
 
 async function computeWeatherLegReport(legs, vessel, weatherCacheByZone, options = {}) {
   const results = [];
+  const quietLog = Boolean(options.silentConsole);
   const isWeatherActive = options.weatherEnabled !== undefined
     ? Boolean(options.weatherEnabled)
     : Boolean(weatherCacheByZone && Object.keys(weatherCacheByZone).length > 0);
@@ -2895,10 +3398,12 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone, options
         bottomTypeInner: options.bottomTypeInner,
         bottomTypeOuter: options.bottomTypeOuter,
         siteWeatherEnabled: options.siteWeatherEnabled !== false,
+        outerChannelHs: options.outerChannelHs,
         weatherEnabled: isWeatherActive,
         weatherField: weatherCacheByZone?.field || null,
         timeHorizon: options.timeHorizon,
-        analysisYear: options.analysisYear
+        analysisYear: options.analysisYear,
+        quiet: options.quiet !== undefined ? Boolean(options.quiet) : quietLog
       });
 
       if (!isWeatherActive) {
@@ -2921,7 +3426,7 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone, options
         continue;
       }
 
-      console.log(`\n   📊 LOG KECEPATAN KAPAL: ${origin} ➔ ${destination}`);
+      if (!quietLog) console.log(`\n   📊 LOG KECEPATAN KAPAL: ${origin} ➔ ${destination}`);
 
       let currentZone = "Lautan Normal";
       let currentSpeed = vessel.speedKnot;
@@ -2942,7 +3447,7 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone, options
 
         // 🚨 CEK KEDUA: Apakah fungsi perhitungan ombak ada?
         if (typeof calcSpeedLoss !== 'function') {
-           throw new Error("Fungsi 'calcSpeedLoss' HILANG! Pastikan sudah di-require/import di bagian paling atas file.");
+          throw new Error("Fungsi 'calcSpeedLoss' HILANG! Pastikan sudah di-require/import di bagian paling atas file.");
         }
 
         const spd = calcSpeedLoss(vessel, wx.wave || 0, wx.wind || 0, {
@@ -2956,7 +3461,7 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone, options
         const zoneName = field ? "titik forecast" : (zone ? zone : "Lautan Normal");
 
         if (Math.abs(spd - currentSpeed) > (field ? 0.3 : 0.05) || zoneName !== currentZone) {
-          if (totalDist > segmentStartDist) {
+          if (!quietLog && totalDist > segmentStartDist) {
             const status = currentSpeed < vessel.speedKnot ? '⚠️ Kecepatan Turun' : '✅ Kecepatan Normal';
             const zLabel = currentZone.replace(/_/g, ' ');
             console.log(`      ➤ Jarak ${segmentStartDist.toFixed(0)} - ${totalDist.toFixed(0)} NM: ${status} (${currentSpeed.toFixed(1)} Kts) melintasi ${zLabel}`);
@@ -2972,14 +3477,14 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone, options
         if (spd < minSpd) minSpd = spd;
       }
 
-      if (totalDist > segmentStartDist) {
+      if (!quietLog && totalDist > segmentStartDist) {
         const status = currentSpeed < vessel.speedKnot ? '⚠️ Kecepatan Turun' : '✅ Kecepatan Normal';
         const zLabel = currentZone.replace(/_/g, ' ');
         console.log(`      ➤ Jarak ${segmentStartDist.toFixed(0)} - ${totalDist.toFixed(0)} NM: ${status} (${currentSpeed.toFixed(1)} Kts) melintasi ${zLabel}`);
       }
 
       const avgSpd = totalHours > 0 ? totalDist / totalHours : vessel.speedKnot;
-      console.log(`      🏁 RATA-RATA AKHIR: ${avgSpd.toFixed(1)} Kts | TOTAL WAKTU: ${totalHours.toFixed(1)} Jam\n`);
+      if (!quietLog) console.log(`      🏁 RATA-RATA AKHIR: ${avgSpd.toFixed(1)} Kts | TOTAL WAKTU: ${totalHours.toFixed(1)} Jam\n`);
 
       results.push({
         origin,
@@ -2999,4 +3504,4 @@ async function computeWeatherLegReport(legs, vessel, weatherCacheByZone, options
   return results;
 }
 
-module.exports = { computeRoute, computeJettyReport, computeDynamicVoyageHours, computeWeatherLegReport, analyzeRouteCorridor, getDynamicOruCapex, makeRouteKey, makeLegacyRouteKey, getPiancSpeedBand, makeJettyKey, fastNm: fast_nm_dist, geodesicNm: geodesic_nm, calculatePiancUKC, clearRouteMemoryCache, calcSpeedLoss };
+module.exports = { computeRoute, computeJettyReport, computeDynamicVoyageHours, computeWeatherLegReport, analyzeRouteCorridor, getDynamicOruCapex, makeRouteKey, makeLegacyRouteKey, getPiancSpeedBand, makeJettyKey, fastNm: fast_nm_dist, geodesicNm: geodesic_nm, calculatePiancUKC, resolveOuterChannelHs, clearRouteMemoryCache, calcSpeedLoss };
