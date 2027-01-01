@@ -3,7 +3,7 @@
 // Jalankan: node --test tests/layer2DesignAndFleet.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { designOf, candidateName, vesselsOf } = require('../services/layered/l1Design');
+const { designOf, candidateName, designName, vesselsOf } = require('../services/layered/l1Design');
 const { hubBufferPlan, bufferParcelsOf } = require('../services/layered/hubBuffer');
 const { simulateHorizon, transferredWithinHorizon } = require('../services/layered/tom/horizonSimulator');
 const { needsDispatch, fleetWeatherRates } = require('../services/layered/tom/fleetOps');
@@ -28,6 +28,7 @@ test('rancangan hub-spoke: mother, feeder, dan satelit terpisah; kandidat dinama
   const d = designOf(row, 'hub-spoke', 'T');
   assert.deepEqual(d.hub, { location: 'H', mother: 'Besar', storageM3: 9000, feeders: [{ vessel: 'Kecil', spokes: ['S2', 'S1'] }] });
   assert.equal(candidateName(d, 'x'), 'Besar');
+  assert.match(designName(d, 'x'), /^Besar \| hub .+ \| feeder .+/); // benchmark: satu kapal induk boleh punya beberapa rancangan
   assert.deepEqual(vesselsOf(d), ['Besar', 'Kecil']);
 });
 

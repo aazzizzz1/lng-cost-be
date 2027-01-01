@@ -89,7 +89,7 @@ const cleanVesselName = (n) => String(n ?? '')
   .replace(/^\s*\[K\d+\]\s*/i, '')
   .replace(/\s*\((?:Armada Kembar|M|F\d+)\)\s*$/i, '')
   .trim();
-const { designOf, candidateName, vesselsOf } = require('./layered/l1Design');
+const { designOf, candidateName, designName, vesselsOf } = require('./layered/l1Design');
 const splitVesselNames = (vessel) => String(vessel ?? '').split(/ -> | \+ /).map(cleanVesselName).filter(Boolean);
 // Topologi dijalankan langsung oleh engine Layer 1 (sama seperti tombol Run): point-to-point = satu kapal dedikasi per
 // lokasi (kapal tunggal bila 1 lokasi), milk-run, hub-spoke. Label metode pada log/laporan selalu mengikuti topologi.
@@ -188,6 +188,8 @@ async function layer1Inner(body, snap) {
   let LV = pick(S.SITE_LEVELS, body.siteLevels);
   const RCD = pick(S.RC_DEFS, body.receivingConfigs);
 
+  // Uji sensitivitas dapat meminta lebih dari 20 rancangan termurah per skenario (body.layer1TopN); kosong = 20 seperti referensi.
+  const wideLimit = Number(body.layer1TopN) > 20 ? Math.min(200, Math.floor(Number(body.layer1TopN))) : null;
   const cp1 = [];
   for (const sc of scDefs) {
     for (const method of topologies) {
@@ -196,7 +198,7 @@ async function layer1Inner(body, snap) {
       updateJobProgress({ stage: 'layer1_topology', message: `Layer 1: skenario ${sc.id} · topologi ${method}`, detail: `Evaluasi ${cp1.length + 1} dari ${scDefs.length * topologies.length} kombinasi skenario x topologi` });
       // Layer 1 is nominal-weather screening; weather is only applied from Layer 2
       const { weatherTimestamp: _w, weatherEnabled: _we, ...nominal } = body;
-      const { status, body: out } = await runEngine({ ...nominal, numVessels: 1, risk: risk || undefined, screening: true }, method);
+      const { status, body: out } = await runEngine({ ...nominal, numVessels: 1, risk: risk || undefined, screening: true, ...(wideLimit ? { resultLimit: wideLimit } : {}) }, method);
       if (status !== 200) { cp1.push({ sc: sc.id, scName: sc.name, topology: method, error: out?.error || out?.detail || `HTTP ${status}` }); continue; }
       const rows = mainTable(out.tables);
       cp1.push({
@@ -391,11 +393,13 @@ async function layer1Inner(body, snap) {
     const addCandidates = (list, primary) => {
       for (const { r, t } of list) {
         const design = designOf(t.row, r.topology, terminalName);
-        const vessel = candidateName(design, t.vessel);
+        const vessel = (wideLimit ? designName : candidateName)(design, t.vessel);
         if (!vessel || seenAll.has(vessel)) continue; seenAll.add(vessel);
         l2Candidates.push({ vessel, bestCostUsdMmbtu: t.costUsdMmbtu, sc: r.sc, topology: r.topology, primary, fleetCount: design?.partitions?.length || (String(t.vessel || '').match(/^\s*(\d+)x\s+/) || [])[1] * 1 || null, design });
       }
     };
+    // Batas diperlebar: urut biaya dari semua topologi pada skenario utama, supaya mode hybrid tidak terisi satu topologi saja.
+    if (wideLimit) addCandidates(okRows.filter((r) => r.sc === primarySc).flatMap((r) => (r.all || []).map((t) => ({ r, t }))).sort((a, b) => a.t.costUsdMmbtu - b.t.costUsdMmbtu), true);
     addCandidates((primaryRun?.all || []).map((t) => ({ r: primaryRun, t })), true);
     addCandidates(okRows.flatMap((r) => (r.all || []).map((t) => ({ r, t }))).sort((a, b) => a.t.costUsdMmbtu - b.t.costUsdMmbtu), false);
     for (const r of cp1) delete r.all;

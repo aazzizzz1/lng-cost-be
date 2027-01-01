@@ -2252,6 +2252,7 @@ async function executeRunUnified(req, res) {
       enforceSameVessel: vesselCfg.enforceSameVessel !== false,
       vesselNames: Array.isArray(vesselCfg.vesselNames) ? vesselCfg.vesselNames : undefined,
       shareTerminalORU: vesselCfg.shareTerminalORU !== false,
+      resultLimit: req.body.resultLimit, // kosong = 20 rancangan (referensi)
     };
 
     const userNumVessels = Number(req.body.numVessels) || 0; // 0 = Auto / AI Smart Engine
@@ -2474,14 +2475,14 @@ async function executeRunUnified(req, res) {
             vessels, routes, oru, terminal,
             selectedLocations: locations, demandBBTUD: demandBbtud,
             params, inflationFactor, riskDB, geoMap,
-            weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+            weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM, resultLimit: engineConfig.resultLimit,
             method,
           })
           : await runSupplyChainModel({
             vessels, routes, oru, terminal,
             selectedLocations: locations, demandBBTUD: demandBbtud,
             params, inflationFactor, geoMap,
-            weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+            weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM, resultLimit: engineConfig.resultLimit,
             method,
           });
         const topResult = results[0] || null;
@@ -2526,14 +2527,14 @@ async function executeRunUnified(req, res) {
           vessels, routes, oru, terminal,
           selectedLocations: locations, demandBBTUD: demandBbtud,
           params, inflationFactor, riskDB, geoMap,
-          weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+          weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM, resultLimit: engineConfig.resultLimit,
           method,
         })
         : await runSupplyChainModel({
           vessels, routes, oru, terminal,
           selectedLocations: locations, demandBBTUD: demandBbtud,
           params, inflationFactor, geoMap,
-          weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+          weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM, resultLimit: engineConfig.resultLimit,
           method,
         });
       const topResult = results[0] || null;
@@ -2588,14 +2589,14 @@ async function executeRunUnified(req, res) {
               vessels, routes, oru, terminal,
               selectedLocations: locations, demandBBTUD: demandBbtud,
               params, inflationFactor, riskDB, geoMap,
-              weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+              weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM, resultLimit: engineConfig.resultLimit,
               method,
             })
             : await runSupplyChainModel({
               vessels, routes, oru, terminal,
               selectedLocations: locations, demandBBTUD: demandBbtud,
               params, inflationFactor, geoMap,
-              weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM,
+              weatherCacheByZone, spatialWaypointsMap, maxJettyM: engineConfig.maxJettyM, resultLimit: engineConfig.resultLimit,
               method,
             }))
           : await (async () => {

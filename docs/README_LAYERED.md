@@ -2,7 +2,7 @@
 
 ## Update 1 Januari 2027
 
-Versi Layer 2: **v19** (v17 + BOG sepanjang siklus seperti Layer 1 + gagal bila tangki kapal habis, no. 9–11). Belum dicoba dengan database, dan tes otomatis belum dijalankan. Pemeriksaan sejauh ini memakai simulasi buatan. Hasil Layer 2 dan benchmark sebelum v19 tidak bisa dibandingkan dengan versi ini.
+Versi Layer 2: **v20** (v17 + BOG sepanjang siklus seperti Layer 1 + gagal bila tangki kapal habis + 100 rancangan di benchmark, no. 9–12). Belum dicoba dengan database, dan tes otomatis belum dijalankan. Pemeriksaan sejauh ini memakai simulasi buatan. Hasil Layer 2 dan benchmark sebelum v20 tidak bisa dibandingkan dengan versi ini.
 
 ### Yang dikerjakan dan tempat mengeceknya
 
@@ -19,6 +19,7 @@ Versi Layer 2: **v19** (v17 + BOG sepanjang siklus seperti Layer 1 + gagal bila 
 | 9 | BOR kapal yang kosong memakai 0,15%/hari untuk semua ukuran, sama dengan Layer 1 | Asumsi hasil Layer 2 | [boilOff.js](../services/layered/tom/boilOff.js) |
 | 10 | LNG menguap dihitung sepanjang siklus: berlayar bermuatan, berlayar kosong, muat, bongkar, antre, menunggu | Layer 2, kartu 4, grafik muatan | [fleetOps.js](../services/layered/tom/fleetOps.js) |
 | 11 | Kapal gagal bila tangkinya habis menguap sampai 0% | Alasan gagal di Layer 2, kode `L2-VESSEL-TANK-EMPTY` | [layerComparison.js](../services/layered/tom/layerComparison.js) |
+| 12 | Benchmark menguji 100 rancangan termurah Layer 1 (dulu 20 per skenario risiko) dan menambah tahun cuaca 2008. Hub-spoke dibedakan per kapal induk, hub, dan feeder (dulu satu rancangan per kapal induk). Aplikasi tetap 20 | `npm run bench:l1:hs8` untuk hub-spoke 8 lokasi saja, `npm run bench:l1` untuk semua | [benchmarkSweep.js](../scripts/benchmarkSweep.js), opsi `--top=` dan `--years=` |
 
 Rumus dan aturan: [LAYER2_LOGIKA.md](./LAYER2_LOGIKA.md) bagian 5, 6, dan 10.
 

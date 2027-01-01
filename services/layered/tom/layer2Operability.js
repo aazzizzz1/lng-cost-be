@@ -31,7 +31,7 @@ const CALM_SEA = { wave: 0.3, windKt: 4, waveDirDeg: 90, windDirDeg: 90, current
 
 // Stempel logika: hasil uji sensitivitas dengan stempel berbeda tidak boleh dicampur dalam satu laporan.
 // Naikkan nomornya setiap kali logika, data acuan atau parameter simulasi berubah: sweep hanya menghitung ulang bila stempel berbeda.
-const LAYER2_LOGIC_VERSION = 'Layer2 v19 (idle per kejadian + kerugian blackout + BOG sepanjang siklus, gagal bila tangki kapal 0%)';
+const LAYER2_LOGIC_VERSION = 'Layer2 v20 (idle per kejadian + kerugian blackout + BOG sepanjang siklus, gagal bila tangki kapal 0%, kandidat hub-spoke per hub dan feeder)';
 
 /** Normalisasi input pengguna Layer 2 (dipakai juga oleh middleware). */
 function normalizeLayer2Options(body = {}) {
@@ -97,8 +97,8 @@ function normalizeLayer2Options(body = {}) {
       : initialFromMode != null ? initialFromMode
       : calmBaseline ? 0.5
       : (Number(body.params?.filling_pct) > 0 && Number(body.params?.filling_pct) <= 1 ? Number(body.params.filling_pct) : 0.98),
-    // Semua kapal Layer 1 diuji (bawaan 'ALL', maks 60); angka = batasi N kapal termurah
-    maxCandidates: body.layer2MaxCandidates == null || body.layer2MaxCandidates === 'ALL' || !(Number(body.layer2MaxCandidates) > 0) ? 60 : Math.min(60, Math.floor(Number(body.layer2MaxCandidates))),
+    // Semua kapal Layer 1 diuji (bawaan 'ALL', maks 60); angka = batasi N kapal termurah (maks 200, untuk uji sensitivitas)
+    maxCandidates: body.layer2MaxCandidates == null || body.layer2MaxCandidates === 'ALL' || !(Number(body.layer2MaxCandidates) > 0) ? 60 : Math.min(200, Math.floor(Number(body.layer2MaxCandidates))),
   };
 }
 
@@ -243,7 +243,7 @@ function createLegResolver({ base, engine, anyRoute, specOf, terminalLoc, stopLo
       if (team.has(clean(vn)) && !legs[`${from}|${to}`]) { legs[`${from}|${to}`] = { nm: r.nm, waypoints: r.waypoints }; src.own++; }
     }
     for (const [k, r] of Object.entries(design?.legs || {})) if (!legs[k]?.waypoints && r.waypoints) { legs[k] = r; src.l1++; }
-    for (const { vessel, from, to } of legPairsOf(design, topology, vName, terminalLoc.name, stopLocs.map((l) => l.name))) {
+    for (const { vessel, from, to } of legPairsOf(design, topology, design?.hub?.mother || vName, terminalLoc.name, stopLocs.map((l) => l.name))) {
       if (legs[`${from}|${to}`]?.waypoints || legs[`${to}|${from}`]?.waypoints || !locByName.has(from) || !locByName.has(to)) continue;
       const spec = specOf(vessel);
       const r = Number(spec?.draft) > 0 ? await route(from, to, spec) : null;
@@ -358,7 +358,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     const design = sl.design || null;
     const l1Info = { rank: i + 1, costUsdMmbtu: sl.bestCostUsdMmbtu, sc: sl.sc, topology: sl.topology, primary: sl.primary, design };
     const partitions = (design?.partitions || []).length > 1 ? design.partitions : null;
-    const unitNames = partitions ? partitions.map((x) => x.vessel) : [vName];
+    const unitNames = partitions ? partitions.map((x) => x.vessel) : [design?.hub?.mother || vName]; // nama kandidat hub-spoke bisa memuat hub dan feeder
     const missing = [...new Set(unitNames.filter((n) => !byName.has(n)))];
     if (missing.length) { candidates.push({ vessel: vName, l1: l1Info, error: `Kapal ${missing.join(', ')} tidak ditemukan di database` }); continue; }
     const vessel = specOf(unitNames[0]);

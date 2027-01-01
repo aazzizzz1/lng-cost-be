@@ -444,6 +444,10 @@ function validateSupplyChainInput(req, res, next) {
   };
 
   // canonical body for hashing (Q02 / Q03: include engineVersion, dbChecksum, outerChannelHs, harga_lng_unit)
+  // Jumlah rancangan yang disimpan engine: hanya dipakai dan masuk hash bila diminta lebih dari 20, sehingga runKey biasa tidak berubah.
+  const wideLimit = Math.floor(Number(b.resultLimit));
+  if (wideLimit > 20) b.resultLimit = Math.min(200, wideLimit); else delete b.resultLimit;
+
   const canonical = stableStringify({
     engineVersion: SUPPLYCHAIN_LAYER1_ENGINE_VERSION,
     dbChecksum: MASTER_DB_CHECKSUM,
@@ -468,6 +472,7 @@ function validateSupplyChainInput(req, res, next) {
     weatherEnabled: Boolean(b.weatherEnabled ?? b.params?.weatherEnabled ?? b.params?.weather_enabled),
     // Jendela prakiraan 3-jam (hitung ulang cuaca Layer 2); hanya masuk hash bila ada sehingga runKey Layer 1 tidak berubah.
     ...(typeof b.weatherTimestamp === 'string' ? { weatherTimestamp: b.weatherTimestamp } : {}),
+    ...(b.resultLimit ? { resultLimit: b.resultLimit } : {}),
     siteWeatherEnabled: normSiteWeatherEnabled,
     outerChannelHs: normOuterChannelHs,
     harga_lng_unit: normHargaLngUnit,

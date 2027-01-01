@@ -6,8 +6,8 @@
  *   - jaringan : top-N PLTMG menurut demand RUPTL (NT@2 ⊂ NT@4 ⊂ NT@6 ⊂ NT@8); semua topologi bertanding di jaringan yang sama
  *   - topologi : point-to-point, milk-run, hub-spoke, hybrid
  *   - demand   : % dari profil RUPTL per PLTMG (BBTUD) → dikonversi ke MMSCFD dengan GHV terminal pemuat, satuan yang dibaca engine
- *   - tahun    : 2013, 2017, 2022 (sama dengan matriks Bontang); tahun lain lewat --years=
- *   - kapal    : semua kandidat Layer 1 diuji di Layer 2 memakai rancangan Layer 1 (tangki, urutan singgah, hub, feeder)
+ *   - tahun    : 2008 (terberat Tangguh–Nusa Tenggara), 2013, 2017, 2022; tahun lain lewat --years=
+ *   - kapal    : 100 rancangan termurah Layer 1 (--top=) diuji di Layer 2 memakai rancangan Layer 1 (tangki, urutan singgah, hub, feeder)
  * Tiap kandidat disimulasikan dua kali: laut tenang dan cuaca nyata. Selisihnya = penurunan service level karena cuaca.
  *
  * Tiap job memakai satu proses pekerja (benchmarkOne.js) yang mengerjakan banyak kombinasi. Hasil yang dibuat logika Layer 2 versi lain otomatis dijalankan ulang
@@ -19,7 +19,7 @@
  *   node scripts/benchmarkSweep.js --limit=1         # validasi satu kombinasi
  *   node scripts/benchmarkSweep.js --jobs=10         # penuh (resume otomatis)
  *   node scripts/benchmarkSweep.js --aggregate-only  # susun ulang agregat dari kombinasi yang sudah ada
- * Opsi: --version= --sources= --regions=NT --topos= --subnetSizes=2,4,6,8 --demand= --years= --sl=0.8 --hubBuffer=1 --out= --no-resume --excel --timeoutMin=
+ * Opsi: --version= --sources= --regions=NT --topos= --subnetSizes=2,4,6,8 --demand= --years= --sl=0.8 --top=100 --hubBuffer=1 --out= --no-resume --excel --timeoutMin=
  */
 require('dotenv').config();
 const fs = require('fs');
@@ -53,9 +53,9 @@ if (process.env.DATABASE_URL && !/[?&]connection_limit=/.test(process.env.DATABA
   const sep = process.env.DATABASE_URL.includes('?') ? '&' : '?';
   process.env.DATABASE_URL = `${process.env.DATABASE_URL}${sep}connection_limit=${CONN_LIMIT}&pool_timeout=30`;
 }
-// Tahun cuaca sama dengan matriks Bontang. Tahun terberat koridor Tangguh–Nusa Tenggara = 2008 (tambahkan lewat --years=2008).
+// 2013, 2017, 2022 sama dengan matriks Bontang; 2008 = tahun terberat koridor Tangguh–Nusa Tenggara.
 // Hitung ulang peringkat tahun: npm run bench:l1:weather-years
-const YEARS = opt('years', '2013,2017,2022').split(',').map((x) => x.trim()).filter(Boolean);
+const YEARS = opt('years', '2008,2013,2017,2022').split(',').map((x) => x.trim()).filter(Boolean);
 const DEMAND = opt('demand', '5,10,20,30,40,50,60,70,80,90,100,125,150,175,200').split(',').map(Number).filter((x) => x > 0);
 // Paket sumber; namanya menjadi akhiran file agregat (funnel_<version>.csv, results_l2_<version>.jsonl).
 const VERSION = (opt('version', 'tangguh') || 'tangguh').toLowerCase();
@@ -74,8 +74,10 @@ const NOMINAL = Number(opt('nominal', 10)) || 10; // BBTUD per lokasi pada deman
 const SL_TARGET = Number(opt('sl', 0.8)) || 0.8; // target service level 80% (dapat ditimpa via --sl=0.9)
 // Cadangan tangki hub (kargo feeder, hanya hub-spoke): bawaan 1 seperti aplikasi. --hubBuffer=0 = tangki hub Layer 1 apa adanya, folder terpisah.
 const HUB_BUFFER = Math.min(3, Math.max(0, Number(opt('hubBuffer', 1))));
+// Jumlah rancangan termurah Layer 1 yang diuji per kombinasi. Selain 100, hasilnya masuk folder terpisah.
+const TOP_N = Math.min(200, Math.max(20, Math.floor(Number(opt('top', 100))) || 100));
 const RSS_LIMIT_MB = Number(opt('rssLimitMb', 2500)) || 2500; // proses pekerja diganti di atas batas ini
-const OUT = path.resolve(opt('out', path.join(__dirname, '..', 'logs', `benchmark_l1${HUB_BUFFER === 1 ? '' : `_hub${HUB_BUFFER}`}`)));
+const OUT = path.resolve(opt('out', path.join(__dirname, '..', 'logs', `benchmark_l1${HUB_BUFFER === 1 ? '' : `_hub${HUB_BUFFER}`}${TOP_N === 100 ? '' : `_top${TOP_N}`}`)));
 const COMBOS_DIR = path.join(OUT, 'combos');
 let LOGIC_VERSION = null; // diisi saat mulai (memuat modul engine butuh DATABASE_URL di atas)
 
@@ -186,7 +188,7 @@ function createSlot() {
 const FUNNEL_COLS = ['runUid', 'scenarioId', 'logicVersion', 'outputClass', 'terminalName', 'scopeLabel', 'numNodes', 'topology', 'designTopology',
   'demandPct', 'demandBbtud', 'year', 'vessel', 'capacityM3', 'units', 'hub', 'feeders', 'hubStorageM3', 'hubBufferM3', 'hubBufferUsdMmbtu', 'tankTotalM3', 'tankCoverDays',
   'l1Rank', 'l1CostUsdMmbtu', 'l1ServiceLevelPct', 'calmServiceLevelPct', 'serviceLevelPct', 'energyServiceLevelPct', 'weatherSlDropPct', 'serviceLevelTargetPct',
-  'l2RawStatus', 'funnelStatus', 'weakestSite', 'fillRatePct', 'supplyAvailabilityPct', 'vesselAvailPct', 'utilizationPct', 'idleWeatherPct', 'idleOperationalPct', 'idleUsd', 'blackoutSiteH', 'blackoutUsdModerate',
+  'l2RawStatus', 'funnelStatus', 'tankEmptyN', 'tankEmptyAt', 'weakestSite', 'fillRatePct', 'supplyAvailabilityPct', 'vesselAvailPct', 'utilizationPct', 'idleWeatherPct', 'idleOperationalPct', 'idleUsd', 'blackoutSiteH', 'blackoutUsdModerate',
   'shelterH', 'shelterHPerShip', 'shelterPctSea', 'downtimePctFleet', 'weatherDowntimeH', 'waitBerthH', 'stops', 'shelters', 'reroutes', 'rerouteNm', 'maxHs',
   'l2CostUsdMmbtu', 'selected', 'error'];
 
@@ -316,7 +318,7 @@ async function finish(rows) {
   console.log(`Tahun    : ${YEARS.join(', ')}  |  target SL ${(SL_TARGET * 100).toFixed(0)}%`);
   const nScenarios = new Set(combos.map((c) => c.scenarioId)).size;
   console.log(`TOTAL kombinasi: ${combos.length}${LIMIT ? ` (dibatasi --limit=${LIMIT})` : ''}  ·  ${nScenarios} skenario (scenarioId)`);
-  console.log(`Broad pool : tiap kombinasi menguji SEMUA kapal kandidat L1 di L2 → funnel per kapal (Rule 1/2/3 handoff)`);
+  console.log(`Broad pool : tiap kombinasi menguji ${TOP_N} rancangan termurah L1 di L2 → funnel per kapal (Rule 1/2/3 handoff)`);
   console.log(`Output   : ${OUT}`);
 
   if (DRY) {
@@ -358,7 +360,7 @@ async function finish(rows) {
     }
     for (const f of ['funnel.jsonl', 'l1schema.jsonl', 'kpi.json', 'error.txt', 'infeasible.txt']) fs.rmSync(path.join(dir, f), { force: true }); // sisa run lama
     fs.writeFileSync(path.join(dir, 'combo.json'), JSON.stringify({
-      ...c, logicVersion: LOGIC_VERSION, hubBuffer: HUB_BUFFER, baseParams: BASE_PARAMS, serviceLevelTarget: SL_TARGET, noExcel: NO_EXCEL,
+      ...c, logicVersion: LOGIC_VERSION, hubBuffer: HUB_BUFFER, topN: TOP_N, baseParams: BASE_PARAMS, serviceLevelTarget: SL_TARGET, noExcel: NO_EXCEL,
       timeHorizon: horizonOf(c.year),
     }, null, 2));
 

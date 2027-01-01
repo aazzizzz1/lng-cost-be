@@ -1622,6 +1622,12 @@ function buildRiskSelectionSummary(riskSelections, riskRows, { weatherEnabled = 
   return summary;
 }
 
+/** Batas jumlah rancangan hasil engine: 20 (referensi), atau input.resultLimit 21–200 bila diminta. */
+function resultLimitOf(input) {
+  const n = Math.floor(Number(input?.resultLimit));
+  return n > 20 ? Math.min(200, n) : 20;
+}
+
 function limitRows(rows, resultLimit) {
   if (!Number.isFinite(resultLimit)) return rows;
   return rows.slice(0, Math.max(0, resultLimit));
@@ -6675,6 +6681,9 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
   const Pyears = params.Penyaluran || 20;
   const totalDemandBBTUD = Object.values(demandBBTUD).reduce((a, b) => a + b, 0);
   const singleRunner = isRisk ? runSupplyChainModelRisk : runSupplyChainModel;
+  // Jumlah rancangan termurah yang disimpan: bawaan 20 (sama dengan referensi); lebih besar hanya bila diminta (uji sensitivitas).
+  const keepN = resultLimitOf(input);
+  const poolKeep = keepN + 5, poolMax = keepN * 2 + 20;
   const allCombos = Array.isArray(resumeState?.topCombos) ? resumeState.topCombos.slice() : [];
   const evalMap = new Map();
   const fleetChampionMap = new Map();
@@ -6871,9 +6880,9 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
           });
           allCombos.push({ row, kapalCombo, partition });
           recordFleetChampion(fleetChampionMap, row, { isHubSpoke: false });
-          if (allCombos.length >= 60) {
+          if (allCombos.length >= poolMax) {
             allCombos.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
-            allCombos.length = 25;
+            allCombos.length = poolKeep;
           }
         }
       }
@@ -6887,7 +6896,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
 
     if (typeof onCheckpoint === 'function' && (sinceCheckpoint >= 250 || Date.now() - lastCheckpointMs >= 30000 || processedBig === totalPartitionsBig)) {
       allCombos.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
-      if (allCombos.length > 25) allCombos.length = 25;
+      if (allCombos.length > poolKeep) allCombos.length = poolKeep;
       try {
         await onCheckpoint({
           totalPartitions: totalPartitionsBig.toString(),
@@ -6895,7 +6904,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
           percent: calcPct(),
           detail: `Checkpoint tersimpan: partisi ${processedBig.toString()}/${totalPartitionsBig.toString()}`,
           checkpointPayload: {
-            topCombos: allCombos.slice(0, 25).map(compactComboItemForCheckpoint),
+            topCombos: allCombos.slice(0, poolKeep).map(compactComboItemForCheckpoint),
             vesselEvaluations: compactVesselEvaluationsList(Array.from(evalMap.values()), { maxEntries: 600 }),
             fleetChampions: finalizeFleetChampionsList(fleetChampionMap),
             engineTerminalLogs: collectedLogs.slice(0, 250),
@@ -6911,7 +6920,7 @@ async function runNVesselProbabilityCore(input, { isRisk = false } = {}) {
   }
 
   allCombos.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
-  const top20 = allCombos.slice(0, 20);
+  const top20 = allCombos.slice(0, keepN);
 
   // Re-hydrate detail spasial (waypoints, corridor) & auditTrail HANYA untuk Top 20 pemenang
   if (top20.length > 0) {
@@ -7808,6 +7817,9 @@ async function runHubSpokeNVesselModelRisk(input) {
   // if (numFeeders === 1) return runHubSpokeSingleModelRisk(input);
   // if (numFeeders === 2) return runHubSpokeTwoVesselModelRisk(input);
 
+  // Jumlah rancangan termurah yang disimpan: bawaan 20 (sama dengan referensi); lebih besar hanya bila diminta (uji sensitivitas).
+  const keepN = resultLimitOf(input);
+  const poolKeep = keepN + 5, poolMax = keepN * 2 + 20;
   const total = Array.isArray(resumeState?.topCombos) ? resumeState.topCombos.slice() : [];
   const hsEvalMap = new Map();
   const hsFleetChampionMap = new Map();
@@ -8058,9 +8070,9 @@ async function runHubSpokeNVesselModelRisk(input) {
               });
               total.push({ ...builtCombo, partition, hub });
               recordFleetChampion(hsFleetChampionMap, builtCombo.row, { isHubSpoke: true });
-              if (total.length >= 60) {
+              if (total.length >= poolMax) {
                 total.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
-                total.length = 25;
+                total.length = poolKeep;
               }
             }
           }
@@ -8075,7 +8087,7 @@ async function runHubSpokeNVesselModelRisk(input) {
 
       if (typeof onCheckpoint === 'function' && (sinceCheckpoint >= 250 || Date.now() - lastCheckpointMs >= 30000 || processedGlobalBig === totalPartitionsAllHubsBig)) {
         total.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
-        if (total.length > 25) total.length = 25;
+        if (total.length > poolKeep) total.length = poolKeep;
         try {
           await onCheckpoint({
             totalPartitions: totalPartitionsAllHubsBig.toString(),
@@ -8085,7 +8097,7 @@ async function runHubSpokeNVesselModelRisk(input) {
             checkpointPayload: {
               hubIndex: hubIdx,
               hubPartitionOffset: hubProcessedBig.toString(),
-              topCombos: total.slice(0, 25).map(compactComboItemForCheckpoint),
+              topCombos: total.slice(0, poolKeep).map(compactComboItemForCheckpoint),
               vesselEvaluations: compactVesselEvaluationsList(Array.from(hsEvalMap.values()), { maxEntries: 600 }),
               fleetChampions: finalizeFleetChampionsList(hsFleetChampionMap),
               engineTerminalLogs: hsLogs.slice(0, 250),
@@ -8102,7 +8114,7 @@ async function runHubSpokeNVesselModelRisk(input) {
   }
 
   total.sort((a, b) => a.row['System Cost (USD/MMBTU)'] - b.row['System Cost (USD/MMBTU)']);
-  const top20 = total.slice(0, 20);
+  const top20 = total.slice(0, keepN);
 
   // Re-hydrate detail spasial (waypoints, corridor, berthData) & auditTrail HANYA untuk Top 20 pemenang
   if (top20.length > 0) {

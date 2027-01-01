@@ -79,7 +79,17 @@ function candidateName(design, fallback) {
   return cleanName(fallback);
 }
 
+/**
+ * Nama kandidat bila Layer 1 diminta menyimpan lebih dari 20 rancangan: hub-spoke dibedakan menurut hub dan feeder, bukan hanya mother.
+ * Tanpa " + " dan " -> " karena keduanya dipakai sebagai pemisah armada.
+ */
+function designName(design, fallback) {
+  const name = candidateName(design, fallback);
+  if (!design?.hub?.location) return name;
+  return `${name} | hub ${design.hub.location} | feeder ${design.hub.feeders.map((f) => f.vessel).join(' & ')}`;
+}
+
 /** Semua nama kapal yang dipakai satu rancangan (untuk memuat spesifikasi & batas cuaca dari database). */
 const vesselsOf = (design) => [...new Set([design?.hub?.mother, ...(design?.hub?.feeders || []).map((f) => f.vessel), ...(design?.partitions || []).map((p) => p.vessel)].filter(Boolean))];
 
-module.exports = { designOf, candidateName, vesselsOf, visitOrder };
+module.exports = { designOf, candidateName, designName, vesselsOf, visitOrder };

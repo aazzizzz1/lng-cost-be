@@ -44,6 +44,7 @@ function buildBody(c) {
     serviceLevelTarget: c.serviceLevelTarget,
     layer2CalmReference: true, // simulasi kedua dengan laut tenang → penurunan SL karena cuaca terpisah dari keterbatasan rancangan
     layer2HubBufferParcels: c.hubBuffer ?? 1,
+    ...(c.topN ? { layer1TopN: c.topN, layer2MaxCandidates: c.topN } : {}), // N rancangan termurah Layer 1 diuji di Layer 2
     base_year: c.baseParams.base_year ?? 2022,
     demandTimeSeries: c.baseParams.demandTimeSeries,
     lngProperties: c.baseParams.lngProperties,
@@ -91,6 +92,13 @@ function funnelStatus(sim, l2status) {
   return 'L2_FAIL_SL';
 }
 
+/** Kegiatan kapal saat tangkinya habis menguap, mis. "TANK_FULL:3, SAIL:1" (kode di idleLedger.js dan fase TOM). */
+function tankEmptyAt(sim) {
+  const n = {};
+  for (const e of sim.tankEmpty || []) n[e.code] = (n[e.code] || 0) + 1;
+  return Object.entries(n).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v}`).join(', ') || null;
+}
+
 // Rule 1 (handoff): BROAD POOL — satu baris funnel per kapal kandidat yang diuji L2 (bukan hanya pemenang #1).
 // Rule 2: baris kandidat yang GUGUR tetap disimpan dengan funnelStatus tegas.
 function extractFunnel(out, combo) {
@@ -126,6 +134,7 @@ function extractFunnel(out, combo) {
       shelters: num(sim.vwrm?.shelters), shelterH: num(sim.vwrm?.shelterH),
       waitBerthH: num(sim.tom?.waitBerthH), stops: num(sim.tom?.stops),
       weatherDowntimeH: num(sim.weatherDowntimeH),
+      tankEmptyN: (sim.tankEmpty || []).length, tankEmptyAt: tankEmptyAt(sim),
       // comparison[].l2 TIDAK punya `costUsdMmbtu` → biaya L2 = costUsdMmbtuActual (rekonsiliasi L2-16)
       // ?? costUsdMmbtuIndicative, fallback lcos toLayer3/sim. (dulu baca `costUsdMmbtu` → null → dashboard kosong)
       l2CostUsdMmbtu: pickN(cmp?.l2?.costUsdMmbtuActual, cmp?.l2?.costUsdMmbtuIndicative, cmp?.l2?.costUsdMmbtu, sim.toLayer3?.lcosUsdPerMmbtu, sim.lcosUsdPerMmbtu),
