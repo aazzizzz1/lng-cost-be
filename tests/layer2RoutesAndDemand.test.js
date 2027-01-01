@@ -84,7 +84,7 @@ test('peringkat Layer 2: lolos dulu menurut biaya aktual lalu gangguan, gagal me
 test('kelulusan per lokasi: lokasi kecil yang kekurangan tidak tertutup lokasi besar', () => {
   const A = { name: 'A', consumedM3: 9000, unmetM3: 0 }, B = { name: 'B', consumedM3: 500, unmetM3: 500 };
   assert.deepEqual([A, B].map(siteServiceLevel), [1, 0.5]);
-  assert.equal(siteServiceLevel({ consumedM3: 0, unmetM3: 0 }), 1);
+  assert.equal(siteServiceLevel({ consumedM3: 0, unmetM3: 0 }), null); // tanpa demand = tidak tersedia, bukan 100%
   assert.deepEqual(evaluatePass({ serviceLevel: 0.5, target: 0.9 }), { pass: false, reasons: ['SERVICE_LEVEL_BELOW_TARGET'] });
   assert.deepEqual(evaluatePass({ serviceLevel: 0.9, target: 0.9 }), { pass: true, reasons: [] });
   assert.equal(evaluatePass({ serviceLevel: 1, target: 0.9, aborted: 1 }).pass, false);

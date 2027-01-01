@@ -38,7 +38,7 @@ function legsOf(row) {
 /** Kinerja rancangan menurut simulasi tangki Layer 1 (tanpa cuaca 3 jam) — pembanding langsung untuk hasil Layer 2. */
 function l1Performance(row) {
   const num = (v) => (v == null || !Number.isFinite(Number(v)) ? null : +Number(v).toFixed(2));
-  const sites = (row.nodeServiceLevels || []).map((x) => Number(x.serviceLevelEnergyPct)).filter(Number.isFinite);
+  const sites = (row.nodeServiceLevels || []).filter((x) => x.serviceLevelEnergyPct != null).map((x) => Number(x.serviceLevelEnergyPct)).filter(Number.isFinite);
   return { serviceLevelPct: num(row.service_level_energy_pct), minSitePct: sites.length ? num(Math.min(...sites)) : null, rtdDays: num(row.RTD ?? row['RTD (days)'] ?? row.portStaySummary?.rtdDays), utilizationPct: num(row.Utilitasi_Factor_LNGC) };
 }
 

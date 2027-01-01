@@ -13,12 +13,14 @@ const WRS = require('../weatherRouteStore');
 const { createWeatherProvider, buildStressStorms } = require('./weatherProvider');
 const { loadVwrmLimits, nmBetween } = require('./vwrmEngine');
 const { buildComparison, rankLayer2 } = require('./layerComparison');
+const { ratesFromParams, lossesOf, idlePricesOf, blackoutPriceOf } = require('./layer2Cost');
 const { table51, loadTomLimitsFromDb, tomLimitSource, getLimitSet } = require('./tomLimits');
 const { sourceReport } = require('./tomSources');
 const ocimf = require('./ocimfSts');
 const vwrmPolicy = require('./vwrmPolicy');
 const VWL = require('./vesselWeatherLimits');
 const { vesselsOf } = require('../l1Design');
+const { hasBor } = require('./boilOff');
 const { hubBufferPlan, bufferParcelsOf } = require('../hubBuffer');
 const { normalizeInitialInventoryConfig } = require('../../../utils/tankSimulationCore');
 const { loadCopernicusSeries, densify } = require('./copernicusSeries');
@@ -28,7 +30,7 @@ const clean = (n) => String(n ?? '').replace(/^\s*\d+x\s+/i, '').replace(/^\s*\[
 const CALM_SEA = { wave: 0.3, windKt: 4, waveDirDeg: 90, windDirDeg: 90, currentDirDeg: 270, currentMs: 0.1, precipMm: 0, source: 'calm' };
 
 // Stempel logika: hasil uji sensitivitas dengan stempel berbeda tidak boleh dicampur dalam satu laporan.
-const LAYER2_LOGIC_VERSION = 'Layer2 v16 (rancangan L1 + cadangan hub)';
+const LAYER2_LOGIC_VERSION = 'Layer2 v17 (idle per kejadian + BOG di pelabuhan + kerugian blackout)';
 
 /** Normalisasi input pengguna Layer 2 (dipakai juga oleh middleware). */
 function normalizeLayer2Options(body = {}) {
@@ -52,6 +54,8 @@ function normalizeLayer2Options(body = {}) {
     // Cadangan kargo feeder di tangki hub (bawaan 1, biayanya masuk biaya Layer 2); 0 = tangki hub Layer 1 apa adanya. Lihat hubBuffer.js.
     hubBufferParcels: bufferParcelsOf(body.layer2HubBufferParcels),
     calmReference: body.layer2CalmReference === true,
+    // Harga proksi energi yang tidak terlayani (HSD pembangkit, bukan BBM kapal): { low, moderate, high } USD/MMBtu
+    blackoutPrice: blackoutPriceOf(body.layer2BlackoutPriceUsdMmbtu),
     tomOptions: {
       tomMode: ['TOM-0', 'TOM-1', 'TOM-2'].includes(t.tomMode) ? t.tomMode : 'TOM-1',
       missingPolicy: t.missingPolicy === 'STRICT' ? 'STRICT' : 'PROXY',
@@ -151,6 +155,8 @@ function validateLayer2Options(o) {
   if (!Number.isFinite(o.serviceLevelTarget) || o.serviceLevelTarget < 0.5 || o.serviceLevelTarget > 1) {
     return 'serviceLevelTarget harus antara 50% dan 100% (0.5–1.0)';
   }
+  const bp = o.blackoutPrice;
+  if (bp && !(bp.low <= bp.moderate && bp.moderate <= bp.high)) return 'Harga proksi blackout harus berurutan: rendah ≤ moderat ≤ tinggi';
   return null;
 }
 
@@ -295,6 +301,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
   await VWL.attachVesselWeatherLimits(prisma, vesselRows);
   const byName = new Map(vesselRows.map((v) => [v.name, v]));
   const specOf = (name) => { const v = byName.get(name); return v ? { ...v, borPctDay: v.borPctDay ?? v.operatingParam?.borPctDay, mblKn: v.operatingParam?.mblKn } : null; };
+  const estimatedBor = names.filter((n) => byName.has(n) && !hasBor(specOf(n)));
   // Geometri leg tiap kandidat dilengkapi SEBELUM deret cuaca dimuat, supaya sel cuaca di rute hub → satelit ikut terbaca.
   const legResolver = createLegResolver({ base, engine, anyRoute, specOf, terminalLoc, stopLocs, log });
   const legsByCandidate = [];
@@ -342,6 +349,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
   const passedSet = engine?.passedVessels?.length ? new Set(engine.passedVessels) : null;
   const droppedMap = new Map((engine?.vesselFilter?.dropped || []).map((d) => [d.vessel, d.reason]));
 
+  const idlePrices = idlePricesOf({ params: p, shipFuelUsdPerTon: base.layer2FuelUsdPerTon, terminalName: terminalLoc.name });
   const candidates = [];
   for (let i = 0; i < shortlist.length; i++) {
     const sl = shortlist[i];
@@ -510,6 +518,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
         stress.weather = { ...wxS.describe(), stats: { ...wxS.stats } };
         if (opts.weatherScenario === 'stress') out.sim = stress; else out.stress = stress;
       }
+      for (const s of [out.sim, out.stress]) if (s) s.losses = lossesOf(s, { mmbtuPerM3: runMmbtuPerM3, blackoutPrice: opts.blackoutPrice, idlePrices });
     } catch (e) { out.error = e.message; }
     out.routeNote = routeNote;
     // Deret posisi & cuaca 3 jam tiap pelayaran → SpatialRouteCache. Bila gagal, deret tetap di file log seperti semula.
@@ -545,7 +554,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     if (onProgress) onProgress({ index: i + 1, total: shortlist.length, vessel: vName, pass: out.sim?.pass });
   }
 
-  const comparison = buildComparison(candidates, opts.serviceLevelTarget, require('./layer2Cost').ratesFromParams(p), runMmbtuPerM3);
+  const comparison = buildComparison(candidates, opts.serviceLevelTarget, ratesFromParams(p), runMmbtuPerM3);
   // L2-16: peringkat memakai biaya AKTUAL; seri dipecah oleh skor disrupsi (kandidat paling sedikit gangguan diunggulkan).
   const passing = rankLayer2(comparison).filter((r) => r.l2.status === 'LOLOS L2');
   const selected = passing[0]?.vessel || null;
@@ -553,7 +562,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
   const inputDigest = {
     startDate: horizon.startDate, days: horizon.days, target: opts.serviceLevelTarget, tomOptions: opts.tomOptions, vwrmPolicy: opts.vwrmPolicy,
     berthsByLoc: opts.berthsByLoc, demandProfileByLoc: opts.demandProfileByLoc, demandProfile: opts.demandProfile, warmupDays: opts.warmupDays,
-    initialFillPct: opts.initialFillPct, tankCapacityM3ByLoc: opts.tankCapacityM3ByLoc, tankBasis: opts.tankBasis, hubBufferParcels: opts.hubBufferParcels, logic: LAYER2_LOGIC_VERSION, locations: [terminalLoc.name, ...stopLocs.map((l) => l.name)], demand: base.demand,
+    initialFillPct: opts.initialFillPct, tankCapacityM3ByLoc: opts.tankCapacityM3ByLoc, tankBasis: opts.tankBasis, hubBufferParcels: opts.hubBufferParcels, blackoutPrice: opts.blackoutPrice, idlePrices, logic: LAYER2_LOGIC_VERSION, locations: [terminalLoc.name, ...stopLocs.map((l) => l.name)], demand: base.demand,
   };
   const inputHash = require('crypto').createHash('sha256').update(JSON.stringify(inputDigest)).digest('hex').slice(0, 16);
   // payload ringan: playback penuh hanya untuk kandidat terpilih (atau kandidat pertama bila tidak ada yang lolos)
@@ -577,6 +586,8 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     const full = c.vessel === keepTrack;
     const strip = (s) => (s ? {
       ...s, playback: full ? s.playback : undefined,
+      // kapal lain: 60 kejadian menunggu terlama; daftar lengkapnya ada di log Layer 2
+      idle: s.idle && !full && s.idle.events.length > 60 ? { ...s.idle, eventsTotal: s.idle.events.length, events: [...s.idle.events].sort((a, b) => b.hours - a.hours).slice(0, 60).sort((a, b) => a.n - b.n) } : s.idle,
       // deret per 3 jam (track leg / envSeries kunjungan) hanya di log; track leg sudah ada di playback kandidat terpilih
       tomCalls: (s.tomCalls || []).map((x) => (full ? { ...x, envSeries: undefined } : x.status === 'BERHASIL' && x.n > 3 ? { ...x, milestones: undefined, envSeries: undefined } : { ...x, envSeries: undefined })),
       vwrmLegs: (s.vwrmLegs || []).map((x) => (full ? { ...x, track: undefined } : x.status === 'NORMAL' && x.n > 3 ? { ...x, events: undefined, track: undefined } : { ...x, track: undefined })),
@@ -584,7 +595,7 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
     return { vessel: c.vessel, l1: c.l1, engineStatus: c.engineStatus, engineDropped: c.engineDropped, error: c.error, routeNote: c.routeNote, hubBuffer: c.hubBuffer || null, excelAvailable: !!c.excelAvailable, excelKeys: c.excelKeys || (c.excelAvailable ? [c.vessel] : []), excelNote: c.excelNote || null, playbackAvailable: !!c.sim?.playback, sim: strip(c.sim), stress: strip(c.stress), vesselLimit: c.vesselLimit || null };
   });
   return {
-    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v16: rancangan Layer 1 + hub-spoke fisik + cadangan hub)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
+    version: 'TOM Rev.03.1 + VWRM Rev.06 + batas per kapal (v17: idle per kejadian + BOG di pelabuhan + kerugian blackout)', logId: log?.id || null, candidatesTested: shortlist.length, candidatesAvailable: pool.length,
     // L2-17: audit trail & versioning untuk reproducibility penelitian.
     audit: { engineVersion: LAYER2_LOGIC_VERSION, runAt: new Date().toISOString(), inputHash, nodeVersion: process.version, weatherSource: series ? 'copernicus-3h' : 'climatology', warmupDays: opts.warmupDays, storageBorPctDay: Number(p.storage_bor_pct_day ?? 0.04) },
     // L2-14: kalibrasi TOM — sumber batas & proxy yang dipakai (assumedDataPct per kandidat di sim.tom.assumedDataPct).
@@ -603,7 +614,10 @@ async function runLayer2Operability({ base, l1, engine, prisma, W, runKey = 'lay
       'TOM-2 (bila dipilih) memakai proxy utilisasi tali tambat & gerak manifold (grade D), bukan mooring analysis terkalibrasi; WLL 55% MBL baja / 50% MBL sintetis (OCIMF 2022 §2.1 hlm.9).',
       'Pemeriksaan OCIMF STS 2022 (konfigurasi 23–24 LNGC–LNGC, hlm.70–74) untuk profil SBS bersifat indikatif: kapal desain 174.000 m³; tanpa arah haluan tertambat dievaluasi pada gelombang dari samping (BEAM_RISK, tidak menghentikan transfer).',
       'Batas SBS-S berlaku untuk domain Toscana SSLNG 5.000–9.000 m³ / LOA 95–120 m (Rev.01 §2.3 hlm.11–12); kapal di luar domain ditandai compatibility belum ada.',
-      'Biaya L2 indikatif = biaya L1 ÷ fill rate; tidak menambah biaya BBM detour/shelter.',
+      'Biaya L2 = biaya L1 ÷ porsi demand terpenuhi + biaya menunggu (BBM kapal saat diam dan LNG yang menguap saat menunggu) ÷ energi terlayani. Sewa kapal tidak ditambah karena sudah dibayar setahun penuh di Layer 1. BBM tambahan karena speed loss atau memutar belum ditambahkan.',
+      `Kerugian blackout = energi tidak terlayani setelah kargo pertama × harga proksi ${opts.blackoutPrice.low}/${opts.blackoutPrice.moderate}/${opts.blackoutPrice.high} USD/MMBtu (HSD pembangkit, bukan BBM kapal dan bukan denda aktual). Ditampilkan terpisah dan tidak mengubah peringkat.`,
+      ...(estimatedBor.length ? [`Laju penguapan (BOR) ${estimatedBor.join(', ')} kosong di database; dipakai perkiraan dari kapasitas: 0,15 × (40.000 ÷ kapasitas)^(1/3) %/hari, sama dengan pola katalog Layer 1. Isi data kapalnya untuk hasil yang lebih tepat.`] : []),
+      'BOG kapal dihitung saat berlayar maupun saat diam bermuatan (antre, sandar, menunggu) dengan BOR yang sama; selama transfer uap dikembalikan ke darat, dan saat isi tinggal heel tidak dihitung.',
       'Awal horizon: isi tangki penerima mengikuti kondisi awal Layer 1 (startup 0% atau steady-state %); jam sebelum kargo pertama saat startup = commissioning, bukan stockout; batas isi = filling_pct, heel = unpumpable_pct; kapasitas tangki = storage per lokasi rancangan Layer 1 (input pengguna atau terminal terapung yang dipilih menimpa).',
       'Rancangan yang diuji = rancangan Layer 1: urutan rute, pembagian lokasi per kapal, hub, mother, feeder dan pembagian satelit. Kandidat hub-spoke dihitung per kapal mother.',
     ],

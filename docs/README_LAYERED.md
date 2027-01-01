@@ -1,5 +1,113 @@
 # Supply Chain LNG 3 Layer — README
 
+## Update 1 Januari 2027
+
+Versi Layer 2: **v17**. Belum di-commit, belum dicoba dengan database, dan tes otomatis belum dijalankan. Pemeriksaan sejauh ini memakai 5 simulasi buatan. Hasil Layer 2 dan benchmark sebelum v17 tidak bisa dibandingkan dengan versi ini.
+
+### Yang dikerjakan dan tempat mengeceknya
+
+| No | Perubahan | Cek di aplikasi | Cek di kode |
+|---|---|---|---|
+| 1 | Grafik muatan LNGC Layer 1, satu siklus perjalanan | Hasil Layer 1, bagian "Muatan LNGC (m³) per siklus" | `lng-cost-fe/src/Pages/Supplychain/layer1/` |
+| 2 | Grafik muatan LNGC Layer 2 per 3 jam, termasuk penguapan saat kapal diam | Layer 2, kartu 4, kolom kanan | [cargoLedger.js](../services/layered/tom/cargoLedger.js) |
+| 3 | Waktu armada dibagi: berlayar, operasi sandar, idle cuaca, idle operasional, perawatan | Layer 2, kartu 4, batang paling atas | [idleLedger.js](../services/layered/tom/idleLedger.js) baris 55 |
+| 4 | Idle dirinci per kejadian: kapal, tempat, waktu, penyebab, LNG menguap, BBM, USD | Layer 2, kartu 5 | [idleLedger.js](../services/layered/tom/idleLedger.js) baris 11 |
+| 5 | Kerugian blackout rendah, moderat, tinggi per lokasi | Layer 2, kartu "Kerugian blackout" | [layer2Cost.js](../services/layered/tom/layer2Cost.js) baris 63 |
+| 6 | Harga proksi 31,52 / 39,04 / 52,64 USD/MMBtu, terpisah dari harga BBM kapal | Form run, langkah Demand, bagian Layer 2, "Harga proksi kerugian blackout" | [layer2Cost.js](../services/layered/tom/layer2Cost.js) baris 27 |
+| 7 | Service level kosong ditulis "tidak tersedia", bukan 100% | Lokasi tanpa demand di Layer 1, Layer 2, dan Excel | [horizonSimulator.js](../services/layered/tom/horizonSimulator.js) baris 51 dan 59 |
+| 8 | Kolom jam blackout di benchmark diperbaiki (dulu berisi jam gangguan cuaca) | Hasil benchmark baru | [benchmarkOne.js](../scripts/benchmarkOne.js) |
+| 9 | BOR kapal yang kosong diperkirakan dari kapasitas, bukan rata 0,15% | Asumsi hasil Layer 2 | [boilOff.js](../services/layered/tom/boilOff.js) |
+
+Rumus dan aturan: [LAYER2_LOGIKA.md](./LAYER2_LOGIKA.md) bagian 5, 6, dan 10.
+
+### Referensi dan letak angkanya
+
+Halaman sumber dibuka pada 1 Januari 2027 dan isinya ditemukan di letak yang ditulis. "PDF" adalah nomor halaman di pembaca PDF. Pengecualian ditulis di bagian "Batas pembuktian".
+
+**A. Jurnal dan standar**
+
+| Dipakai untuk | Isi sumber | Sumber dan letak | Sudah ada di Layer 1? |
+|---|---|---|---|
+| LNG menguap = kapasitas × laju (BOR) × hari | Rumus BOR; 0,10–0,15%/hari bermuatan, 0,06–0,10%/hari ballast | [Dobrota dkk. 2013, Transactions on Maritime Science 2(2)](https://hrcak.srce.hr/file/161548), hal. 97, rumus (1). DOI 10.7225/toms.v02.n02.001 | Ya: Cap × BOR × RTD |
+| Kisaran BOR yang sama | 0,10–0,15% bermuatan, 0,06–0,10% ballast | [Peruško dkk. 2023, J. Mar. Sci. Eng. 11(10):1980](https://www.mdpi.com/2077-1312/11/10/1980), bagian 1, paragraf 3 | Ya: bawaan 0,15% |
+| BOR kapal besar modern | Laju maksimum 0,07%/hari | [Balcombe dkk. 2022, Environ. Sci. Technol. 56(13)](https://pmc.ncbi.nlm.nih.gov/articles/PMC9261184), bagian 2.1. DOI 10.1021/acs.est.2c01383 | Ya: katalog 174.000 m³ = 0,07% |
+| Uap tidak dihitung hilang saat muat dan bongkar | Uap yang terdesak dikembalikan lewat jalur uap balik | Dobrota dkk. 2013, hal. 96 | Tidak: Layer 1 menghitung BOG selama seluruh RTD |
+| Batas isi tangki 98% | Batas isi bawaan 98% | [IMO IGC Code, MSC.370(93) (PDF)](https://wwwcdn.imo.org/localresources/en/KnowledgeCentre/IndexofIMOResolutions/MSCResolutions/MSC.370(93).pdf), pasal 15.3, PDF 136 | Ya: `filling_pct` 0,98 |
+| Uap berlebih tidak dibuang ke udara | Pembuangan untuk menjaga tekanan dilarang, kecuali darurat | IGC Code, pasal 7.1.3, PDF 108 | Ya: kelebihan BOG ke GCU |
+| Uap LNG dipakai sebagai bahan bakar | Muatan sebagai bahan bakar | IGC Code, bab 16, PDF 137; [IMO Fourth GHG Study 2020 (PDF)](https://ghgsmart.imo.org/wp-content/uploads/2023/05/Fourth-IMO-GHG-Study-2020-Full-report-and-annexes_compressed.pdf), PDF 118 | Ya: BOG dipakai dulu, kurangnya dari LNG atau MDO |
+| Waktu kapal dipisah: berlayar, sandar, menunggu | Fase operasi: sandar, lego jangkar, manuver, berlayar | IMO Fourth GHG Study 2020, tabel 16, hal. 66 (PDF 94) | Sebagian: bermuatan, ballast, sandar. Menunggu baru di Layer 2 |
+| Kapal tetap memakai bahan bakar saat menunggu | Daya mesin bantu dan boiler saat sandar dan lego jangkar | IMO Fourth GHG Study 2020, tabel 17, hal. 68 (PDF 96) | Hanya saat sandar |
+| Idle operasional karena tangki penuh atau dermaga dipakai | Penjadwalan LNG dengan batas persediaan dan dermaga | [Halvorsen-Weare & Fagerholt 2013, Ann. Oper. Res. 203](https://doi.org/10.1007/s10479-010-0794-y), hal. 167–168 | Tidak |
+| Konsep nilai kerugian listrik padam untuk NTB | VoLL Lombok dan Sumbawa-Bima; biaya padam Rp37,57 miliar untuk 2021–2023 | [Suwargono & Garniwa 2024, IJECBE 2(2)](https://ijecbe.ui.ac.id/go/article/view/48), definisi PDF 2, biaya hal. 148 (PDF 8). DOI 10.62146/ijecbe.v2i2.48 | Tidak |
+
+**B. Laporan teknis, pendukung**
+
+| Dipakai untuk | Isi sumber | Sumber dan letak |
+|---|---|---|
+| BOR lebih tinggi pada kapal kecil | 0,1–0,15%/hari untuk LNGC besar, 0,2–0,6%/hari untuk LNGC kecil | [CE Delft 2025 (PDF)](https://ce.nl/wp-content/uploads/2026/02/CE_Delft_240546_LNG_boil-off_gas_at_berth_Def.pdf), hal. 17 |
+| LNG tetap menguap saat kapal diam | Tangki 10.000 m³, 0,15% = 15 m³/hari, berapa pun isinya | CE Delft 2025, hal. 14 |
+| Menunggu lama menambah kehilangan BOG | Peringatan risiko untuk LNGC yang menunggu lama | [Steamship Mutual RA 144 (PDF)](https://www.steamshipmutual.com/sites/default/files/medialibrary/files/144%20-%20LNG%20Carriers%20%20Excessive%20Boil%20Off%20Gas%20%28BOG%29%20Exposure.pdf), hal. 1 |
+| Blackout dinilai dari biaya genset diesel pengganti | Dua cara menilai energi tak terlayani: biaya per kWh, atau genset diesel cadangan | [SEforALL, OnSSET 2025 (PDF)](https://www.seforall.org/system/files/2025-12/GridReliaiblityOnSSETWhiteReport.pdf), PDF 7, 9, dan 10 |
+| Pembanding nilai listrik padam | Indonesia USD 3,52/kWh | [Ember 2025 (PDF)](https://ember-energy.org/app/uploads/2025/10/ASEANs-low-carbon-future-flows-through-smart-grids-PDF.pdf), hal. 4 (PDF 5) |
+| Pembanding BOR di pelabuhan | 25% dari laju bermuatan | [Hellenic Shipping News, mengutip Platts](https://www.hellenicshippingnews.com/platts-clarifies-boil-off-rates-used-for-lng-freight-route-cost-calculations/) |
+
+**C. Harga proksi blackout 31,52 / 39,04 / 52,64 USD/MMBtu**
+
+Sumber angkanya adalah **data harga HSD industri 2025–2026 milik tim**, dikalikan inflasi 3% per tahun selama 2 tahun (× 1,03²) dengan kurs Rp17.500/USD. Angka ini tidak berasal dari jurnal dan tidak ada di Layer 1. Ditetapkan sebagai nilai bawaan pada 1 Januari 2027.
+
+| Nilai | Sebelum inflasi | × 1,03² | Hasil periksa |
+|---|---|---|---|
+| Rendah | 29,71 | 31,52 | Cocok dengan tabel Januari–Agustus 2026 |
+| Moderat | 36,80 | 39,04 | Hitungannya benar. Angka 36,80 perlu lampiran data 2025, karena tabel 2026 saja menghasilkan 36,05–36,29 |
+| Tinggi | 49,62 | 52,64 | Cocok dengan tabel Januari–Agustus 2026 |
+
+Pembanding dari luar, bukan asal angkanya:
+
+- Harga B40 industri: [Rp30.550/liter, 15–30 April 2026](https://industri.kontan.co.id/news/harga-solar-industri-b40-naik-jadi-rp-30550-per-liter-ini-penjelasan-pertamina) dan [Rp23,05 juta/kiloliter tanpa pajak, 15–31 Maret 2026](https://industri.kontan.co.id/news/pertamina-patra-niaga-sesuaikan-harga-bbm-industri-marine-berlaku-1531-maret-2026) (Kontan).
+- Nilai kalor solar dan biodiesel: [AFDC](https://afdc.energy.gov/fuels/properties.html), baris "Energy Content (higher heating value)".
+- B50 sejak 1 Juli 2026: Kepmen ESDM 257.K/EK.01/MEM.E/2026, lewat [Kontan](https://industri.kontan.co.id/news/bahlil-resmi-terbitkan-kepmen-soal-b50-yang-berlaku-1-juli-begini-poin-pentingnya).
+
+**Jangan tertukar dengan BBM kapal.** BBM kapal memakai MDO 1.198 USD/ton dan LNG 656 USD/ton dari Layer 1. Harga proksi hanya dipakai untuk energi pembangkit yang tidak terlayani.
+
+**Batas pembuktian**
+
+- Tabel nilai VoLL per pelanggan di jurnal IJECBE berupa gambar, jadi belum terbaca. Cek manual tabel 5, 6, dan 11.
+- Pembagian "idle cuaca" dan "idle operasional" adalah definisi kita. Standar terkait (ISO 29400, DNV-ST-N001) berbayar dan belum dibuka.
+- Kontan, Hellenic, dan Steamship Mutual adalah media atau sumber industri, bukan jurnal.
+
+### Yang sudah ada di Layer 1 dan yang baru di Layer 2
+
+Mesin Layer 1 ada di [marineFuelEngineService.js](../services/marineFuelEngineService.js). Isinya sama dengan kode referensi dan tidak diubah.
+
+| Hal | Layer 1 | Layer 2 |
+|---|---|---|
+| LNG menguap | Kapasitas × BOR × satu RTD penuh, termasuk waktu sandar | Per jam, hanya selama ada muatan di atas heel, termasuk saat menunggu |
+| BOR | Per kapal dari katalog 39 LNGC: 0,6% (600 m³), 0,262% (7.500 m³), 0,07% (174.000 m³) | Data kapal yang sama. Bila kosong, diperkirakan dari kapasitas |
+| Bahan bakar | BOG dipakai dulu, kurangnya LNG atau MDO, lebihnya ke GCU, ditambah pilot MDO | Untuk biaya idle: BBM yang belum tertutup BOG |
+| Nilai kalor | GIIGNL dan ISO 6976:2016, [lngEnergyHelper.js](../utils/lngEnergyHelper.js) | Sama |
+| Cuaca, antre, dan waktu tunggu | Tidak ada | Ada, per 3 jam dan per kejadian |
+| Blackout dan kerugiannya | Tidak ada | Ada, tiga harga proksi |
+
+**Perubahan kode dari pemeriksaan ini.** Dulu kapal tanpa data BOR memakai 0,15%/hari untuk semua ukuran, dan kapal feeder meniru BOR kapal induk. Sekarang Layer 2 memakai `0,15 × (40.000 ÷ kapasitas)^(1/3)`, paling tinggi 0,6%, untuk kapal di bawah 40.000 m³. Rumus ini disimpulkan dari katalog Layer 1 (cocok untuk 24 dari 25 kapal di ukuran itu), bukan kutipan jurnal. Untuk kapal sampai sekitar 17.000 m³ hasilnya masuk kisaran CE Delft (0,2–0,6%); di atas itu sedikit di bawah 0,2%. Nama kapal yang memakai perkiraan muncul di asumsi hasil Layer 2. Kode: [boilOff.js](../services/layered/tom/boilOff.js).
+
+### Yang perlu dicek
+
+1. **Lampiran harga moderat.** Simpan data 2025 yang menghasilkan 36,80 supaya 39,04 bisa ditelusuri saat ditanya.
+2. **BOR di pelabuhan.** Model memakai laju penuh seperti Layer 1; Platts memakai 25%. Uji dengan `port_bor_factor` 0,25.
+3. **Biaya untuk Layer 3 bisa naik**, karena penalti blackout berubah dari 20 menjadi 39,04 USD/MMBtu.
+4. **Asumsi BOR.** Bila nama kapal muncul di asumsi, isi `borPctDay` dari data pembuat kapal.
+
+### Tes yang perlu dijalankan
+
+```
+cd lng-cost-be
+node --test tests/layer2Losses.test.js tests/cargoLedger.test.js tests/layer2RoutesAndDemand.test.js
+cd ../lng-cost-fe
+npx react-scripts test --watchAll=false src/Pages/Supplychain/layer1 src/Pages/Supplychain/layer2
+```
+
+## Cara pakai dan arsitektur
+
 Rumus lengkap dan contoh hitung ada di [LAYERED_MODEL.md](./LAYERED_MODEL.md). Dokumen ini berisi cara pakai, arsitektur, validasi, keterbatasan, dan saran.
 
 Laporan sementara [status dan perbandingan Layer 1–2](./Laporan_Status_LNG_Layer_1_2_Revisi.pdf) membandingkan sistem dengan Marine Facilities Design Basis Rev B2 yang diperiksa, dan membedakan implementasi dari pekerjaan yang belum selesai. Laporan ini bukan desain final atau izin operasi.

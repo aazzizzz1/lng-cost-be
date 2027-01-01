@@ -61,12 +61,13 @@ function weatherImpact(sim) {
   const w = sim.weatherRates || {}, sites = sim.sites || [];
   const calm = pct(sim.calmReference?.serviceLevel), sl = pct(sim.serviceLevel);
   const demandM3Day = sites.reduce((a, x) => a + (Number(x.demandM3Day) || 0), 0), tankM3 = sites.reduce((a, x) => a + (Number(x.tankCapM3) || 0), 0);
-  const worst = sites.reduce((m, x) => (m == null || x.serviceLevel < m.serviceLevel ? x : m), null);
+  const worst = sites.filter((x) => x.serviceLevel != null).reduce((m, x) => (m == null || x.serviceLevel < m.serviceLevel ? x : m), null);
   return {
     energyServiceLevelPct: pct(sim.kpi?.energyServiceLevel),
     calmServiceLevelPct: calm, calmEnergyServiceLevelPct: pct(sim.calmReference?.energyServiceLevel),
     weatherSlDropPct: calm != null && sl != null ? round(calm - sl, 2) : null,
-    units: num(w.units ?? sim.fleetSize), utilizationPct: num(w.utilizationPct),
+    units: num(w.units ?? sim.fleetSize), utilizationPct: num(w.utilizationPct), idleWeatherPct: num(w.idleWeatherPct), idleOperationalPct: num(w.idleOperationalPct),
+    idleUsd: sim.losses?.idle ? sim.losses.idle.weather.usd + sim.losses.idle.operational.usd : null, blackoutSiteH: num(sim.losses?.blackout.siteHours), blackoutUsdModerate: num(sim.losses?.blackout.usd.moderate),
     shelterHPerShip: num(w.shelterHPerShip), shelterPctSea: num(w.shelterPctSea), shelterPctFleet: num(w.shelterPctFleet), downtimePctFleet: num(w.downtimePctFleet),
     tankTotalM3: Math.round(tankM3) || null, tankCoverDays: demandM3Day > 0 ? round(tankM3 / demandM3Day, 2) : null,
     hubStorageM3: num(sim.hub?.storageM3), weakestSite: worst?.name || null, maxHs: num(sim.vwrmValidation?.maxHs),
@@ -83,6 +84,7 @@ function funnelStatus(sim, l2status) {
   const R = (sim && sim.passReasons) || [];
   if (R.includes('PORT_CALL_ABORTED')) return 'L2_FAIL_TOM';          // operabilitas maritim/port (TOM/VWRM) menggagalkan port call
   if (R.includes('COMPATIBILITY_HOLD')) return 'L2_FAIL_COMPAT';      // mismatch kapal↔jetty/FSRU
+  if (R.includes('SERVICE_LEVEL_UNAVAILABLE')) return 'L2_NO_SL';     // tidak ada demand → service level tidak tersedia
   if (R.includes('SERVICE_LEVEL_BELOW_TARGET')) return 'L2_FAIL_SL';  // service level di bawah target
   if (l2status && /lolos/i.test(l2status)) return 'L2_PASS';
   return 'L2_FAIL_SL';
@@ -194,7 +196,8 @@ function trimResult(out) {
 }
 function stripSim(s) {
   if (!s) return null;
-  const { playback, tomCalls, vwrmLegs, ...rest } = s; // buang deret per kunjungan/leg yang besar
+  const { playback, tomCalls, vwrmLegs, cargo, ...rest } = s; // buang deret per kunjungan/leg/3 jam yang besar
+  if (rest.idle) rest.idle = { ...rest.idle, events: undefined };
   if (Array.isArray(rest.sites)) rest.sites = rest.sites.map((x) => ({ ...x, daily: undefined }));
   return rest;
 }
@@ -362,6 +365,7 @@ function buildL1SchemaRecords(out, c) {
     L2_FAIL_SL: 'Service level di bawah target',
     L2_FAIL_TOM: 'Port call gagal (operabilitas maritim TOM/VWRM)',
     L2_FAIL_COMPAT: 'Inkompatibel kapal↔jetty/FSRU',
+    L2_NO_SL: 'Service level tidak tersedia',
     L2_ERROR: 'Error eksekusi kandidat',
   };
   return (op.results || []).map((r) => {
@@ -418,14 +422,15 @@ function buildL1SchemaRecords(out, c) {
       fleetUtilizationPct: pickN(
         sim.fleetUtilisation != null ? sim.fleetUtilisation * 100 : null,
         sim.fleetUtilizationPct,
-        sim.vesselAvailability != null ? sim.vesselAvailability * 100 : null,
+        sim.weatherRates?.utilizationPct,
       ),
       serviceLevelPct: slPct,
       supplyAvailabilityPct: availPct,
       serviceLevelTargetPct: slTargetPct,
       weatherDowntimeHrs: pickN(sim.weatherDowntimeH),
-      blackoutHours: pickN(sim.weatherDowntimeH, sim.blackoutHours),
-      deficitVolM3: pickN(sim.unmetM3, sim.deficitVolM3),
+      // jumlah jam blackout semua lokasi (dulu salah terisi jam downtime cuaca kapal)
+      blackoutHours: pickN(sim.losses?.blackout.siteHours, sim.sites?.length ? sim.sites.reduce((a, x) => a + (Number(x.stockoutH) || 0), 0) : null),
+      deficitVolM3: pickN(sim.kpi?.unservedEnergyM3, sim.unmetM3, sim.deficitVolM3),
       selectedVessels: r.vessel || null,
       selectedHub: sim.hub?.name || null,
       winningTankStrategy: sim.tankStrategy || null,

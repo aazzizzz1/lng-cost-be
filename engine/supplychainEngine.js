@@ -584,6 +584,17 @@ function evaluateVesselReliefCharter({
   };
 }
 
+/** Jumlah energi terlayani (MMBtu) beberapa kapal; null bila ada kapal tanpa hasil simulasi tangki. */
+function sumServedMmbtu(rows) {
+  let total = 0;
+  for (const r of rows) {
+    const served = r?.total_served_energy_mmbtu ?? r?.tankSimSummary?.totalServedMmbtu ?? null;
+    if (served == null || !Number.isFinite(Number(served))) return null;
+    total += Number(served);
+  }
+  return total;
+}
+
 function buildDeliveredMetricsSummary({
   periodMmbtu = 0,
   tacPeriodUsd = 0,
@@ -592,11 +603,12 @@ function buildDeliveredMetricsSummary({
   maintDays = 10,
 } = {}) {
   const targetMmbtu = Number(periodMmbtu) > 0 ? Number(periodMmbtu) : Number(tankSimSummary?.totalTargetMmbtu || 0);
-  const rawSl = tankSimSummary?.serviceLevelEnergyPct ?? tankSimSummary?.clusterServiceLevelPct;
-  let slPct = (tankSimSummary && Number.isFinite(Number(rawSl))) ? Number(rawSl) : 100;
-  slPct = Math.max(0, Math.min(100, slPct));
-  const servedMmbtu = targetMmbtu > 0 ? targetMmbtu * (slPct / 100) : Number(tankSimSummary?.totalServedMmbtu || 0);
-  const unservedMmbtu = Math.max(0, targetMmbtu - servedMmbtu);
+  // Service level tanpa hasil simulasi tangki = null ("tidak tersedia"), tidak pernah dianggap 100%.
+  const rawSl = tankSimSummary?.serviceLevelEnergyPct ?? tankSimSummary?.clusterServiceLevelPct ?? null;
+  const slPct = rawSl != null && Number.isFinite(Number(rawSl)) ? Math.max(0, Math.min(100, Number(rawSl))) : null;
+  const servedMmbtu = slPct == null ? null : targetMmbtu > 0 ? targetMmbtu * (slPct / 100) : Number(tankSimSummary?.totalServedMmbtu || 0);
+  const unservedMmbtu = servedMmbtu == null ? null : Math.max(0, targetMmbtu - servedMmbtu);
+  const round2 = (x) => (x == null ? null : Math.round(x * 100) / 100);
   const designUnitCost = targetMmbtu > 0 ? (Number(tacPeriodUsd || 0) / targetMmbtu) : 0;
   const actualServedUnitCost = servedMmbtu > 0 ? (Number(tacPeriodUsd || 0) / servedMmbtu) : null;
   const calDays = Number(calendarYearDays) > 0 ? Number(calendarYearDays) : 365;
@@ -610,8 +622,8 @@ function buildDeliveredMetricsSummary({
         role: st.role || undefined,
         vesselName: st.vesselName || undefined,
         capM3: st.capM3,
-        serviceLevelEnergyPct: st.serviceLevelEnergyPct ?? st.serviceLevelVolumePct ?? 100,
-        serviceLevelVolumePct: st.serviceLevelVolumePct ?? st.serviceLevelEnergyPct ?? 100,
+        serviceLevelEnergyPct: st.serviceLevelEnergyPct ?? st.serviceLevelVolumePct ?? null,
+        serviceLevelVolumePct: st.serviceLevelVolumePct ?? st.serviceLevelEnergyPct ?? null,
         targetEnergyMmbtu: st.targetEnergyMmbtu ?? 0,
         actualServedMmbtu: st.actualServedMmbtu ?? 0,
         blackoutHours: st.blackoutHours ?? 0,
@@ -624,10 +636,10 @@ function buildDeliveredMetricsSummary({
   const actualServedRounded = actualServedUnitCost != null ? Number(actualServedUnitCost.toFixed(4)) : null;
   return {
     total_target_energy_mmbtu: Math.round(targetMmbtu * 100) / 100,
-    total_served_energy_mmbtu: Math.round(servedMmbtu * 100) / 100,
-    unserved_energy_mmbtu: Math.round(unservedMmbtu * 100) / 100,
-    service_level_energy_pct: Number(slPct.toFixed(4)),
-    service_level_volume_pct: Number(slPct.toFixed(4)),
+    total_served_energy_mmbtu: round2(servedMmbtu),
+    unserved_energy_mmbtu: round2(unservedMmbtu),
+    service_level_energy_pct: slPct == null ? null : Number(slPct.toFixed(4)),
+    service_level_volume_pct: slPct == null ? null : Number(slPct.toFixed(4)),
     vessel_availability_pct: Number(vesselAvailPct.toFixed(4)),
     design_unit_cost_usd_mmbtu: Number(designUnitCost.toFixed(4)),
     actual_served_unit_cost_usd_mmbtu: actualServedRounded,
@@ -6193,7 +6205,7 @@ function buildMultiVesselComboRow({
         ? `Hybrid (Milk-Run + ${singletonClusterCount} Shuttle 1 Titik)`
         : 'Pure Milk-Run (Semua Kapal >= 2 Titik)'));
   const mvTargetMmbtu = kapalCombo.reduce((s, k) => s + Number(k.total_target_energy_mmbtu ?? k.tankSimSummary?.totalTargetMmbtu ?? 0), 0) || annualMmbtu;
-  const mvServedMmbtu = kapalCombo.reduce((s, k) => s + Number(k.total_served_energy_mmbtu ?? k.tankSimSummary?.totalServedMmbtu ?? k.total_target_energy_mmbtu ?? 0), 0) || mvTargetMmbtu;
+  const mvServedMmbtu = sumServedMmbtu(kapalCombo);
   const mvTargetM3 = kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.totalTargetM3 || 0), 0);
   const mvServedM3 = kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.totalServedM3 || 0), 0);
   const mvNormalBlkH = Number(kapalCombo.reduce((s, k) => s + Number(k.tankSimSummary?.normalBlackoutHours || 0), 0).toFixed(4));
@@ -6212,7 +6224,7 @@ function buildMultiVesselComboRow({
       vesselName: k['Nama Kapal'],
     }))
   );
-  const mvSlEnergyPct = mvTargetMmbtu > 0 ? Number(Math.min(100, Math.max(0, (mvServedMmbtu / mvTargetMmbtu) * 100)).toFixed(4)) : 100;
+  const mvSlEnergyPct = mvServedMmbtu != null && mvTargetMmbtu > 0 ? Number(Math.min(100, Math.max(0, (mvServedMmbtu / mvTargetMmbtu) * 100)).toFixed(4)) : null;
   const mvMaintDays = params?.maintenance_days != null ? Number(params.maintenance_days) : 10;
   const mvAvailPct = calDays > 0 ? Number(Math.min(100, Math.max(0, (1 - (mvMaintDays / calDays)) * 100)).toFixed(4)) : 100;
   const mvTacPeriodUsd = ((c_usd / pYearsNum) * (annualDays / calDays)) + o_usd_year;
@@ -6228,8 +6240,8 @@ function buildMultiVesselComboRow({
     totalTargetM3: Math.round(mvTargetM3 * 100) / 100,
     totalServedM3: Math.round(mvServedM3 * 100) / 100,
     totalTargetMmbtu: Math.round(mvTargetMmbtu * 100) / 100,
-    totalServedMmbtu: Math.round(mvServedMmbtu * 100) / 100,
-    totalUnservedMmbtu: Math.round(Math.max(0, mvTargetMmbtu - mvServedMmbtu) * 100) / 100,
+    totalServedMmbtu: mvServedMmbtu == null ? null : Math.round(mvServedMmbtu * 100) / 100,
+    totalUnservedMmbtu: mvServedMmbtu == null ? null : Math.round(Math.max(0, mvTargetMmbtu - mvServedMmbtu) * 100) / 100,
     totalBlackoutHours: mvTotalBlkH,
     normalBlackoutHours: mvNormalBlkH,
     maintBlackoutHours: mvMaintBlkH,
@@ -7305,17 +7317,17 @@ function buildHubSpokeComboRow({
   const requiredOriginPurchaseTonPeriod = endUserDeliveredTonPeriod + motherLossTonPeriod + feederLossTonPeriod;
 
   const feederTargetMmbtuHS = feederCombo.reduce((s, f) => s + Number(f.total_target_energy_mmbtu ?? f.tankSimSummary?.totalTargetMmbtu ?? 0), 0);
-  const feederServedMmbtuHS = feederCombo.reduce((s, f) => s + Number(f.total_served_energy_mmbtu ?? f.tankSimSummary?.totalServedMmbtu ?? f.total_target_energy_mmbtu ?? 0), 0);
+  const feederServedMmbtuHS = sumServedMmbtu(feederCombo);
   const hubLocalTargetMmbtuHS = Math.max(0, annualMmbtu - feederTargetMmbtuHS);
-  const rmSlRatioHS = (rm?.tankSimSummary && Number.isFinite(Number(rm.tankSimSummary.serviceLevelEnergyPct ?? rm.tankSimSummary.clusterServiceLevelPct)))
-    ? Math.min(1, Math.max(0, Number(rm.tankSimSummary.serviceLevelEnergyPct ?? rm.tankSimSummary.clusterServiceLevelPct) / 100))
-    : 1;
-  const hubLocalServedMmbtuHS = hubLocalTargetMmbtuHS * rmSlRatioHS;
+  const rmSlPctHS = rm?.tankSimSummary?.serviceLevelEnergyPct ?? rm?.tankSimSummary?.clusterServiceLevelPct ?? null;
+  const rmSlRatioHS = rmSlPctHS != null && Number.isFinite(Number(rmSlPctHS)) ? Math.min(1, Math.max(0, Number(rmSlPctHS) / 100)) : null;
+  // Tanpa demand lokal di hub, service level kapal induk tidak dibutuhkan.
+  const hubLocalServedMmbtuHS = hubLocalTargetMmbtuHS > 0 ? (rmSlRatioHS == null ? null : hubLocalTargetMmbtuHS * rmSlRatioHS) : 0;
   const hsTotalTargetMmbtu = hubLocalTargetMmbtuHS + feederTargetMmbtuHS;
-  const hsTotalServedMmbtu = hubLocalServedMmbtuHS + feederServedMmbtuHS;
-  const hsSlEnergyPct = hsTotalTargetMmbtu > 0
+  const hsTotalServedMmbtu = hubLocalServedMmbtuHS == null || feederServedMmbtuHS == null ? null : hubLocalServedMmbtuHS + feederServedMmbtuHS;
+  const hsSlEnergyPct = hsTotalServedMmbtu != null && hsTotalTargetMmbtu > 0
     ? Number(Math.min(100, Math.max(0, (hsTotalServedMmbtu / hsTotalTargetMmbtu) * 100)).toFixed(4))
-    : 100;
+    : null;
   const allHsForTank = [rm, ...feederCombo].filter(Boolean);
   const hsNormalBlkH = Number(allHsForTank.reduce((s, v) => s + Number(v.tankSimSummary?.normalBlackoutHours || 0), 0).toFixed(4));
   const hsMaintBlkH = Number(allHsForTank.reduce((s, v) => s + Number(v.tankSimSummary?.maintBlackoutHours || 0), 0).toFixed(4));
@@ -7353,8 +7365,8 @@ function buildHubSpokeComboRow({
     totalTargetM3: hsTotalTargetM3,
     totalServedM3: hsTotalServedM3,
     totalTargetMmbtu: Math.round(hsTotalTargetMmbtu * 100) / 100,
-    totalServedMmbtu: Math.round(hsTotalServedMmbtu * 100) / 100,
-    totalUnservedMmbtu: Math.round(Math.max(0, hsTotalTargetMmbtu - hsTotalServedMmbtu) * 100) / 100,
+    totalServedMmbtu: hsTotalServedMmbtu == null ? null : Math.round(hsTotalServedMmbtu * 100) / 100,
+    totalUnservedMmbtu: hsTotalServedMmbtu == null ? null : Math.round(Math.max(0, hsTotalTargetMmbtu - hsTotalServedMmbtu) * 100) / 100,
     totalBlackoutHours: hsTotalBlkH,
     normalBlackoutHours: hsNormalBlkH,
     maintBlackoutHours: hsMaintBlkH,

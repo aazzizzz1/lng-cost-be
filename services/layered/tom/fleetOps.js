@@ -6,11 +6,44 @@
  */
 const { simulatePortCall } = require('./tomPortCallSimulator');
 const { simulateLeg, nmBetween } = require('./vwrmEngine');
+const { recordSail, recordTransfer, recordHold } = require('./cargoLedger');
+const { recordIdle } = require('./idleLedger');
+
+// Fase yang memindahkan LNG: uap di tangki kapal dikembalikan ke darat (vapour return), jadi tidak dihitung susut.
+const TRANSFER_PHASES = new Set(['RAMP_UP', 'CARGO_TRANSFER', 'CARGO_STOP', 'RESTART', 'RAMP_DOWN']);
+const PORT_WAITS = new Set(['WAIT_BERTH', 'WAIT_CONNECT', 'CARGO_STOPPED', 'WAIT_DEPARTURE']);
 
 /** @param {object} a { cfg, terminal, nodes (lokasi penerima/hub), zeroDev } */
 function createFleetOps({ cfg, terminal, nodes, zeroDev = false }) {
   const tomOpt = cfg.tomOptions || {};
   const wx = cfg.weather;
+  const H = cfg.horizonDays * 24;
+  // BOG saat kapal bermuatan diam (antre, sandar, menunggu) = BOR laden × faktor ini. Bawaan 1, sama dengan Layer 1 yang
+  // menghitung BOG sepanjang siklus. 0 = hanya saat berlayar (paritas workbook Excel dan uji zero-deviation).
+  const portBorFactor = zeroDev ? 0 : Math.min(1, Math.max(0, Number(cfg.params?.port_bor_factor ?? 1)));
+
+  /** Susut BOG selama kapal diam pada [t0, t1] (dipotong di akhir horizon), tidak pernah di bawah heel. */
+  const holdBog = (v, t0, t1, weather = false) => {
+    const end = Math.min(t1, H);
+    const m3 = end > t0 ? Math.min(Math.max(0, v.cargo - v.heelOnboard), v.cap * v.borDay * portBorFactor * ((end - t0) / 24)) : 0;
+    if (!(m3 > 0)) return 0;
+    v.cargo -= m3; v.bogLossM3 += m3;
+    if (cfg.recordTrack !== false) recordHold(v, t0, end, m3, weather);
+    return m3;
+  };
+  /** Kejadian menunggu di luar kunjungan pelabuhan (tangki penuh, stok hub, antre dermaga, jadwal bergilir). */
+  const idle = (v, code, t0, t1, site, cause) => recordIdle(v, H, { code, t0, t1, site, cause, bogM3: code === 'STAGGER' ? 0 : holdBog(v, t0, t1) });
+  /** Susut dan kejadian menunggu untuk fase-fase non-transfer satu kunjungan. */
+  const holdPhases = (v, phases, pc, site) => {
+    for (const m of phases) {
+      const waiting = PORT_WAITS.has(m.code);
+      const m3 = holdBog(v, m.startH, m.endH, waiting);
+      if (!waiting) { v.bogBerthM3 = (v.bogBerthM3 || 0) + m3; continue; }
+      const hs = (pc.envSeries || []).filter((e) => e.tH + 3 > m.startH && e.tH < m.endH && e.hs != null).map((e) => e.hs);
+      const note = m.note || (m.code === 'CARGO_STOPPED' ? [...pc.milestones].reverse().find((x) => x.code === 'CARGO_STOP' && x.startH <= m.startH)?.note : null);
+      recordIdle(v, H, { code: /^(UNKNOWN_HOLD|HOLD_NOT)|tidak compatible/.test(note || '') ? 'DATA_HOLD' : m.code, t0: m.startH, t1: m.endH, site, cause: note, hsMaxM: hs.length ? Math.max(...hs) : null, bogM3: m3 });
+    }
+  };
 
   const legKey = (a, b) => `${a}|${b}`;
   const nodeByName = new Map([[terminal.name, terminal], ...nodes.map((s) => [s.name, s])]);
@@ -77,6 +110,7 @@ function createFleetOps({ cfg, terminal, nodes, zeroDev = false }) {
       const qH = freeAt - v.t;
       v.segments.push({ type: 'QUEUE', role, site: locName, lat, lon, startH: +v.t.toFixed(2), endH: +freeAt.toFixed(2), note: 'Menunggu berth (antrean kapal)' });
       v.budget.berthQueueH = (v.budget.berthQueueH || 0) + qH; v.budget.idleH += qH;
+      idle(v, 'BERTH_QUEUE', v.t, freeAt, locName);
       v.t = freeAt;
     }
     const pc = simulatePortCall({
@@ -88,6 +122,21 @@ function createFleetOps({ cfg, terminal, nodes, zeroDev = false }) {
       weather: (tH, loc) => { const w = wx.samplePort ? wx.samplePort(tH, locName) : wx.sample(tH, lat, lon); return w ? { hs: w.wave, windKt: w.windKt, windDirDeg: w.windDirDeg, waveDirDeg: w.waveDirDeg, currentDirDeg: w.currentDirDeg, source: w.source } : null; },
       options: tomOpt,
     });
+    // BOG selama kapal diam. Bongkar: semua fase sebelum transfer selesai mengurangi LNG yang bisa dibongkar. Muat: yang sesudahnya
+    // dihitung setelah kargo masuk (afterTransfer).
+    const phases = pc.milestones.filter((m) => m.endH > m.startH && !TRANSFER_PHASES.has(m.code));
+    const moves = pc.milestones.filter((m) => m.code === 'CARGO_TRANSFER');
+    const cut = !moves.length ? Infinity : role === 'LOAD' ? moves[0].startH : moves[moves.length - 1].endH;
+    holdPhases(v, phases.filter((m) => m.startH < cut), pc, locName);
+    pc.phasesAfter = phases.filter((m) => m.startH >= cut);
+    if (role === 'UNLOAD') {
+      const avail = Math.max(0, v.cargo - v.heelOnboard), full = pc.transferredRawM3 ?? pc.transferredM3 ?? 0;
+      if (full > avail + 1e-9) {
+        const f = avail / full;
+        pc.transferredRawM3 = full * f; pc.transferredM3 = (pc.transferredM3 || 0) * f;
+        for (const m of moves) if (m.volumeM3) m.volumeM3 = Math.round(m.volumeM3 * f);
+      }
+    }
     const a = agg.tom; a.calls++;
     for (const k of ['waitBerthH', 'waitConnectH', 'stoppedH', 'stops', 'restarts', 'plannedEarlyStops', 'unknownHoldH', 'contingencyH', 'departureWaitH', 'disconnectsUnderWeather', 'assumedSteps', 'steps']) a[k] += pc.stats[k] || 0;
     if (pc.ocimf) {
@@ -113,6 +162,18 @@ function createFleetOps({ cfg, terminal, nodes, zeroDev = false }) {
     (berthBusy[locName] ||= []).push([pc.arrivalH, pc.departAtRawH ?? pc.departAtH]);
     v.t = pc.departAtRawH ?? pc.departAtH; // waktu tanpa pembulatan (pembulatan 0,01 j hanya untuk tampilan)
     return pc;
+  };
+
+  /** Tunda berangkat dan shelter di dalam satu pelayaran; BOG leg dibagi menurut jam. */
+  const recordSailIdle = (v, leg, res, endT, legBogM3) => {
+    const perH = endT > res.startH ? legBogM3 / (endT - res.startH) : 0;
+    const noteOf = (mode, t) => [...res.events].reverse().find((e) => e.mode === mode && e.tH <= t + 0.01)?.note;
+    const add = (code, t0, t1, site, cause, hsMaxM) => recordIdle(v, H, { code, t0, t1, site, cause, hsMaxM, bogM3: perH * Math.max(0, Math.min(t1, H) - t0) });
+    const delay = res.stats.delayDepartureH || 0, sea = `${leg.from} → ${leg.to}`;
+    if (delay > 0) add('DELAY_DEPARTURE', res.startH, res.startH + delay, leg.from, noteOf('WAIT_DEPARTURE', res.startH + delay));
+    let left = res.stats.shelterH || 0;
+    for (const p of res.track || []) if (p.mode === 'SHELTER' && p.heldH > 0) { add('SHELTER', p.tH - p.heldH, p.tH, sea, noteOf('SEEK_SHELTER', p.tH - p.heldH), p.hs ?? null); left -= p.heldH; }
+    if (left > 0.5) add('SHELTER', res.startH + delay, res.startH + delay + left, sea, noteOf('SHELTER', endT)); // profil LEGACY tidak mencatat jam tiap shelter
   };
 
   const sail = async (v, to) => {
@@ -173,12 +234,21 @@ function createFleetOps({ cfg, terminal, nodes, zeroDev = false }) {
     if (res.stats.shelters || res.stats.reroutes || res.stats.delayDepartureH || res.stats.contingencyH) pushEvt({ tH: res.startH, vessel: v.name, layer: 'VWRM', site: `${leg.from} → ${leg.to}`, summary: `Shelter ${res.stats.shelters}× (${res.stats.shelterH} j), reroute ${res.stats.reroutes}× (+${res.stats.rerouteNm} NM), tunda berangkat ${res.stats.delayDepartureH} j${res.stats.contingencyH ? `, contingency ${res.stats.contingencyH} j` : ''}`, decisions: res.events.filter((e) => !['NORMAL', 'CONTINUE', 'DEPART'].includes(e.mode)).slice(0, 6).map((e) => `${e.zone ? `${e.zone} ` : ''}${e.mode}: ${e.note || `Hs ${e.hs} m`}`) });
     // BOG susut selama pelayaran (laden) — L2-12: akumulasi kehilangan untuk neraca energi
     const endT = res.endRawH ?? res.endH; // waktu tanpa pembulatan
+    const cargoBefore = v.cargo;
     if (v.cargo > v.heelOnboard) { const bog = v.cap * v.borDay * ((endT - res.startH) / 24); const nc = Math.max(v.heelOnboard, v.cargo - bog); v.bogLossM3 += v.cargo - nc; v.cargo = nc; }
+    if (cfg.recordTrack !== false) recordSail(v, res, cargoBefore, v.cargo, sailedWaypoints ? res.stats.rerouteNm || 0 : 0);
+    recordSailIdle(v, leg, res, endT, cargoBefore - v.cargo);
     if ((res.stats.shelters > 0) || ((res.stats.contingencyH || 0) > 0) || ((res.stats.delayDepartureH || 0) > 0)) v._tripBad = true; // L2-08
     v.at = to; v.t = endT;
   };
 
-  return { agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail };
+  /** Dipanggil setelah simulator mengubah v.cargo: catat volume yang berpindah, lalu susut dan tunggu sesudah transfer. */
+  const afterTransfer = (v, pc, role, m3, site) => {
+    if (cfg.recordTrack !== false) recordTransfer(v, pc, role, m3);
+    holdPhases(v, pc.phasesAfter || [], pc, site);
+  };
+
+  return { agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail, idle, afterTransfer };
 }
 
 const CALL_H = 12; // perkiraan lama satu kunjungan di luar waktu transfer
@@ -204,7 +274,7 @@ function needsDispatch(sites, lead, cycleH) {
  * Metrik cuaca yang dinormalkan. Jam shelter mentah tidak dapat dibandingkan antartopologi/demand karena jumlah kapal dan
  * jam layarnya berbeda (hub-spoke memakai 2–4 kapal), jadi dilaporkan per jam armada, per kapal dan per jam layar.
  */
-function fleetWeatherRates({ agg, budget, fleetH, units }) {
+function fleetWeatherRates({ agg, budget, fleetH, units, idle }) {
   const pct = (a, b) => (b > 0 ? +((100 * a) / b).toFixed(2) : 0);
   const sea = (budget.sailingH || 0) + (budget.vwrmStopH || 0);
   const downH = (budget.tomWaitH || 0) + (budget.vwrmStopH || 0);
@@ -212,7 +282,8 @@ function fleetWeatherRates({ agg, budget, fleetH, units }) {
     units, sailingH: +(budget.sailingH || 0).toFixed(1), sailedNm: Math.round(agg.vwrm.sailedNm),
     shelterHPerShip: +(agg.vwrm.shelterH / Math.max(1, units)).toFixed(1), shelterPctFleet: pct(agg.vwrm.shelterH, fleetH), shelterPctSea: pct(agg.vwrm.shelterH, sea),
     downtimePctFleet: pct(downH, fleetH), portWaitPctFleet: pct(budget.tomWaitH || 0, fleetH), slowPctFleet: pct(budget.vwrmSlowH || 0, fleetH),
-    utilizationPct: pct((budget.sailingH || 0) + (budget.portH || 0), fleetH),
+    // Utilisasi = jam produktif saja (berlayar + operasi sandar). Menunggu cuaca di pelabuhan dulu ikut terhitung di sini.
+    utilizationPct: idle.utilizationPct, idleWeatherPct: idle.pct.weatherIdle, idleOperationalPct: idle.pct.operationalIdle, maintenancePct: idle.pct.maintenance,
   };
 }
 

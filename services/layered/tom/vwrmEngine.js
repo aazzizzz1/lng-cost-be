@@ -234,17 +234,20 @@ function simulateLegRev06(p) {
   const zoneAt = (w, frac = 0) => P.zoneOf({ hs: w.hs, windKt: w.windKt, lim, speedLossFrac: frac });
   // Zona terburuk di depan (forecast lookahead) pada rute langsung / terlindung
   const aheadWorst = (tH, sNm, speed, horizonH, shelteredRoute) => {
-    let worst = 'Z0', maxHs = 0;
+    let worst = 'Z0', maxHs = 0, maxWindKt = 0;
     const rank = { Z0: 0, Z1: 1, UNKNOWN: 1, Z2: 2, Z3: 3 };
     for (let h = 0; h <= horizonH; h += 3) {
       const w = wxAt(tH + h, Math.min(distNm, sNm + speed * h));
       const e = shelteredRoute && isNum(w.hs) ? { ...w, hs: w.hs * cls.detourHsFactor } : w;
       const z = zoneAt(e);
       if (isNum(e.hs)) maxHs = Math.max(maxHs, e.hs);
+      if (isNum(e.windKt)) maxWindKt = Math.max(maxWindKt, e.windKt);
       if (rank[z] > rank[worst]) worst = z;
     }
-    return { zone: worst, maxHs };
+    return { zone: worst, maxHs, maxWindKt };
   };
+  /** Batas yang terlampaui di rute, mis. "angin 28 kn (batas 27 kn)"; bisa ombak, angin, atau keduanya. */
+  const overLimit = (x) => [x.maxHs >= lim.hsAvoid && `ombak ${x.maxHs.toFixed(2)} m (batas ${lim.hsAvoid} m)`, lim.windAvoidKt != null && x.maxWindKt >= lim.windAvoidKt && `angin ${x.maxWindKt.toFixed(0)} kn (batas ${lim.windAvoidKt} kn)`].filter(Boolean).join(' dan ') || `ombak ${x.maxHs.toFixed(2)} m, angin ${x.maxWindKt.toFixed(0)} kn`;
 
   // ── Belum berangkat: DEPART | REROUTE | WAIT_DEPARTURE ──
   // Tanpa REROUTE & WAIT: kapal berangkat sesuai jadwal dan menerapkan respons pilihan saat bertemu batas di laut.
@@ -258,12 +261,12 @@ function simulateLegRev06(p) {
       if (alt.zone !== 'Z3') {
         const extra = distNm * (cls.detourDistanceFactor - 1);
         distNm += extra; stats.rerouteNm += extra; stats.reroutes++; rerouted = true;
-        mark('REROUTE', alt.zone, w0, `Rute langsung Z3 (Hs ${direct.maxHs.toFixed(1)} m) → rute terlindung +${extra.toFixed(0)} NM`);
+        mark('REROUTE', alt.zone, w0, `Rute langsung Z3 (${overLimit(direct)}) → rute terlindung +${extra.toFixed(0)} NM`);
         break;
       }
       if (!rsp.wait) { mark('DEPART', zoneAt(w0), w0, 'Rute langsung & terlindung Z3; tunda berangkat tidak dipilih — berangkat sesuai jadwal'); break; }
       if (stats.delayDepartureH >= o.maxDelayDepartureH) { mark('DEPART', 'Z4', w0, 'Batas tunggu berangkat tercapai — berangkat dengan contingency'); break; }
-      mark('WAIT_DEPARTURE', 'Z3', w0, `Semua rute Z3 (Hs ${direct.maxHs.toFixed(1)} m ≥ avoid ${lim.hsAvoid} m)`);
+      mark('WAIT_DEPARTURE', 'Z3', w0, `Semua rute melewati batas: ${overLimit(direct)}`);
       stats.delayDepartureH += 3; t += 3;
     }
   }

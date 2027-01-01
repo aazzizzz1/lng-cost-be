@@ -134,6 +134,11 @@ function validateSupplyChainInput(req, res, next) {
     return res.status(400).json({ error: 'layer2AnalogYear harus tahun 1990–2100' });
   }
   if (b.layer2HubBufferParcels != null && b.layer2HubBufferParcels !== '' && !(Number(b.layer2HubBufferParcels) >= 0 && Number(b.layer2HubBufferParcels) <= 3)) return res.status(400).json({ error: 'layer2HubBufferParcels harus 0–3 kargo feeder' });
+  if (b.layer2BlackoutPriceUsdMmbtu != null) {
+    const given = Object.entries(b.layer2BlackoutPriceUsdMmbtu).filter(([, x]) => x !== '' && x != null);
+    const price = require('../services/layered/tom/layer2Cost').blackoutPriceOf(b.layer2BlackoutPriceUsdMmbtu);
+    if (given.some(([, x]) => !(Number(x) > 0)) || !(price.low <= price.moderate && price.moderate <= price.high)) return res.status(400).json({ error: 'Harga proksi blackout harus angka > 0 USD/MMBtu dan berurutan: rendah ≤ moderat ≤ tinggi' });
+  }
   if (b.layer2WeatherScenario && !['nominal', 'stress', 'both'].includes(b.layer2WeatherScenario)) {
     return res.status(400).json({ error: 'layer2WeatherScenario harus nominal, stress atau both' });
   }
@@ -353,6 +358,7 @@ function validateSupplyChainInput(req, res, next) {
     'layer2WeatherSource',
     'layer2AnalogYear',
     'layer2HubBufferParcels',
+    'layer2BlackoutPriceUsdMmbtu',
   ]);
   const canonicalParams = (b.params && typeof b.params === 'object' && !Array.isArray(b.params))
     ? Object.fromEntries(Object.entries(b.params).filter(([k]) => !RUNTIME_EPHEMERAL_PARAM_KEYS.has(k)))

@@ -186,7 +186,7 @@ function createSlot() {
 const FUNNEL_COLS = ['runUid', 'scenarioId', 'logicVersion', 'outputClass', 'terminalName', 'scopeLabel', 'numNodes', 'topology', 'designTopology',
   'demandPct', 'demandBbtud', 'year', 'vessel', 'capacityM3', 'units', 'hub', 'feeders', 'hubStorageM3', 'hubBufferM3', 'hubBufferUsdMmbtu', 'tankTotalM3', 'tankCoverDays',
   'l1Rank', 'l1CostUsdMmbtu', 'l1ServiceLevelPct', 'calmServiceLevelPct', 'serviceLevelPct', 'energyServiceLevelPct', 'weatherSlDropPct', 'serviceLevelTargetPct',
-  'l2RawStatus', 'funnelStatus', 'weakestSite', 'fillRatePct', 'supplyAvailabilityPct', 'vesselAvailPct', 'utilizationPct',
+  'l2RawStatus', 'funnelStatus', 'weakestSite', 'fillRatePct', 'supplyAvailabilityPct', 'vesselAvailPct', 'utilizationPct', 'idleWeatherPct', 'idleOperationalPct', 'idleUsd', 'blackoutSiteH', 'blackoutUsdModerate',
   'shelterH', 'shelterHPerShip', 'shelterPctSea', 'downtimePctFleet', 'weatherDowntimeH', 'waitBerthH', 'stops', 'shelters', 'reroutes', 'rerouteNm', 'maxHs',
   'l2CostUsdMmbtu', 'selected', 'error'];
 

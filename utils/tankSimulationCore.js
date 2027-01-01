@@ -1217,10 +1217,10 @@ function runClusterPass({
     st.unservedEnergyMmbtu = Math.max(0, st.targetEnergyMmbtu - st.actualServedMmbtu);
     st.serviceLevelVolumePct = st.targetDemandM3 > 0
       ? Number(Math.min(100, Math.max(0, (st.actualServedM3 / st.targetDemandM3) * 100)).toFixed(4))
-      : 100;
+      : null; // tanpa demand: service level tidak terdefinisi
     st.serviceLevelEnergyPct = st.targetEnergyMmbtu > 0
       ? Number(Math.min(100, Math.max(0, (st.actualServedMmbtu / st.targetEnergyMmbtu) * 100)).toFixed(4))
-      : 100;
+      : null;
     st.heelBreached = st.blackoutHours > 0 || (st.isCommissioned && st.minOperationalLevelM3 <= st.heelLimitM3 + 1e-6);
     // R03 / CORE-06: Relief vessel trigger STRICTLY scoped to M11W2 maintenance window deficit/heel breach
     st.maintHeelBreached = m11w2Window.maintDays > 0 && (
@@ -1238,7 +1238,7 @@ function runClusterPass({
   const totalUnservedMmbtu = Math.max(0, totalTargetMmbtu - totalServedMmbtu);
   const serviceLevelEnergyPct = totalTargetMmbtu > 0
     ? Number(Math.min(100, Math.max(0, (totalServedMmbtu / totalTargetMmbtu) * 100)).toFixed(4))
-    : 100;
+    : null;
   const clusterServiceLevelPct = serviceLevelEnergyPct;
   const vesselAvailabilityPct = calDays > 0
     ? Number(Math.min(100, Math.max(0, (1 - (m11w2Window.maintDays / calDays)) * 100)).toFixed(4))
@@ -1351,8 +1351,8 @@ function simulateShipSyncedClusterTanks({
       totalTargetMmbtu: 0,
       totalServedMmbtu: 0,
       totalUnservedMmbtu: 0,
-      serviceLevelEnergyPct: 100,
-      clusterServiceLevelPct: 100,
+      serviceLevelEnergyPct: null,
+      clusterServiceLevelPct: null,
       vesselAvailabilityPct: availPctEmpty,
       maxTripDropM3: 0,
       massConservationOk: true,

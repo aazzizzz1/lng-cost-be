@@ -38,7 +38,9 @@ function buildConfig(inp, weather) {
   // kunci storage_bor_pct_day = 0 agar KPI engine sama persis dengan rumus. Hub-spoke = engine-truth (belum ada
   // rumus tandingan di workbook) → pakai nilai input apa adanya.
   const storageBor = topology === 'hub-spoke' ? num(inp.storage_bor_pct_day, 0.04) : 0;
-  const params = { filling_pct: num(inp.fill_pct, 0.98), unpumpable_pct: num(inp.unpump_pct, 0.05), maintenance_days: num(inp.maint_days, 10), storage_bor_pct_day: storageBor };
+  const params = { filling_pct: num(inp.fill_pct, 0.98), unpumpable_pct: num(inp.unpump_pct, 0.05), maintenance_days: num(inp.maint_days, 10), storage_bor_pct_day: storageBor,
+    // Rumus workbook milk-run/P2P hanya memodelkan BOG saat berlayar → BOG di pelabuhan dimatikan agar engine dan rumus sebanding.
+    port_bor_factor: topology === 'hub-spoke' ? 1 : 0 };
   const fillMax = params.filling_pct;
   const locs = [0, 1, 2, 3].map((i) => ({
     name: String(loc('loc_name', i, `Lokasi ${i}`)), lat: num(loc('loc_lat', i, 0), 0), lon: num(loc('loc_lon', i, 0), 0),

@@ -44,9 +44,10 @@ function normLayer2(b = {}) {
   const vwrmPolicy = require('./tom/layer2Operability').normalizeVwrmPolicy(b.vwrmOptions);
   const l1Params = { filling_pct: Number(b.l1Params?.filling_pct) || undefined, unpumpable_pct: b.l1Params?.unpumpable_pct != null ? Number(b.l1Params.unpumpable_pct) : undefined };
   const layer2InitialFillPct = b.layer2InitialFillPct != null && Number(b.layer2InitialFillPct) >= 0 && Number(b.layer2InitialFillPct) <= 1 ? Number(b.layer2InitialFillPct) : undefined;
-  return { serviceLevelTarget: sl, horizonDays, tomOptions, pairCompatibility, vwrmPolicy, l1Params, layer2InitialFillPct };
+  const blackoutPriceUsdMmbtu = Number(b.blackoutPriceUsdMmbtu) > 0 ? Number(b.blackoutPriceUsdMmbtu) : undefined;
+  return { serviceLevelTarget: sl, horizonDays, tomOptions, pairCompatibility, vwrmPolicy, l1Params, layer2InitialFillPct, blackoutPriceUsdMmbtu };
 }
-const layer2Key = (o) => JSON.stringify([o.serviceLevelTarget, o.horizonDays, o.tomOptions, o.pairCompatibility || null, o.vwrmPolicy || null, o.l1Params || null, o.layer2InitialFillPct ?? null]);
+const layer2Key = (o) => JSON.stringify([o.serviceLevelTarget, o.horizonDays, o.tomOptions, o.pairCompatibility || null, o.vwrmPolicy || null, o.l1Params || null, o.layer2InitialFillPct ?? null, o.blackoutPriceUsdMmbtu ?? null]);
 
 const runs = new LruCache('runs', 20);
 const BASELINE_DIR = path.join(__dirname, '../../data/layered/baselines');
@@ -87,7 +88,7 @@ async function prepare(body, profiler) {
     ...ctx, fc, profiler, params: shipOver, topK: params.topK, topologyMode: params.topologyMode, overrides: params.overrides, rasterStride: params.rasterStride, pool: getPool(), lngEnergyMmbtuPerM3,
     // Layer 2: target service level (bawaan 90 %), panjang time horizon (hari) dan opsi TOM Rev.03.1 → runLayer2
     serviceLevelTarget: params.serviceLevelTarget, horizonDays: params.horizonDays, tomOptions: params.tomOptions, pairCompatibility: params.pairCompatibility,
-    vwrmPolicy: params.vwrmPolicy, l1Params: params.l1Params, layer2InitialFillPct: params.layer2InitialFillPct,
+    vwrmPolicy: params.vwrmPolicy, l1Params: params.l1Params, layer2InitialFillPct: params.layer2InitialFillPct, blackoutPriceUsdMmbtu: params.blackoutPriceUsdMmbtu,
   }, fc };
 }
 

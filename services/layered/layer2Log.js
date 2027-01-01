@@ -151,8 +151,8 @@ function logCandidate(log, out, i, total, extra = {}) {
     const sd = sim.horizon?.startDate;
     log.sub(`Simulasi horizon ${label} — ${sim.horizon?.days} hari, ${sim.fleetSize} kapal, ${sim.trips} trip, respons batas ${sim.exceedAction}`);
     log.kv('Cuaca', `${sim.weather?.mode || '-'} · sampel per sumber ${JSON.stringify(sim.weather?.stats?.bySource || {})}`);
-    log.calc('Service level', `MIN lokasi, terlayani ÷ demand (${(sim.sites || []).map((s) => `${s.name} ${n(s.serviceLevel * 100, 1)}%`).join(', ')})`, `${n(sim.serviceLevel * 100, 2)}% vs target ${n(sim.serviceLevelTarget * 100, 0)}% → ${sim.pass ? 'LOLOS' : 'GAGAL'}`);
-    log.calc('Fill rate', 'konsumsi ÷ demand', `${n(sim.fillRate * 100, 2)}%`);
+    log.calc('Service level', `MIN lokasi, terlayani ÷ demand (${(sim.sites || []).map((s) => `${s.name} ${s.serviceLevel == null ? 'tidak tersedia' : `${n(s.serviceLevel * 100, 1)}%`}`).join(', ')})`, `${sim.serviceLevel == null ? 'tidak tersedia' : `${n(sim.serviceLevel * 100, 2)}%`} vs target ${n(sim.serviceLevelTarget * 100, 0)}% → ${sim.pass ? 'LOLOS' : 'GAGAL'}`);
+    log.calc('Fill rate', 'konsumsi ÷ demand', sim.fillRate == null ? 'tidak tersedia' : `${n(sim.fillRate * 100, 2)}%`);
     const db = sim.downtimeBreakdownH;
     if (db) {
       log.calc('Availability kapal', `1 − (perawatan ${n(db.maintenance, 1)} + tunggu/stop TOM ${n(db.tomWait, 1)} + shelter/tunda berangkat VWRM ${n(db.vwrmStop, 1)}) j ÷ ${n(sim.fleetHours, 0)} jam-kapal`, `${n(sim.vesselAvailability * 100, 2)}%`);
@@ -160,6 +160,19 @@ function logCandidate(log, out, i, total, extra = {}) {
     } else log.calc('Availability kapal', `1 − (downtime cuaca ${n(sim.weatherDowntimeH, 1)} j + maintenance) ÷ jam armada`, `${n(sim.vesselAvailability * 100, 2)}%`);
     const tb = sim.timeBudgetH || {};
     log.kv('Anggaran waktu armada', `berlayar ${n(tb.sailingH, 1)} · di pelabuhan ${n(tb.portH, 1)} (termasuk tunggu TOM ${n(tb.tomWaitH, 1)}) · shelter/tunda ${n(tb.vwrmStopH, 1)} · perawatan ${n(tb.maintenanceH, 1)} · idle ${n(tb.idleH, 1)} j`);
+    const id = sim.idle, ls = sim.losses;
+    if (id) {
+      log.calc('Utilisasi armada', `berlayar ${n(id.pct.sailing, 1)}% + operasi sandar ${n(id.pct.berth, 1)}% (idle cuaca ${n(id.pct.weatherIdle, 1)}% · idle operasional ${n(id.pct.operationalIdle, 1)}% · perawatan ${n(id.pct.maintenance, 1)}%)`, `${n(id.utilizationPct, 1)}%`);
+      log.sub(`Waktu menunggu per kejadian (${id.events.length} kejadian; rincian lengkap di file unduhan)`);
+      for (const k of id.byEvent) log.line(`   ${pad(k.group === 'WEATHER' ? 'CUACA' : 'OPERASIONAL', 12)} ${pad(k.label, 56)} ${k.count}× · ${n(k.hours, 1)} j (terlama ${n(k.maxH, 1)}) · LNG menguap ${n(k.bogM3, 1)} m³ · USD ${n(k.usd, 0)}`);
+      for (const e of id.events) log.detail(`     #${pad(e.n, 4)} ${pad(e.unit, 18)} ${pad(e.label, 56)} ${pad(e.site, 30)} ${Hfmt(e.startH, sd)} → ${Hfmt(e.endH, sd)} · ${n(e.hours, 1)} j · LNG ${n(e.bogM3, 1)} m³ · USD ${n(e.usd, 0)}${e.cause ? ` · ${e.cause}` : ''}${e.hsMaxM != null ? ` · Hs maks ${n(e.hsMaxM, 2)} m` : ''}`);
+    }
+    if (ls) {
+      const b = ls.blackout, usd = (x) => `${n(x.low, 0)} / ${n(x.moderate, 0)} / ${n(x.high, 0)}`;
+      if (ls.idle) log.calc('Kerugian idle (USD)', `cuaca ${n(ls.idle.weather.usd, 0)} + operasional ${n(ls.idle.operational.usd, 0)}; BBM kapal ${n(ls.idle.prices.shipFuelUsdPerTon, 0)} USD/ton, LNG ${n(ls.idle.prices.lngUsdPerTon, 0)} USD/ton`, `${n(ls.idle.weather.usd + ls.idle.operational.usd, 0)}${ls.idle.fuelDataMissing.length ? ` (BBM tidak tersedia: ${ls.idle.fuelDataMissing.join(', ')})` : ''}`);
+      log.calc('Kerugian blackout (USD)', `${n(b.unservedMmbtu, 0)} MMBtu × ${Object.values(b.priceUsdMmbtu).join(' / ')} USD/MMBtu (rendah/moderat/tinggi; proksi, bukan denda)`, usd(b.usd));
+      for (const s of b.sites) if (s.hours > 0 || s.startupH > 0) log.kv(`Blackout ${s.name}`, `${s.events}× · ${n(s.hours, 1)} j · terlama ${n(s.longestH, 1)} j · ${n(s.unservedMmbtu, 0)} MMBtu · USD ${usd(s.usd)}${s.startupH > 0 ? ` · masa pengisian awal ${n(s.startupH, 1)} j (${n(s.startupUnservedMmbtu, 0)} MMBtu, tidak dihitung)` : ''}`);
+    }
     for (const st of sim.sites || []) log.kv(`Inventori ${st.name}`, `tangki ${st.tankCapM3} m³ · demand ${n(st.demandM3Day, 1)} m³/hari · ${st.calls} bongkar · tersalur ${st.deliveredM3} m³ · stockout ${n(st.stockoutH, 1)} j · fill ${n(st.fillRate * 100, 2)}%`);
     const v = sim.vwrm || {};
     log.kv('VWRM total', `${v.legs} leg · shelter ${v.shelters}× ${n(v.shelterH, 1)} j · reroute ${v.reroutes}× +${n(v.rerouteNm, 0)} NM · tunda berangkat ${n(v.delayDepartureH, 1)} j · dibatasi ${n(v.restrictedH, 1)} j · manuver ${v.maneuvers || 0}× ${n(v.maneuverH, 1)} j · contingency ${n(v.contingencyH, 1)} j · Hs maks ${n(v.maxHs)} m · angin maks ${n(v.maxWindKt, 1)} kn`);
@@ -172,7 +185,7 @@ function logCandidate(log, out, i, total, extra = {}) {
       log.kv('Topologi', `${sim.topologyRequested || sim.topology || '-'}${sim.hubSpokeModeled != null ? ` · hub-spoke fisik ${sim.hubSpokeModeled ? 'YA' : 'TIDAK'}` : ''}`);
       if (Array.isArray(sim.passReasons) && sim.passReasons.length) log.warn(`Alasan tidak lolos: ${sim.passReasons.join('; ')}`);
       const kp = sim.kpi || {};
-      if (kp.energyServiceLevel != null) log.calc('KPI proposal', 'energy SL (eq.4) / availability Aᵢ / trip reliability (eq.5)', `${n(kp.energyServiceLevel * 100, 2)}% / ${n(kp.supplyAvailability * 100, 2)}% / ${n(kp.tripReliability * 100, 2)}%`);
+      if (kp.energyServiceLevel != null) log.calc('KPI proposal', 'energy SL (eq.4) / availability Aᵢ / trip reliability (eq.5)', `${n(kp.energyServiceLevel * 100, 2)}% / ${n(kp.supplyAvailability * 100, 2)}% / ${kp.tripReliability == null ? 'tidak tersedia' : `${n(kp.tripReliability * 100, 2)}%`}`);
       if (kp.plannedTrips != null) log.kv('Trip', `direncanakan ${kp.plannedTrips} · terganggu ${kp.disruptedTrips} · stockout maks ${n(kp.maxStockoutHours, 1)} j · pemulihan ${n(kp.recoveryHours, 1)} j`);
       const eb = sim.energyBalanceM3;
       if (eb) {

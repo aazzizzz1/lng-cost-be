@@ -471,6 +471,7 @@ async function layeredBody(body, shortlist, infraPlan = []) {
     // Parameter tangki & muatan Layer 1 agar inventori sub-engine tidak melanggar asumsi L1
     l1Params: { filling_pct: body.params?.filling_pct, unpumpable_pct: body.params?.unpumpable_pct, maintenance_days: body.params?.maintenance_days },
     layer2InitialFillPct: normalizeLayer2Options(body).initialFillPct,
+    blackoutPriceUsdMmbtu: normalizeLayer2Options(body).blackoutPrice.moderate,
   };
 }
 

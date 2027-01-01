@@ -19,6 +19,9 @@
  * Output: bentuk SAMA dengan simulateHorizon (agar layerComparison/snapshot/playback jalan), hubSpokeModeled=true.
  */
 const { createFleetOps, fleetWeatherRates, deliveryLeadH, needsDispatch } = require('./fleetOps');
+const { borPctDayOf } = require('./boilOff');
+const { buildCargoSeries } = require('./cargoLedger');
+const { buildIdleReport } = require('./idleLedger');
 const { resolveProfile, sizeClass } = require('./tomProfile');
 const { getCappedVesselPumpRate } = require('../../portOperationService');
 
@@ -40,7 +43,7 @@ function resolveHubContract(cfg) {
   const stopFrac = Number(hubStop.tankCapM3) > 0 ? Number(hubStop.initialM3) / Number(hubStop.tankCapM3) : NaN;
   const initialFrac = hubCfg.initialFrac != null ? Number(hubCfg.initialFrac) : Number.isFinite(stopFrac) ? stopFrac : fillPct;
   const mother = cfg.vessel;
-  const asFeeder = (v) => ({ borPctDay: mother.borPctDay, speedKnot: mother.speedKnot, ...v });
+  const asFeeder = (v) => ({ speedKnot: mother.speedKnot, ...v });
   const motherCount = Number(hubCfg.motherCount) > 0 ? Math.floor(hubCfg.motherCount) : Math.max(1, Number(cfg.fleetSize) || 1);
 
   // Feeder dari desain (kapal & pembagian satelit per feeder); satelit yang belum terbagi masuk ke rute terpendek.
@@ -93,7 +96,7 @@ const LEAD_FRACTION = 0.4;   // ruang diproyeksikan ke saat tiba ≈ 40% siklus
 const PORT_STAY_H = 12;      // perkiraan konsumsi selama bongkar
 
 async function simulateHubSpoke(cfg) {
-  const { createInventory, dryDockStartH, isReliefMode, roundOc, transferredWithinHorizon, evaluatePass, siteServiceLevel, recoveryHours, DEMAND_SHAPES } = require('./horizonSimulator');
+  const { createInventory, dryDockStartH, isReliefMode, roundOc, transferredWithinHorizon, evaluatePass, siteServiceLevel, minOf, r4, unservedOf, recoveryHours, DEMAND_SHAPES } = require('./horizonSimulator');
   const H = cfg.horizonDays * 24;
   const p = { filling_pct: 0.98, unpumpable_pct: 0.05, maintenance_days: 10, ...(cfg.params || {}) };
   const target = Number.isFinite(cfg.serviceLevelTarget) ? cfg.serviceLevelTarget : 0.97; // L2-04: default 0.97 (bukan 0.90)
@@ -129,7 +132,7 @@ async function simulateHubSpoke(cfg) {
   const allNodes = [hub, ...sats];
   const { advance, deliver } = createInventory(H);
   const ops = createFleetOps({ cfg, terminal, nodes: allNodes });
-  const { agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail } = ops;
+  const { agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail, idle, afterTransfer } = ops;
   let loadedTotalM3 = 0; // mother termuat di terminal (= pasokan masuk jaringan)
 
   // ── Armada mother & feeder ──
@@ -137,7 +140,7 @@ async function simulateHubSpoke(cfg) {
     const cap = Number(spec.capacityM3) || 5000;
     return {
       id, kind, name: `${spec.name}${kind === 'mother' && hc.motherCount > 1 ? ` #${id}` : kind === 'feeder' ? ` F${id}` : ''}`, spec, cap,
-      borDay: (Number(spec.borPctDay) || 0.15) / 100, qShip: getCappedVesselPumpRate(spec), loadM3: cap * p.filling_pct, heelOnboard: cap * p.unpumpable_pct, cargo: 0, at: home, t: 0,
+      borDay: borPctDayOf(spec) / 100, qShip: getCappedVesselPumpRate(spec), loadM3: cap * p.filling_pct, heelOnboard: cap * p.unpumpable_pct, cargo: 0, at: home, t: 0,
       budget: { sailingH: 0, portH: 0, tomWaitH: 0, vwrmWeatherH: 0, vwrmStopH: 0, vwrmSlowH: 0, maintenanceH: 0, idleH: 0, berthQueueH: 0 },
       maintenanceDone: p.maintenance_days <= 0, segments: [], trips: 0, plannedTrips: 0, disruptedTrips: 0, _tripBad: false, bogLossM3: 0,
     };
@@ -170,17 +173,23 @@ async function simulateHubSpoke(cfg) {
     if (v.maintenanceDone || !(p.maintenance_days > 0)) return false;
     if (reliefMode) { v.maintenanceDone = true; return false; }
     if (v.t < dryDockH + vessels.indexOf(v) * 24) return false;
+    endWait(v, node, v.kind === 'mother' ? 'HUB_FULL' : v.waitingHub ? 'HUB_EMPTY' : 'TANK_FULL'); // tunggu berakhir saat masuk dok (dulu jam dok terhitung idle juga)
     const mH = p.maintenance_days * 24;
     v.segments.push({ type: 'MAINTENANCE', site: node.name, lat: node.lat, lon: node.lon, startH: v.t, endH: v.t + mH });
     pushEvt({ tH: v.t, vessel: v.name, layer: 'FLEET', site: node.name, summary: `Perawatan dry-dock ${p.maintenance_days} hari (deficit, window M11W2)` });
     v.t += mH; v.budget.maintenanceH += mH; v.maintenanceDone = true;
     at(v, step); return true;
   };
-  const wait = (v, step) => { if (v.waitFrom == null) v.waitFrom = v.t; v.t += WAIT_STEP_H; at(v, step); };
-  const endWait = (v, node, note) => {
+  const waitCode = (v) => (v.kind === 'mother' ? 'HUB_FULL' : v.waitingHub ? 'HUB_EMPTY' : 'TANK_FULL');
+  const filled = (node) => `${node.name} terisi ${((100 * node.inv) / node.tankCapM3).toFixed(0)}%`;
+  const waitText = (v, code) => (code === 'HUB_FULL' ? `ruang belum cukup untuk muatan mother: ${filled(hub)}` : code === 'HUB_EMPTY' ? `stok hub yang bisa diambil ${Math.max(0, hub.inv - hub.heelM3).toFixed(0)} m³` : `ruang belum cukup untuk muatan feeder: ${v.route.map(filled).join(', ')}`);
+  const wait = (v, step) => { if (v.waitFrom == null) { v.waitFrom = v.t; v.waitText = {}; } const code = waitCode(v); v.waitText[code] ||= waitText(v, code); v.t += WAIT_STEP_H; at(v, step); };
+  const endWait = (v, node, code) => {
     if (v.waitFrom == null) return;
+    const note = { HUB_FULL: 'Menunggu ruang storage hub', HUB_EMPTY: 'Menunggu pasokan hub (mother)', TANK_FULL: 'Menunggu ruang tangki satelit' }[code];
     const until = Math.min(v.t, H);
     v.segments.push({ type: 'IDLE', site: node.name, lat: node.lat, lon: node.lon, startH: v.waitFrom, endH: until, note });
+    idle(v, code, v.waitFrom, until, node.name, v.waitText[code]);
     v.budget.idleH += until - v.waitFrom; v.waitFrom = null;
   };
   /** Bongkar di node: volume masuk tangki sesaat sebelum kapal lepas (sebagai kejadian tersendiri), lalu lanjut ke `next`. */
@@ -191,6 +200,7 @@ async function simulateHubSpoke(cfg) {
     q.push(Math.min(H, Math.max(pc.arrivalH, (pc.departAtRawH ?? pc.departAtH) - 2)), (tH) => {
       const got = deliver(node, tH, inH);
       v.cargo -= got; // kelebihan (tangki penuh) tetap di kapal
+      afterTransfer(v, pc, 'UNLOAD', got, node.name);
       if (got > 0) node.events.push({ tH: +tH.toFixed(3), m3: +got.toFixed(1), kind });
     });
     at(v, next);
@@ -204,11 +214,12 @@ async function simulateHubSpoke(cfg) {
     const need = ROOM_FRACTION * Math.min(v.loadM3 - v.heelOnboard, hub.maxM3 - hub.heelM3);
     const hubLoad = { ...hub, demandM3h: networkDemandM3h };
     if (roomAt(hub, networkDemandM3h, v.cycleH * LEAD_FRACTION) < need && !needsDispatch([hubLoad], v.lead, v.cycleH)) { v.nextHubH = v.t + WAIT_STEP_H + v.cycleH / 2; wait(v, motherStart); return; }
-    endWait(v, terminal, 'Menunggu ruang storage hub');
+    endWait(v, terminal, 'HUB_FULL');
     v._tripBad = false;
-    const before = v.cargo;
     const pc = portCall(v, terminal, 'LOAD', Math.max(0, v.loadM3 - v.cargo), terminal.qShoreM3h, motherProfTerminal);
+    const before = v.cargo; // sesudah BOG selama menunggu sandar
     v.cargo = Math.min(v.cap, v.cargo + transferredWithinHorizon(pc, H)); loadedTotalM3 += v.cargo - before; v.trips++;
+    afterTransfer(v, pc, 'LOAD', v.cargo - before, terminal.name);
     if (v.t >= H) return;
     await sail(v, hub.name);
     v.nextHubH = v.t;
@@ -240,14 +251,16 @@ async function simulateHubSpoke(cfg) {
     const avail = Math.max(0, hub.inv - hub.heelM3), reserve = Math.min(avail * 0.5, hub.demandM3h * nextIn);
     const give = Math.min(want, avail - reserve);
     if (give < 1 || give < (urgent ? 0.25 : ROOM_FRACTION) * want) { v.waitingHub = true; wait(v, feederStart); return; }
-    endWait(v, hub, v.waitingHub ? 'Menunggu pasokan hub (mother)' : 'Menunggu ruang tangki satelit'); v.waitingHub = false;
+    endWait(v, hub, v.waitingHub ? 'HUB_EMPTY' : 'TANK_FULL'); v.waitingHub = false;
     v._tripBad = false;
     const pc = portCall(v, hub, 'LOAD', give, hub.qShoreM3h, v.hubProfile);
     const loaded = transferredWithinHorizon(pc, H);
     // Muatan dikunci dari inventori hub saat feeder dilayani, agar feeder lain tidak memuat volume yang sama.
     hub.inv = Math.max(hub.heelM3, hub.inv - loaded); hub.feederLoadedM3 += loaded;
     if (loaded > 0) hub.events.push({ tH: +hub.lastT.toFixed(3), m3: -(+loaded.toFixed(1)), kind: 'feeder-out', sats: v.route.map((s) => s.name) });
+    const before = v.cargo;
     v.cargo = Math.min(v.cap, v.cargo + loaded); v.trips++; v.k = 0;
+    afterTransfer(v, pc, 'LOAD', v.cargo - before, hub.name);
     at(v, feederSail);
   };
   const feederSail = async (v) => {
@@ -267,15 +280,15 @@ async function simulateHubSpoke(cfg) {
     unload(v, s, Math.min(share, roomOf(s)), s.profile, 'feeder-in', feederSail);
   };
 
-  mothers.forEach((v, i) => { v.t = (i * motherCycleH) / hc.motherCount; v.budget.idleH += v.t; at(v, motherStart); });
-  feeders.forEach((v, i) => { v.t = i * 6; v.budget.idleH += v.t; at(v, feederStart); });
+  mothers.forEach((v, i) => { v.t = (i * motherCycleH) / hc.motherCount; v.budget.idleH += v.t; idle(v, 'STAGGER', 0, v.t, terminal.name); at(v, motherStart); });
+  feeders.forEach((v, i) => { v.t = i * 6; v.budget.idleH += v.t; idle(v, 'STAGGER', 0, v.t, hub.name); at(v, feederStart); });
   let guard = 0;
   while (q.size && guard++ < 200000) {
     const e = q.pop();
     if (e.t > H) continue;
     await e.run(e.t);
   }
-  vessels.forEach((v) => endWait(v, v.kind === 'mother' ? terminal : hub, 'Menunggu sampai akhir horizon'));
+  vessels.forEach((v) => (v.kind === 'mother' ? endWait(v, terminal, 'HUB_FULL') : endWait(v, hub, v.waitingHub ? 'HUB_EMPTY' : 'TANK_FULL')));
   allNodes.forEach((n) => advance(n, H));
 
   // ── KPI (node sebagai titik demand: hub + satelit) ──
@@ -287,28 +300,29 @@ async function simulateHubSpoke(cfg) {
       rc: s.profile.rc, interface: s.profile.interface, profileFlags: s.profile.flags, domainCheck: s.profile.domainCheck, ocimf: s.ocimf ? roundOc(s.ocimf) : null, siteLevel: s.siteLevel,
       servedBy: s.isHub ? cfg.vessel.name : feederOf.get(s.name)?.name,
       tankCapM3: Math.round(s.tankCapM3), demandM3Day: +(s.demandM3h * 24).toFixed(1), calls: s.calls,
-      deliveredM3: Math.round(s.deliveredM3), demandM3: Math.round(dem), fillRate: dem > 0 ? +(s.consumedM3 / dem).toFixed(4) : 1,
+      deliveredM3: Math.round(s.deliveredM3), demandM3: Math.round(dem), fillRate: dem > 0 ? +(s.consumedM3 / dem).toFixed(4) : null, ...unservedOf(s),
       preCommissioningH: +s.preCommissioningH.toFixed(1), stockoutH: +s.stockoutH.toFixed(1), stockoutDays: +(s.stockoutH / 24).toFixed(2), maxStockoutRunH: +s.maxStockoutRunH.toFixed(1),
       initialInventoryM3: Math.round(s.initialInventoryM3), endInventoryM3: Math.round(s.inv), borLossM3: Math.round(s.borLossM3),
       demandProfile: s.demandProfile || 'flat', recoveryH: +recoveryHours(s).toFixed(1),
-      serviceLevel: +siteServiceLevel(s).toFixed(4), availability: +(1 - s.stockoutH / H).toFixed(4), daily: s.daily,
+      serviceLevel: r4(siteServiceLevel(s)), availability: +(1 - s.stockoutH / H).toFixed(4), daily: s.daily,
       // Parameter & ledger event untuk rekonstruksi rumus Excel (feeder event-level + parity).
       heelM3: Math.round(s.heelM3), maxM3: Math.round(s.maxM3), demandM3h: +s.demandM3h.toFixed(3), borDayFrac: s.borDayFrac, events: s.events,
     };
   });
-  const serviceLevel = Math.min(1, ...demandNodes.map(siteServiceLevel));
+  const serviceLevel = minOf(demandNodes.map(siteServiceLevel));
   const supplyAvailability = Math.min(1, ...siteKpi.map((s) => s.availability));
   const totDem = siteKpi.reduce((a, s) => a + s.demandM3, 0);
   const totCons = demandNodes.reduce((a, s) => a + s.consumedM3, 0);
   const totUnmet = demandNodes.reduce((a, s) => a + s.unmetM3, 0);
-  const energyServiceLevel = totDem > 0 ? 1 - totUnmet / totDem : 1;
+  const energyServiceLevel = totDem > 0 ? 1 - totUnmet / totDem : null;
   const maxStockoutHours = siteKpi.length ? Math.max(...siteKpi.map((s) => s.maxStockoutRunH)) : 0;
   const plannedTrips = vessels.reduce((a, v) => a + v.plannedTrips, 0);
   const disruptedTrips = vessels.reduce((a, v) => a + v.disruptedTrips, 0);
-  const tripReliability = plannedTrips > 0 ? 1 - disruptedTrips / plannedTrips : 1;
+  const tripReliability = plannedTrips > 0 ? 1 - disruptedTrips / plannedTrips : null;
   const systemRecoveryH = siteKpi.length ? Math.max(...siteKpi.map((s) => s.recoveryH)) : 0;
 
   const fleetH = H * vessels.length;
+  const idleReport = buildIdleReport(vessels, H);
   const budget = vessels.reduce((acc, v) => { for (const k of Object.keys(v.budget)) acc[k] = (acc[k] || 0) + v.budget[k]; return acc; }, {});
   const weatherDowntimeH = (budget.tomWaitH || 0) + (budget.vwrmStopH || 0);
   const vesselAvailability = 1 - (weatherDowntimeH + (budget.maintenanceH || 0)) / fleetH;
@@ -336,9 +350,9 @@ async function simulateHubSpoke(cfg) {
     fleetSize: vessels.length, topology: 'hub-spoke', topologyRequested: 'hub-spoke', hubSpokeModeled: true,
     fleetComposition: [{ vessel: cfg.vessel.name, role: 'mother', capacityM3: Number(cfg.vessel.capacityM3) || 0, sizeClass: sizeClass(Number(cfg.vessel.capacityM3) || 0), count: hc.motherCount }, ...feeders.map((v) => ({ vessel: v.spec.name, role: 'feeder', capacityM3: v.cap, sizeClass: sizeClass(v.cap), count: 1, spokes: v.route.map((s) => s.name) }))],
     horizon: { days: cfg.horizonDays, hours: H, startDate: cfg.startDate },
-    serviceLevelTarget: target, serviceLevel: +serviceLevel.toFixed(4), fillRate: totDem ? +(totCons / totDem).toFixed(4) : 1, pass: passDecision.pass, passReasons: passDecision.reasons,
+    serviceLevelTarget: target, serviceLevel: r4(serviceLevel), fillRate: totDem ? +(totCons / totDem).toFixed(4) : null, pass: passDecision.pass, passReasons: passDecision.reasons,
     kpi: {
-      energyServiceLevel: +energyServiceLevel.toFixed(4), supplyAvailability: +supplyAvailability.toFixed(4), tripReliability: +tripReliability.toFixed(4),
+      energyServiceLevel: r4(energyServiceLevel), supplyAvailability: +supplyAvailability.toFixed(4), tripReliability: r4(tripReliability),
       plannedTrips, disruptedTrips, unservedEnergyM3: Math.round(totUnmet), demandEnergyM3: Math.round(totDem),
       maxStockoutHours: +maxStockoutHours.toFixed(1), recoveryHours: +systemRecoveryH.toFixed(1), aborted,
       borStorageM3: Math.round(totBorNode), bogVesselM3: Math.round(totBogVessel),
@@ -371,10 +385,12 @@ async function simulateHubSpoke(cfg) {
     vesselAvailability: +vesselAvailability.toFixed(4), trips: vessels.reduce((a, v) => a + v.trips, 0), plannedTrips, disruptedTrips, nominalCycleH: +motherCycleH.toFixed(1),
     bindingCycleH: +Math.max(...vessels.map((v) => v.cycleH)).toFixed(1), actualCyclesH, bindingActualCycleH: Math.max(...actualCyclesH.map((x) => x.cycleH)),
     timeBudgetH: r1(budget), weatherDowntimeH: +weatherDowntimeH.toFixed(1), weatherSlowH: +(budget.vwrmSlowH || 0).toFixed(1), fleetHours: fleetH,
-    weatherRates: fleetWeatherRates({ agg, budget, fleetH, units: vessels.length }),
+    weatherRates: fleetWeatherRates({ agg, budget, fleetH, units: vessels.length, idle: idleReport }),
+    idle: idleReport, // waktu tidak produktif per kejadian (cuaca vs operasional), LNG yang menguap, BBM saat menunggu
     downtimeBreakdownH: { maintenance: +(budget.maintenanceH || 0).toFixed(1), tomWait: +(budget.tomWaitH || 0).toFixed(1), vwrmStop: +(budget.vwrmStopH || 0).toFixed(1) },
     tom: { ...r1({ ...agg.tom, assumedDataPct: agg.tom.steps ? 100 * agg.tom.assumedSteps / agg.tom.steps : 0 }), ocimf: roundOc(agg.tom.ocimf) }, vwrm: { ...r1(agg.vwrm), zoneH: r1(agg.vwrm.zoneH), policy: agg.vwrm.policy, mode: cfg.vwrmPolicy?.mode || 'LEGACY' }, abortsByReason,
     terminalProfile: { profileId: motherProfTerminal.profileId, status: motherProfTerminal.status, domainCheck: motherProfTerminal.domainCheck, ocimf: agg.ocimfTerminal ? roundOc(agg.ocimfTerminal) : null },
+    cargo: cfg.recordTrack === false ? null : buildCargoSeries(vessels, H), // muatan mother & tiap feeder per 3 jam
     sites: siteKpi, keyEvents, notes, tomCalls, vwrmLegs, exceedAction: cfg.vwrmPolicy?.exceedAction || 'AUTO',
     playback: {
       exceedAction: cfg.vwrmPolicy?.exceedAction || 'AUTO', exceedActions: require('./exceedResponses').responsesFor(cfg.vwrmPolicy || {}).list, routes: playbackRoutes,

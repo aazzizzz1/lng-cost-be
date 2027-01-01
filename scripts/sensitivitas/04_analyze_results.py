@@ -309,7 +309,7 @@ def build_winner_matrix(df, coexist_pct, sc_lookup=None):
             if str(r1["methodInput"]).lower() == "hub-spoke"
             else f"{r1['methodInput']} ({r1_phys_v}V)"
         )
-        zero_blk_mask = (g_ok["serviceLevelPct"].fillna(100.0) >= 99.99) & (g_ok["blackoutHours"].fillna(0.0) <= 0.01)
+        zero_blk_mask = (g_ok["serviceLevelPct"] >= 99.99) & (g_ok["blackoutHours"].fillna(0.0) <= 0.01)
 
         rec = {
             "Scenario_ID": sid,

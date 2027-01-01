@@ -20,7 +20,7 @@ const TOPO_ORDER = Object.keys(TOPO);
 const topoName = (t) => (TOPO[t] || [t])[0], topoColor = (t) => (TOPO[t] || [0, 'var(--ink2)'])[1];
 const STATUS = {
   L2_PASS: ['Lolos', '✓', 'var(--good)'], L2_FAIL_SL: ['Service level kurang', '▲', 'var(--warn)'], L2_FAIL_TOM: ['Bongkar/muat batal', '⚓', 'var(--serious)'],
-  L2_FAIL_COMPAT: ['Tidak cocok dermaga', '⊘', '#8f3a10'], L2_ERROR: ['Galat', '✕', 'var(--crit)'],
+  L2_FAIL_COMPAT: ['Tidak cocok dermaga', '⊘', '#8f3a10'], L2_NO_SL: ['Service level tidak tersedia', '–', 'var(--ink2)'], L2_ERROR: ['Galat', '✕', 'var(--crit)'],
 };
 const statusCell = (k) => { const s = STATUS[k] || [k, '?', 'var(--ink2)']; return `<span class="st"><i style="color:${s[2]}">${s[1]}</i>${esc(s[0])}</span>`; };
 
@@ -42,7 +42,7 @@ const FILTERS = [
 $('filters').innerHTML = FILTERS.map(([k, l, o]) => `<label>${l}<select data-k="${k}">${o}</select></label>`).join('');
 for (const s of $('filters').querySelectorAll('select')) { s.value = F[s.dataset.k]; s.onchange = () => { F[s.dataset.k] = s.value; draw(); }; }
 
-const statusOf = (r) => (['L2_FAIL_TOM', 'L2_FAIL_COMPAT', 'L2_ERROR'].includes(r.funnelStatus) ? r.funnelStatus : ok(r.serviceLevelPct) && r.serviceLevelPct >= +F.thr ? 'L2_PASS' : 'L2_FAIL_SL');
+const statusOf = (r) => (['L2_FAIL_TOM', 'L2_FAIL_COMPAT', 'L2_NO_SL', 'L2_ERROR'].includes(r.funnelStatus) ? r.funnelStatus : ok(r.serviceLevelPct) && r.serviceLevelPct >= +F.thr ? 'L2_PASS' : 'L2_FAIL_SL');
 function slice() {
   const keys = ['terminalName', 'scopeLabel', 'topology', 'demandPct', 'year'].filter((k) => F[k] !== '');
   return FUN.filter((r) => keys.every((k) => String(r[k]) === F[k])).map((r) => ({ ...r, st: statusOf(r), l1Drop: ok(r.l1ServiceLevelPct) && ok(r.serviceLevelPct) ? r.l1ServiceLevelPct - r.serviceLevelPct : null }));

@@ -456,8 +456,8 @@ function layer2Outputs(cand, ctxA, { serviceLevelTarget = 0.9 } = {}) {
   const deliveredM3 = sum(inv, (r) => r.deliveredM3);
   const unmetM3 = sum(inv, (r) => r.unmetM3);
   const stockoutDays = sum(inv, (r) => r.stockoutDays);
-  const minService = inv.length ? Math.min(...inv.map((r) => r.serviceLevel)) : 1;
-  const avgService = inv.length ? sum(inv, (r) => r.serviceLevel) / inv.length : 1;
+  const minService = inv.length ? Math.min(...inv.map((r) => r.serviceLevel)) : null;
+  const avgService = inv.length ? sum(inv, (r) => r.serviceLevel) / inv.length : null;
   const risk = legs.some((l) => l.weatherRisk.level === 'HIGH') ? 'HIGH' : legs.some((l) => l.weatherRisk.level === 'UNKNOWN') ? 'UNKNOWN' : legs.some((l) => l.weatherRisk.level === 'MEDIUM') ? 'MEDIUM' : 'LOW';
   const lowOp = tom.filter((t) => t.opAll < 0.8).map((t) => t.stop);
   const notes = []; // dideklarasikan sebelum dipakai (sebelumnya ReferenceError bila ada port call TOM tertahan / profil belum PASS)
@@ -482,7 +482,7 @@ function layer2Outputs(cand, ctxA, { serviceLevelTarget = 0.9 } = {}) {
     terminalUtilisation: inv.length ? +(sum(inv, (r) => r.utilisationAvg) / inv.length).toFixed(3) : 0,
     deliveredLngM3: Math.round(deliveredM3), deliveredMmbtu: Math.round(deliveredM3 * ctxA.lngEnergyMmbtuPerM3), unmetLngM3: Math.round(unmetM3),
     stockoutDays, stockoutHours: Math.round(stockoutDays * 24), stockoutVolumeM3: Math.round(unmetM3),
-    serviceLevelMin: +minService.toFixed(4), serviceLevelAvg: +avgService.toFixed(4), serviceLevelTarget, horizonDays: inv[0]?.horizonDays ?? 365,
+    serviceLevelMin: minService == null ? null : +minService.toFixed(4), serviceLevelAvg: avgService == null ? null : +avgService.toFixed(4), serviceLevelTarget, horizonDays: inv[0]?.horizonDays ?? 365,
     fleetSize: sum(legs, (l) => l.fleet), fleetUtilisation: legs.length ? +(sum(legs, (l) => l.fleetUtilisation) / legs.length).toFixed(3) : 0,
     emissionParams: { fuelT: Math.round(fuelT), seaDays: +(sailH / 24).toFixed(0), portDays: +(waitH / 24).toFixed(0), distanceNmYr: Math.round(sum(legs, (l) => l.distNm * perYear(l))), deliveredMmbtu: Math.round(deliveredM3 * ctxA.lngEnergyMmbtuPerM3) },
     weatherRisk: risk,
@@ -588,7 +588,8 @@ async function runLayer2(ctx) {
   // Basis energi per-terminal (GIIGNL, sama dengan engine Layer 1); fallback ke ASSUMPTIONS bila terminal tak dikenal.
   const mmbtuPerM3 = Number(ctx.lngEnergyMmbtuPerM3) > 0 ? Number(ctx.lngEnergyMmbtuPerM3) : A.lngEnergyMmbtuPerM3;
   const BALLAST_DRAFT_FACTOR = S.OPERATIONS.ballastDraftFactor;
-  const STOCKOUT_PENALTY_USD_PER_MMBTU = S.OPERATIONS.stockoutPenaltyUsdPerMmbtu;
+  // Harga proksi blackout moderat dari input Layer 2 (sama dengan simulasi horizon); tanpa itu, parameter model lama.
+  const STOCKOUT_PENALTY_USD_PER_MMBTU = Number(ctx.blackoutPriceUsdMmbtu) > 0 ? Number(ctx.blackoutPriceUsdMmbtu) : S.OPERATIONS.stockoutPenaltyUsdPerMmbtu;
   const { layer1, source, stops, vessels, fc, profiler, topK = 5, seed = 20260101 } = ctx;
   // Diteruskan dari supplychainLayers.layeredBody → services/layered/index.js (lihat README): target service level
   // (bawaan 90 %), panjang time horizon pengguna (hari) dan opsi TOM Rev.03.1.
