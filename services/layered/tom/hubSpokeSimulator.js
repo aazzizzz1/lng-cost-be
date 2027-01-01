@@ -132,7 +132,7 @@ async function simulateHubSpoke(cfg) {
   const allNodes = [hub, ...sats];
   const { advance, deliver } = createInventory(H);
   const ops = createFleetOps({ cfg, terminal, nodes: allNodes });
-  const { agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail, idle, afterTransfer } = ops;
+  const { tankEmpty, agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail, idle, afterTransfer } = ops;
   let loadedTotalM3 = 0; // mother termuat di terminal (= pasokan masuk jaringan)
 
   // ── Armada mother & feeder ──
@@ -140,7 +140,7 @@ async function simulateHubSpoke(cfg) {
     const cap = Number(spec.capacityM3) || 5000;
     return {
       id, kind, name: `${spec.name}${kind === 'mother' && hc.motherCount > 1 ? ` #${id}` : kind === 'feeder' ? ` F${id}` : ''}`, spec, cap,
-      borDay: borPctDayOf(spec) / 100, qShip: getCappedVesselPumpRate(spec), loadM3: cap * p.filling_pct, heelOnboard: cap * p.unpumpable_pct, cargo: 0, at: home, t: 0,
+      borDay: borPctDayOf(spec, p.bog_pct) / 100, qShip: getCappedVesselPumpRate(spec), loadM3: cap * p.filling_pct, heelOnboard: cap * p.unpumpable_pct, cargo: 0, at: home, t: 0,
       budget: { sailingH: 0, portH: 0, tomWaitH: 0, vwrmWeatherH: 0, vwrmStopH: 0, vwrmSlowH: 0, maintenanceH: 0, idleH: 0, berthQueueH: 0 },
       maintenanceDone: p.maintenance_days <= 0, segments: [], trips: 0, plannedTrips: 0, disruptedTrips: 0, _tripBad: false, bogLossM3: 0,
     };
@@ -245,7 +245,9 @@ async function simulateHubSpoke(cfg) {
     if (room < ROOM_FRACTION * fullLoad && !urgent) { wait(v, feederStart); return; }
     // Muat sebanyak yang bisa dibongkar saat tiba (ruang diproyeksikan sampai kapal selesai bongkar), seperti milk-run yang berangkat penuh.
     const dropable = v.route.reduce((a, s) => a + roomAt(s, s.demandM3h, v.cycleH * 0.6) + s.demandM3h * PORT_STAY_H, 0);
-    const want = Math.max(0, Math.min(v.loadM3 - v.cargo, dropable + v.heelOnboard - v.cargo));
+    // Sisa di kapal setelah BOG selama menunggu (dibukukan di endWait); heel yang menguap ikut diisi kembali.
+    const onboard = v.waitFrom == null ? v.cargo : Math.max(0, v.cargo - (v.cap * v.borDay * (v.t - v.waitFrom)) / 24);
+    const want = Math.max(0, Math.min(v.loadM3 - onboard, dropable + v.heelOnboard - onboard));
     // Hub menyisakan demand lokalnya sampai mother berikutnya tiba, supaya feeder tidak mengosongkan hub.
     const nextIn = Math.max(0, Math.min(...mothers.map((m) => m.nextHubH ?? motherCycleH / 2)) - v.t);
     const avail = Math.max(0, hub.inv - hub.heelM3), reserve = Math.min(avail * 0.5, hub.demandM3h * nextIn);
@@ -338,7 +340,7 @@ async function simulateHubSpoke(cfg) {
 
   const aborted = agg.tom.aborted || 0;
   const compatHold = allNodes.some((s) => s.profile.compatibility === 'UNKNOWN' && tomOpt.unknownPolicy === 'HOLD');
-  const passDecision = evaluatePass({ serviceLevel, target, compatHold, aborted });
+  const passDecision = evaluatePass({ serviceLevel, target, compatHold, aborted, tankEmpty: tankEmpty.length });
 
   const m3 = (x) => Math.round(Number(x) || 0).toLocaleString('id-ID');
   const actualCyclesH = vessels.map((v) => ({ unit: v.name, cycleH: +(v.plannedTrips > 0 ? (v.budget.sailingH + v.budget.portH) / v.plannedTrips : v.cycleH).toFixed(2), trips: v.plannedTrips }));
@@ -391,6 +393,7 @@ async function simulateHubSpoke(cfg) {
     tom: { ...r1({ ...agg.tom, assumedDataPct: agg.tom.steps ? 100 * agg.tom.assumedSteps / agg.tom.steps : 0 }), ocimf: roundOc(agg.tom.ocimf) }, vwrm: { ...r1(agg.vwrm), zoneH: r1(agg.vwrm.zoneH), policy: agg.vwrm.policy, mode: cfg.vwrmPolicy?.mode || 'LEGACY' }, abortsByReason,
     terminalProfile: { profileId: motherProfTerminal.profileId, status: motherProfTerminal.status, domainCheck: motherProfTerminal.domainCheck, ocimf: agg.ocimfTerminal ? roundOc(agg.ocimfTerminal) : null },
     cargo: cfg.recordTrack === false ? null : buildCargoSeries(vessels, H), // muatan mother & tiap feeder per 3 jam
+    tankEmpty, // kejadian tangki kapal habis menguap (0%)
     sites: siteKpi, keyEvents, notes, tomCalls, vwrmLegs, exceedAction: cfg.vwrmPolicy?.exceedAction || 'AUTO',
     playback: {
       exceedAction: cfg.vwrmPolicy?.exceedAction || 'AUTO', exceedActions: require('./exceedResponses').responsesFor(cfg.vwrmPolicy || {}).list, routes: playbackRoutes,

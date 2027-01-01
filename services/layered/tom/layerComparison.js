@@ -19,6 +19,7 @@ function passReasonFailure(s) {
     SERVICE_LEVEL_UNAVAILABLE: { code: 'L2-SERVICE-LEVEL', layer: 'Inventori', why: 'Service level tidak tersedia: tidak ada lokasi dengan demand di simulasi ini.' },
     COMPATIBILITY_HOLD: { code: 'L2-TOM-COMPATIBILITY', layer: 'TOM (profil)', why: 'Compatibility kapal–terminal UNKNOWN dengan kebijakan HOLD → port call ditahan.' },
     PORT_CALL_ABORTED: { code: 'L2-TOM-ABORT', layer: 'TOM (port)', why: `Ada ${s.tom?.aborted || 0} port call aborted (compatibility/window cuaca).` },
+    VESSEL_TANK_EMPTY: { code: 'L2-VESSEL-TANK-EMPTY', layer: 'Muatan kapal (BOG)', why: 'Tangki kapal habis menguap sampai 0%.' },
   };
   const m = map[r];
   return m ? { ...m, severity: 'FAIL' } : null;
@@ -45,6 +46,8 @@ function diagnose(sim, { engineDropped, engineReason, engineStatus, engineScenar
     ];
     f.push({ code: 'L2-SERVICE-LEVEL', layer: 'Inventori', severity: 'FAIL', why: `${below.length} dari ${sim.sites.length} lokasi di bawah target ${pct(target)}: ${below.map((s) => `${s.name} ${pct(s.serviceLevel)}`).join(', ')}. ${worst.name}: stockout ${worst.stockoutDays} hari (terpanjang ${worst.maxStockoutRunH} jam beruntun)${comH > 0 ? `, tangki mulai kosong dan kargo pertama tiba setelah ${Math.round(comH)} jam` : ''}.${total != null ? ` Total semua lokasi ${pct(total)}.` : ''}`, how: how.join(' ') });
   }
+  const empty = sim.tankEmpty || [];
+  if (empty.length) f.push({ code: 'L2-VESSEL-TANK-EMPTY', layer: 'Muatan kapal (BOG)', severity: 'FAIL', why: `Tangki kapal habis menguap sampai 0% sebanyak ${empty.length}×. Pertama: ${empty[0].unit}, hari ke-${Math.floor(empty[0].tH / 24) + 1}, saat ${empty[0].label} (${empty[0].site}).`, how: 'Perpendek waktu tunggu atau jarak, pakai kapal dengan laju penguapan (BOR) lebih rendah, atau sisakan LNG lebih banyak di kapal setelah bongkar.' });
   const shelterPct = sim.vwrm.shelterH / (H * sim.fleetSize);
   const vp = sim.vwrm.policy;
   const limTxt = vp?.limits ? `profil ${vp.profile.profileId} (${vp.basis === 'LPP' ? `LPP ${vp.profile.lpp} m` : `kapasitas ${Math.round(vp.profile.capacityM3).toLocaleString('id-ID')} m³`}, avoid Hs ${vp.limits.hsAvoid} m${vp.limits.windAvoidKt != null ? ` / ${vp.limits.windAvoidKt} kn` : ''}, skenario ${vp.limits.scenario})` : `kelas ${sim.sizeClass}`;

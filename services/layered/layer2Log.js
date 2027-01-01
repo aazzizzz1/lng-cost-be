@@ -184,6 +184,7 @@ function logCandidate(log, out, i, total, extra = {}) {
     if (label === 'NOMINAL') {
       log.kv('Topologi', `${sim.topologyRequested || sim.topology || '-'}${sim.hubSpokeModeled != null ? ` · hub-spoke fisik ${sim.hubSpokeModeled ? 'YA' : 'TIDAK'}` : ''}`);
       if (Array.isArray(sim.passReasons) && sim.passReasons.length) log.warn(`Alasan tidak lolos: ${sim.passReasons.join('; ')}`);
+      for (const e of (sim.tankEmpty || []).slice(0, 10)) log.warn(`Tangki kapal habis (0%): ${e.unit}, jam ${n(e.tH, 1)}, saat ${e.label} (${e.site})`);
       const kp = sim.kpi || {};
       if (kp.energyServiceLevel != null) log.calc('KPI proposal', 'energy SL (eq.4) / availability Aᵢ / trip reliability (eq.5)', `${n(kp.energyServiceLevel * 100, 2)}% / ${n(kp.supplyAvailability * 100, 2)}% / ${kp.tripReliability == null ? 'tidak tersedia' : `${n(kp.tripReliability * 100, 2)}%`}`);
       if (kp.plannedTrips != null) log.kv('Trip', `direncanakan ${kp.plannedTrips} · terganggu ${kp.disruptedTrips} · stockout maks ${n(kp.maxStockoutHours, 1)} j · pemulihan ${n(kp.recoveryHours, 1)} j`);

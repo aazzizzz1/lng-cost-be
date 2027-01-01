@@ -75,7 +75,7 @@ function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFact
     storage_bor_pct_day: Number(p.storage_bor_pct_day ?? 0.04),
     warmup_days: Number(opts.warmupDays ?? common.warmupDays ?? 0),
     demand_profile: pad4([null, ...stops.map((s) => s.demandProfile || null)], null),
-    v_name: vName, v_cap: Number(vessel.capacityM3) || 0, v_speed: Number(vessel.speedKnot) || 14, v_rate: Number(vessel.transferRateM3H) || null, v_bor: require('../tom/boilOff').borPctDayOf(vessel),
+    v_name: vName, v_cap: Number(vessel.capacityM3) || 0, v_speed: Number(vessel.speedKnot) || 14, v_rate: Number(vessel.transferRateM3H) || null, v_bor: require('../tom/boilOff').borPctDayOf(vessel, p.bog_pct),
     v_lpp: P.lppOf(vessel).lpp || null, v_limits_mode: pol.vesselLimits === 'RULES' ? 'RULES' : 'AUTO',
     v_transit_hs: Number.isFinite(wl?.transitHsM) ? wl.transitHsM : null, v_transit_wind: Number.isFinite(wl?.transitWindKt) ? wl.transitWindKt : null, v_vwrm_profile: wl?.vwrmProfile || null,
     fill_pct: Number(p.filling_pct) || 0.98, unpump_pct: Number(p.unpumpable_pct) || 0.05, maint_days: Number(p.maintenance_days ?? 10),
@@ -132,7 +132,7 @@ function buildSnapshot({ vName, vessel, fleetSize, topology, common, out, wxFact
     ['TOM mode', tom.tomMode || 'TOM-1', 'workbook: TOM-1'], ['OCIMF', tom.ocimfCheck || 'ADVISORY', 'workbook: OFF'], ['Tp proxy', tom.tpProxy || 'SQRT', 'workbook: SQRT'],
   ];
   const notes = [];
-  if (topology !== 'hub-spoke') notes.push('BOG kapal saat antre, sandar, dan menunggu dihitung di aplikasi tetapi belum dimodelkan di rumus workbook ini, jadi volume diterima di aplikasi bisa sedikit lebih kecil.');
+  if (topology !== 'hub-spoke') notes.push('Rumus workbook ini hanya menghitung BOG kapal saat berlayar (bermuatan dan kosong). Aplikasi juga menghitungnya saat muat, bongkar, antre, dan menunggu, jadi volume diterima di aplikasi bisa sedikit lebih kecil dan kapal bisa gagal karena tangkinya habis.');
   if (p2p) notes.push(`Point-to-point ${p2p.sites} lokasi: tiap unit kapal dedicated ke satu lokasi, jadi workbook dibuat per lokasi tujuan. Workbook ini = ${p2p.site}. Service level aplikasi (sheet Aplikasi) adalah lokasi terburuk dari semua lokasi.`);
   if (topology === 'hub-spoke') notes.push('Topologi HUB-SPOKE: sheet Hasil_Kode & KPI menjalankan engine fisik hub-spoke (mother→hub→feeder, inventori hub). Sheet rumus "Sim" = kaki mother (Terminal⇄Hub); sheet Feeder_Event = ledger event-level feeder/hub (rumus hidup + parity vs engine per hari); Hub_Spoke_Rumus = model agregat harian. Cocokkan parity setelah Enable Editing.');
   if (fleetSize > 1) notes.push(`Aplikasi memakai armada ${fleetSize} kapal; workbook & Hasil_Kode memodelkan 1 unit (service level bisa lebih rendah).`);

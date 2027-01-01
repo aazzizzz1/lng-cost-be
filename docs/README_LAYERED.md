@@ -2,7 +2,7 @@
 
 ## Update 1 Januari 2027
 
-Versi Layer 2: **v17**. Belum di-commit, belum dicoba dengan database, dan tes otomatis belum dijalankan. Pemeriksaan sejauh ini memakai 5 simulasi buatan. Hasil Layer 2 dan benchmark sebelum v17 tidak bisa dibandingkan dengan versi ini.
+Versi Layer 2: **v19** (v17 + BOG sepanjang siklus seperti Layer 1 + gagal bila tangki kapal habis, no. 9–11). Belum dicoba dengan database, dan tes otomatis belum dijalankan. Pemeriksaan sejauh ini memakai simulasi buatan. Hasil Layer 2 dan benchmark sebelum v19 tidak bisa dibandingkan dengan versi ini.
 
 ### Yang dikerjakan dan tempat mengeceknya
 
@@ -14,9 +14,11 @@ Versi Layer 2: **v17**. Belum di-commit, belum dicoba dengan database, dan tes o
 | 4 | Idle dirinci per kejadian: kapal, tempat, waktu, penyebab, LNG menguap, BBM, USD | Layer 2, kartu 5 | [idleLedger.js](../services/layered/tom/idleLedger.js) baris 11 |
 | 5 | Kerugian blackout rendah, moderat, tinggi per lokasi | Layer 2, kartu "Kerugian blackout" | [layer2Cost.js](../services/layered/tom/layer2Cost.js) baris 63 |
 | 6 | Harga proksi 31,52 / 39,04 / 52,64 USD/MMBtu, terpisah dari harga BBM kapal | Form run, langkah Demand, bagian Layer 2, "Harga proksi kerugian blackout" | [layer2Cost.js](../services/layered/tom/layer2Cost.js) baris 27 |
-| 7 | Service level kosong ditulis "tidak tersedia", bukan 100% | Lokasi tanpa demand di Layer 1, Layer 2, dan Excel | [horizonSimulator.js](../services/layered/tom/horizonSimulator.js) baris 51 dan 59 |
+| 7 | Service level kosong ditulis "tidak tersedia", bukan 100% | Lokasi tanpa demand di Layer 1, Layer 2, dan Excel | [horizonSimulator.js](../services/layered/tom/horizonSimulator.js) baris 50 dan 61 |
 | 8 | Kolom jam blackout di benchmark diperbaiki (dulu berisi jam gangguan cuaca) | Hasil benchmark baru | [benchmarkOne.js](../scripts/benchmarkOne.js) |
-| 9 | BOR kapal yang kosong diperkirakan dari kapasitas, bukan rata 0,15% | Asumsi hasil Layer 2 | [boilOff.js](../services/layered/tom/boilOff.js) |
+| 9 | BOR kapal yang kosong memakai 0,15%/hari untuk semua ukuran, sama dengan Layer 1 | Asumsi hasil Layer 2 | [boilOff.js](../services/layered/tom/boilOff.js) |
+| 10 | LNG menguap dihitung sepanjang siklus: berlayar bermuatan, berlayar kosong, muat, bongkar, antre, menunggu | Layer 2, kartu 4, grafik muatan | [fleetOps.js](../services/layered/tom/fleetOps.js) |
+| 11 | Kapal gagal bila tangkinya habis menguap sampai 0% | Alasan gagal di Layer 2, kode `L2-VESSEL-TANK-EMPTY` | [layerComparison.js](../services/layered/tom/layerComparison.js) |
 
 Rumus dan aturan: [LAYER2_LOGIKA.md](./LAYER2_LOGIKA.md) bagian 5, 6, dan 10.
 
@@ -31,7 +33,7 @@ Halaman sumber dibuka pada 1 Januari 2027 dan isinya ditemukan di letak yang dit
 | LNG menguap = kapasitas × laju (BOR) × hari | Rumus BOR; 0,10–0,15%/hari bermuatan, 0,06–0,10%/hari ballast | [Dobrota dkk. 2013, Transactions on Maritime Science 2(2)](https://hrcak.srce.hr/file/161548), hal. 97, rumus (1). DOI 10.7225/toms.v02.n02.001 | Ya: Cap × BOR × RTD |
 | Kisaran BOR yang sama | 0,10–0,15% bermuatan, 0,06–0,10% ballast | [Peruško dkk. 2023, J. Mar. Sci. Eng. 11(10):1980](https://www.mdpi.com/2077-1312/11/10/1980), bagian 1, paragraf 3 | Ya: bawaan 0,15% |
 | BOR kapal besar modern | Laju maksimum 0,07%/hari | [Balcombe dkk. 2022, Environ. Sci. Technol. 56(13)](https://pmc.ncbi.nlm.nih.gov/articles/PMC9261184), bagian 2.1. DOI 10.1021/acs.est.2c01383 | Ya: katalog 174.000 m³ = 0,07% |
-| Uap tidak dihitung hilang saat muat dan bongkar | Uap yang terdesak dikembalikan lewat jalur uap balik | Dobrota dkk. 2013, hal. 96 | Tidak: Layer 1 menghitung BOG selama seluruh RTD |
+| Pembanding: uap saat muat dan bongkar (tidak dipakai model) | Uap yang terdesak dikembalikan lewat jalur uap balik | Dobrota dkk. 2013, hal. 96 | Tidak: Layer 1 menghitung BOG selama seluruh RTD, dan Layer 2 mengikutinya |
 | Batas isi tangki 98% | Batas isi bawaan 98% | [IMO IGC Code, MSC.370(93) (PDF)](https://wwwcdn.imo.org/localresources/en/KnowledgeCentre/IndexofIMOResolutions/MSCResolutions/MSC.370(93).pdf), pasal 15.3, PDF 136 | Ya: `filling_pct` 0,98 |
 | Uap berlebih tidak dibuang ke udara | Pembuangan untuk menjaga tekanan dilarang, kecuali darurat | IGC Code, pasal 7.1.3, PDF 108 | Ya: kelebihan BOG ke GCU |
 | Uap LNG dipakai sebagai bahan bakar | Muatan sebagai bahan bakar | IGC Code, bab 16, PDF 137; [IMO Fourth GHG Study 2020 (PDF)](https://ghgsmart.imo.org/wp-content/uploads/2023/05/Fourth-IMO-GHG-Study-2020-Full-report-and-annexes_compressed.pdf), PDF 118 | Ya: BOG dipakai dulu, kurangnya dari LNG atau MDO |
@@ -81,14 +83,14 @@ Mesin Layer 1 ada di [marineFuelEngineService.js](../services/marineFuelEngineSe
 
 | Hal | Layer 1 | Layer 2 |
 |---|---|---|
-| LNG menguap | Kapasitas × BOR × satu RTD penuh, termasuk waktu sandar | Per jam, hanya selama ada muatan di atas heel, termasuk saat menunggu |
-| BOR | Per kapal dari katalog 39 LNGC: 0,6% (600 m³), 0,262% (7.500 m³), 0,07% (174.000 m³) | Data kapal yang sama. Bila kosong, diperkirakan dari kapasitas |
+| LNG menguap | Kapasitas × BOR × satu RTD penuh, termasuk waktu sandar | Aturan yang sama, per jam, ditambah waktu cuaca buruk, antre, dan menunggu. Tangki habis 0% = kapal gagal |
+| BOR | Per kapal dari katalog 39 LNGC: 24 kapal kecil dari rumus ukuran, 15 lainnya dari data kapal atau nilai desain tangki | Data kapal yang sama. Bila kosong, `bog_pct` atau 0,15%/hari, sama dengan Layer 1 |
 | Bahan bakar | BOG dipakai dulu, kurangnya LNG atau MDO, lebihnya ke GCU, ditambah pilot MDO | Untuk biaya idle: BBM yang belum tertutup BOG |
 | Nilai kalor | GIIGNL dan ISO 6976:2016, [lngEnergyHelper.js](../utils/lngEnergyHelper.js) | Sama |
 | Cuaca, antre, dan waktu tunggu | Tidak ada | Ada, per 3 jam dan per kejadian |
 | Blackout dan kerugiannya | Tidak ada | Ada, tiga harga proksi |
 
-**Perubahan kode dari pemeriksaan ini.** Dulu kapal tanpa data BOR memakai 0,15%/hari untuk semua ukuran, dan kapal feeder meniru BOR kapal induk. Sekarang Layer 2 memakai `0,15 × (40.000 ÷ kapasitas)^(1/3)`, paling tinggi 0,6%, untuk kapal di bawah 40.000 m³. Rumus ini disimpulkan dari katalog Layer 1 (cocok untuk 24 dari 25 kapal di ukuran itu), bukan kutipan jurnal. Untuk kapal sampai sekitar 17.000 m³ hasilnya masuk kisaran CE Delft (0,2–0,6%); di atas itu sedikit di bawah 0,2%. Nama kapal yang memakai perkiraan muncul di asumsi hasil Layer 2. Kode: [boilOff.js](../services/layered/tom/boilOff.js).
+**BOG Layer 2 disamakan dengan Layer 1 (v19).** BOG memakai laju penuh di semua fase, termasuk berlayar kosong, muat, dan bongkar. Jurnal di tabel A memberi laju ballast yang lebih rendah (0,06–0,10%/hari), jadi perhitungan ini konservatif. Kapal tanpa data BOR memakai 0,15%/hari untuk semua ukuran. BOR di katalog tidak berubah: 24 kapal kecil tetap memakai `MIN(0,6; 0,3 × (5.000 ÷ kapasitas)^(1/3))` dari [Excel sumber](../data/All%20Database%20Supply%20Chain.xlsx), sheet `LNGC` kolom N dan `Parameter_LNGC` sel K24:L27. Nilai acuannya, 0,3%/hari untuk kapal 5.000 m³, berasal dari [Kim dkk. 2019, J. Mar. Sci. Eng. 7(5):130](https://www.mdpi.com/2077-1312/7/5/130), tabel 2; penskalaan menurut ukuran adalah turunan di Excel, bukan rumus dari jurnal itu. Kode: [boilOff.js](../services/layered/tom/boilOff.js) dan [fleetOps.js](../services/layered/tom/fleetOps.js).
 
 ### Yang perlu dicek
 

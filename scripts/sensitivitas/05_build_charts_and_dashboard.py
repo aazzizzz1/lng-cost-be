@@ -1595,6 +1595,7 @@ function renderFunnel() {{
     if (code === 'L2_FAIL_SL') return `Rata-rata SL saat gagal: ${{f.meanSlPctFailSL != null ? f.meanSlPctFailSL + '%' : '&mdash;'}} (target ${{f.slTargetPct != null ? f.slTargetPct + '%' : '&mdash;'}})`;
     if (code === 'L2_FAIL_TOM') return `Reroute cuaca &asymp; ${{w.meanRerouteNm_failTom != null ? w.meanRerouteNm_failTom + ' NM' : '&mdash;'}}, shelter &asymp; ${{w.meanShelterH_failTom != null ? w.meanShelterH_failTom + ' jam' : '&mdash;'}}`;
     if (code === 'L2_FAIL_COMPAT') return 'Kapal tidak cocok dengan jetty/FSRU terpilih';
+    if (code === 'L2_FAIL_TANK') return 'LNG di tangki kapal habis menguap sampai 0%';
     if (code === 'L2_ERROR') return 'Kegagalan teknis simulasi (bukan hasil bisnis)';
     return '';
   }};

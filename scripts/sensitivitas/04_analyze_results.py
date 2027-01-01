@@ -959,11 +959,13 @@ def print_step_bar(step, total, label):
 #   L2_FAIL_SL    = service level di bawah target (SERVICE_LEVEL_BELOW_TARGET)
 #   L2_FAIL_TOM   = operabilitas maritim/port gagal — cuaca/VWRM/TOM (PORT_CALL_ABORTED)
 #   L2_FAIL_COMPAT= mismatch kapal <-> jetty/FSRU (COMPATIBILITY_HOLD)
+#   L2_FAIL_TANK  = tangki kapal habis menguap sampai 0% (VESSEL_TANK_EMPTY)
 #   L2_ERROR      = error teknis saat simulasi
 FUNNEL_REASON_META = [
     ("L2_FAIL_SL", "Service Level di bawah target", "#d97706"),
     ("L2_FAIL_TOM", "Operabilitas maritim/port (cuaca \u00b7 VWRM/TOM)", "#2563eb"),
     ("L2_FAIL_COMPAT", "Ketidakcocokan kapal \u2194 jetty/FSRU", "#7c3aed"),
+    ("L2_FAIL_TANK", "Tangki kapal habis menguap (0%)", "#be123c"),
     ("L2_ERROR", "Error teknis saat simulasi", "#64748b"),
 ]
 
@@ -995,7 +997,7 @@ def build_funnel_summary(version_tag):
     counts = st.value_counts().to_dict()
     n_pass = int(counts.get("L2_PASS", 0))
     n_fail = total - n_pass
-    by_status = {k: int(counts.get(k, 0)) for k in ["L2_PASS", "L2_FAIL_SL", "L2_FAIL_TOM", "L2_FAIL_COMPAT", "L2_ERROR"]}
+    by_status = {k: int(counts.get(k, 0)) for k in ["L2_PASS", "L2_FAIL_SL", "L2_FAIL_TOM", "L2_FAIL_COMPAT", "L2_FAIL_TANK", "L2_ERROR"]}
     reasons = []
     for code, label, color in FUNNEL_REASON_META:
         n = int(counts.get(code, 0))

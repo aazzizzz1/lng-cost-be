@@ -7,10 +7,8 @@
 const { simulatePortCall } = require('./tomPortCallSimulator');
 const { simulateLeg, nmBetween } = require('./vwrmEngine');
 const { recordSail, recordTransfer, recordHold } = require('./cargoLedger');
-const { recordIdle } = require('./idleLedger');
+const { recordIdle, EVENTS } = require('./idleLedger');
 
-// Fase yang memindahkan LNG: uap di tangki kapal dikembalikan ke darat (vapour return), jadi tidak dihitung susut.
-const TRANSFER_PHASES = new Set(['RAMP_UP', 'CARGO_TRANSFER', 'CARGO_STOP', 'RESTART', 'RAMP_DOWN']);
 const PORT_WAITS = new Set(['WAIT_BERTH', 'WAIT_CONNECT', 'CARGO_STOPPED', 'WAIT_DEPARTURE']);
 
 /** @param {object} a { cfg, terminal, nodes (lokasi penerima/hub), zeroDev } */
@@ -18,26 +16,43 @@ function createFleetOps({ cfg, terminal, nodes, zeroDev = false }) {
   const tomOpt = cfg.tomOptions || {};
   const wx = cfg.weather;
   const H = cfg.horizonDays * 24;
-  // BOG saat kapal bermuatan diam (antre, sandar, menunggu) = BOR laden × faktor ini. Bawaan 1, sama dengan Layer 1 yang
-  // menghitung BOG sepanjang siklus. 0 = hanya saat berlayar (paritas workbook Excel dan uji zero-deviation).
+  // BOG memakai BOR yang sama sepanjang siklus, seperti Layer 1: berlayar bermuatan, berlayar kosong, muat, bongkar, antre, menunggu.
+  // Faktor ini hanya untuk kapal yang diam di pelabuhan. 0 = hanya saat berlayar (paritas workbook Excel dan uji zero-deviation).
   const portBorFactor = zeroDev ? 0 : Math.min(1, Math.max(0, Number(cfg.params?.port_bor_factor ?? 1)));
 
-  /** Susut BOG selama kapal diam pada [t0, t1] (dipotong di akhir horizon), tidak pernah di bawah heel. */
-  const holdBog = (v, t0, t1, weather = false) => {
-    const end = Math.min(t1, H);
-    const m3 = end > t0 ? Math.min(Math.max(0, v.cargo - v.heelOnboard), v.cap * v.borDay * portBorFactor * ((end - t0) / 24)) : 0;
+  // Tangki kapal yang menguap sampai 0%: kapal gagal (evaluatePass). Satu kejadian tiap kali tangki habis.
+  const tankEmpty = [];
+  /** Kurangi muatan sebesar BOG pada [t0, t1], sampai tangki kosong. `what` = { code, label, site } kegiatan kapal saat itu. */
+  const boilOff = (v, t0, t1, factor, what) => {
+    const perH = (v.cap * v.borDay * factor) / 24;
+    const m3 = Math.min(v.cargo, perH * Math.max(0, t1 - t0));
     if (!(m3 > 0)) return 0;
     v.cargo -= m3; v.bogLossM3 += m3;
+    const tH = t0 + m3 / perH;
+    if (v.cargo <= 1e-9) {
+      v.cargo = 0;
+      if (tH <= H) {
+        tankEmpty.push({ unit: v.name, tH: +tH.toFixed(2), ...what });
+        pushEvt({ tH: +tH.toFixed(2), vessel: v.name, layer: 'FLEET', site: what.site, summary: `Tangki kapal habis menguap (0%) saat: ${what.label}` });
+      }
+    }
+    return m3;
+  };
+  /** BOG selama kapal diam pada [t0, t1], dipotong di akhir horizon. */
+  const holdBog = (v, t0, t1, what, weather = false) => {
+    const end = Math.min(t1, H);
+    const m3 = end > t0 ? boilOff(v, t0, end, portBorFactor, what) : 0;
+    if (!(m3 > 0)) return 0;
     if (cfg.recordTrack !== false) recordHold(v, t0, end, m3, weather);
     return m3;
   };
   /** Kejadian menunggu di luar kunjungan pelabuhan (tangki penuh, stok hub, antre dermaga, jadwal bergilir). */
-  const idle = (v, code, t0, t1, site, cause) => recordIdle(v, H, { code, t0, t1, site, cause, bogM3: code === 'STAGGER' ? 0 : holdBog(v, t0, t1) });
-  /** Susut dan kejadian menunggu untuk fase-fase non-transfer satu kunjungan. */
+  const idle = (v, code, t0, t1, site, cause) => recordIdle(v, H, { code, t0, t1, site, cause, bogM3: code === 'STAGGER' ? 0 : holdBog(v, t0, t1, { code, label: EVENTS[code][1], site }) });
+  /** Susut dan kejadian menunggu untuk fase-fase satu kunjungan, termasuk saat LNG dipindahkan. */
   const holdPhases = (v, phases, pc, site) => {
     for (const m of phases) {
       const waiting = PORT_WAITS.has(m.code);
-      const m3 = holdBog(v, m.startH, m.endH, waiting);
+      const m3 = holdBog(v, m.startH, m.endH, { code: m.code, label: waiting ? EVENTS[m.code][1] : m.label, site }, waiting);
       if (!waiting) { v.bogBerthM3 = (v.bogBerthM3 || 0) + m3; continue; }
       const hs = (pc.envSeries || []).filter((e) => e.tH + 3 > m.startH && e.tH < m.endH && e.hs != null).map((e) => e.hs);
       const note = m.note || (m.code === 'CARGO_STOPPED' ? [...pc.milestones].reverse().find((x) => x.code === 'CARGO_STOP' && x.startH <= m.startH)?.note : null);
@@ -122,9 +137,9 @@ function createFleetOps({ cfg, terminal, nodes, zeroDev = false }) {
       weather: (tH, loc) => { const w = wx.samplePort ? wx.samplePort(tH, locName) : wx.sample(tH, lat, lon); return w ? { hs: w.wave, windKt: w.windKt, windDirDeg: w.windDirDeg, waveDirDeg: w.waveDirDeg, currentDirDeg: w.currentDirDeg, source: w.source } : null; },
       options: tomOpt,
     });
-    // BOG selama kapal diam. Bongkar: semua fase sebelum transfer selesai mengurangi LNG yang bisa dibongkar. Muat: yang sesudahnya
+    // BOG selama kunjungan. Bongkar: semua fase sampai transfer selesai mengurangi LNG yang bisa dibongkar. Muat: sejak transfer mulai
     // dihitung setelah kargo masuk (afterTransfer).
-    const phases = pc.milestones.filter((m) => m.endH > m.startH && !TRANSFER_PHASES.has(m.code));
+    const phases = pc.milestones.filter((m) => m.endH > m.startH);
     const moves = pc.milestones.filter((m) => m.code === 'CARGO_TRANSFER');
     const cut = !moves.length ? Infinity : role === 'LOAD' ? moves[0].startH : moves[moves.length - 1].endH;
     holdPhases(v, phases.filter((m) => m.startH < cut), pc, locName);
@@ -232,10 +247,10 @@ function createFleetOps({ cfg, terminal, nodes, zeroDev = false }) {
       });
     }
     if (res.stats.shelters || res.stats.reroutes || res.stats.delayDepartureH || res.stats.contingencyH) pushEvt({ tH: res.startH, vessel: v.name, layer: 'VWRM', site: `${leg.from} → ${leg.to}`, summary: `Shelter ${res.stats.shelters}× (${res.stats.shelterH} j), reroute ${res.stats.reroutes}× (+${res.stats.rerouteNm} NM), tunda berangkat ${res.stats.delayDepartureH} j${res.stats.contingencyH ? `, contingency ${res.stats.contingencyH} j` : ''}`, decisions: res.events.filter((e) => !['NORMAL', 'CONTINUE', 'DEPART'].includes(e.mode)).slice(0, 6).map((e) => `${e.zone ? `${e.zone} ` : ''}${e.mode}: ${e.note || `Hs ${e.hs} m`}`) });
-    // BOG susut selama pelayaran (laden) — L2-12: akumulasi kehilangan untuk neraca energi
+    // BOG selama pelayaran, bermuatan maupun kosong — L2-12: akumulasi kehilangan untuk neraca energi
     const endT = res.endRawH ?? res.endH; // waktu tanpa pembulatan
     const cargoBefore = v.cargo;
-    if (v.cargo > v.heelOnboard) { const bog = v.cap * v.borDay * ((endT - res.startH) / 24); const nc = Math.max(v.heelOnboard, v.cargo - bog); v.bogLossM3 += v.cargo - nc; v.cargo = nc; }
+    boilOff(v, res.startH, endT, 1, { code: 'SAIL', label: `Berlayar ${cargoBefore > v.heelOnboard + 1 ? 'bermuatan' : 'kosong'} ${leg.from} → ${leg.to}`, site: `${leg.from} → ${leg.to}` });
     if (cfg.recordTrack !== false) recordSail(v, res, cargoBefore, v.cargo, sailedWaypoints ? res.stats.rerouteNm || 0 : 0);
     recordSailIdle(v, leg, res, endT, cargoBefore - v.cargo);
     if ((res.stats.shelters > 0) || ((res.stats.contingencyH || 0) > 0) || ((res.stats.delayDepartureH || 0) > 0)) v._tripBad = true; // L2-08
@@ -248,7 +263,7 @@ function createFleetOps({ cfg, terminal, nodes, zeroDev = false }) {
     holdPhases(v, pc.phasesAfter || [], pc, site);
   };
 
-  return { agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail, idle, afterTransfer };
+  return { tankEmpty, agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail, idle, afterTransfer };
 }
 
 const CALL_H = 12; // perkiraan lama satu kunjungan di luar waktu transfer

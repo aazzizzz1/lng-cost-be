@@ -388,7 +388,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   col('LS', 'Posisi s (NM)', 'IF(LEFT({DEC},3)="CE_",0,{LS^}+{DS})', 8, '0.0');
   col('NX', 'State berikut', CH(DECS.map((d) => NXmap[d])), 7);
   col('P', 'Lokasi', 'IF({DEC}="DSP_GO",0,IF({DEC}="LE_SITE",{LTO^},IF({DEC}="LE_TERM",0,{P^})))', 5);
-  col('CBOG', 'Kargo setelah BOG', 'IF({CARGO^}>p_HEELON,MAX(p_HEELON,{CARGO^}-p_CAP*p_BORD*(({T0}-{LSTART^})/24)),{CARGO^})', 9, '#,##0.0');
+  col('CBOG', 'Kargo setelah BOG', 'MAX(0,{CARGO^}-p_CAP*p_BORD*(({T0}-{LSTART^})/24))', 9, '#,##0.0');
   const kk = '{LTO^}';
   const invk = `MAX(MIN(INDEX(p_HEEL,1,${kk}+1),CHOOSE(MAX(1,${kk}),{IV1^},{IV2^},{IV3^})),CHOOSE(MAX(1,${kk}),{IV1^},{IV2^},{IV3^})-INDEX(p_DH,1,${kk}+1)*(MIN({T1},p_H)-CHOOSE(MAX(1,${kk}),{IT1^},{IT2^},{IT3^})))`;
   const deliv = 'MAX(0,{CBOG}-p_HEELON)';
@@ -543,7 +543,7 @@ function buildWorkbook({ input, weather, codeRows, sim, app, meta = {}, refs, nS
   }
   Ksec('Ringkasan');
   K('service_level', 'Service level (lokasi terendah)', `MIN(${[1, 2, 3].map((k) => `IF(${k}<=p_K,1-x_SO${k}/p_H,1)`).join(',')})`, 'energi terlayani ÷ demand per lokasi = 1 − jam tidak terlayani / jam horizon, termasuk masa sebelum kargo pertama', '0.00%');
-  K('pass', 'Lolos Layer 2?', 'IF(AND(o_service_level>=i_sl_target,o_tom_aborted=0),"LOLOS","GAGAL")', 'service level setiap lokasi ≥ target dan tidak ada port call batal');
+  K('pass', 'Lolos Layer 2?', 'IF(AND(o_service_level>=i_sl_target,o_tom_aborted=0,COUNTIFS(s_DEC,"LE_*",s_CBOG,"<=0")=0),"LOLOS","GAGAL")', 'service level setiap lokasi ≥ target, tidak ada port call batal, dan tangki kapal tidak habis menguap');
   K('fill_rate', 'Fill rate', '1-(INDEX(p_DH,1,2)*x_SO1+IF(p_K>=2,INDEX(p_DH,1,3)*x_SO2,0)+IF(p_K>=3,INDEX(p_DH,1,4)*x_SO3,0))/(p_H*SUM(p_DH))', 'konsumsi / demand', '0.00%');
   K('vessel_availability', 'Availability kapal', '1-(o_budget_tomwait_h+o_budget_vwrmstop_h+o_budget_maint_h)/p_H', '1 − (tunggu/stop TOM + shelter/tunda VWRM + perawatan) / jam horizon', '0.00%');
   K('trips', 'Trip (muat)', 'COUNTIFS(s_DEC,"CE_L")');

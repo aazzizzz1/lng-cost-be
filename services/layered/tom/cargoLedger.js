@@ -4,8 +4,8 @@
  * menjadi deret per 3 jam untuk grafik "Muatan LNGC (m³)".
  *
  * Hanya MEREKAM angka yang sudah dihitung simulator; tidak mengubah muatan, jadwal, atau hasil Layer 2.
- * Mengikuti model simulator: BOG dihitung saat kapal bermuatan, baik berlayar maupun diam (antre, sandar, menunggu). Tidak dihitung
- * selama LNG dipindahkan (uap dikembalikan ke darat), saat isi tinggal heel, dan saat dry-dock.
+ * Mengikuti model simulator: BOG dihitung sepanjang siklus (berlayar bermuatan atau kosong, muat, bongkar, antre, menunggu) sampai
+ * tangki kosong. Tidak dihitung saat dry-dock.
  */
 const SLOT_H = 3;
 

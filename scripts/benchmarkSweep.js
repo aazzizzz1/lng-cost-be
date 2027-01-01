@@ -161,7 +161,7 @@ const SUMMARY_COLS = ['comboKey', 'scenarioId', 'terminalName', 'groupLabel', 't
   'l1BestVessel', 'l1CostUsdMmbtu', 'selectedVessel', 'l2CostUsdMmbtu', 'serviceLevelPct', 'serviceLevelTargetPct', 'fillRatePct',
   'vesselAvailPct', 'trips', 'reroutes', 'rerouteNm', 'shelters', 'shelterH', 'waitBerthH', 'stops', 'weatherDowntimeH',
   'calmServiceLevelPct', 'weatherSlDropPct', 'shelterHPerShip', 'downtimePctFleet', 'logicVersion',
-  'funnelPool', 'l2Pass', 'l2FailSL', 'l2FailTOM', 'l2FailCompat', 'l2Err',
+  'funnelPool', 'l2Pass', 'l2FailSL', 'l2FailTOM', 'l2FailCompat', 'l2FailTank', 'l2Err',
   'candidatesTested', 'candidatesAvailable', 'durationS', 'error'];
 
 function csvRow(obj) { return SUMMARY_COLS.map((k) => { const v = obj[k]; return v == null ? '' : `"${String(v).replace(/"/g, '""')}"`; }).join(','); }

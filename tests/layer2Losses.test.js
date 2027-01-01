@@ -7,11 +7,12 @@ const { simulateHorizon, siteServiceLevel, evaluatePass } = require('../services
 const { lossesOf, idlePricesOf, blackoutPriceOf, BLACKOUT_PRICE_USD_MMBTU } = require('../services/layered/tom/layer2Cost');
 const { buildComparison, rankLayer2 } = require('../services/layered/tom/layerComparison');
 const { causeText } = require('../services/layered/tom/idleLedger');
-const { borPctDayOf, estimateBorPctDay } = require('../services/layered/tom/boilOff');
+const { borPctDayOf } = require('../services/layered/tom/boilOff');
 const { normalizeLayer2Options, validateLayer2Options } = require('../services/layered/tom/layer2Operability');
 
 const MMBTU = 24;
 const rough = { sample: (t) => { const s = Math.max(0, Math.sin(t / 60)) ** 4; return { wave: 0.4 + 3.2 * s, windKt: 6 + 26 * s, waveDirDeg: 90, windDirDeg: 90, currentMs: 0.1, precipMm: 0, source: 'uji' }; } };
+const calm = { sample: () => ({ wave: 0.3, windKt: 5, waveDirDeg: 90, windDirDeg: 90, currentMs: 0.1, precipMm: 0, source: 'uji' }) };
 const ship = (name, capacityM3, extra = {}) => ({ name, capacityM3, speedKnot: 14, transferRateM3H: 1000, borPctDay: 0.15, loa: 120, lpp: 112, berthTonPerDay: 8, engineType: 'DFDE', fuelType: 'LNG', ...extra });
 const site = (name, lon, demandM3Day, tankCapM3) => ({ name, lat: -8, lon, demandM3Day, tankCapM3, heelM3: tankCapM3 * 0.05, initialM3: tankCapM3 * 0.5, siteLevel: 'MS1', rc: 'RC1' });
 const run = ({ params, ...over }) => simulateHorizon({ horizonDays: 180, startDate: '2028-01-01', params: { filling_pct: 0.98, unpumpable_pct: 0.05, maintenance_days: 10, ...params }, serviceLevelTarget: 0.8,
@@ -84,11 +85,28 @@ test('service level tanpa demand = tidak tersedia (null), tidak lolos, bukan 100
 
 test('penyebab ditulis dengan nama parameter dan satuan', () => assert.equal(causeText('WAIT: hs 0.61 vs 0.6; hs 0.61 vs 0.6'), 'ombak 0.61 m, batas 0.6 m'));
 
-test('BOR kosong: mengikuti ukuran kapal dengan pola katalog Layer 1; data kapal selalu didahulukan', async () => {
-  const small = require('../prisma/seedData/layer1/data_lngc_2022.json').filter((v) => v.capacityM3 < 40000 && v.name !== 'Brassavola'); // Brassavola punya data sendiri
-  for (const v of small) near(estimateBorPctDay(v.capacityM3), v.borPctDay, 5e-4, v.name);
-  assert.equal(borPctDayOf({ capacityM3: 174000, borPctDay: null }), 0.15);
-  assert.equal(borPctDayOf({ capacityM3: 7500, borPctDay: 0.1 }), 0.1);
-  const empty = await run({ ...milk, vessel: ship('K', 7500, { borPctDay: null }) }), filled = await run({ ...milk, vessel: ship('K', 7500, { borPctDay: estimateBorPctDay(7500) }) });
+test('BOR: data kapal, lalu bog_pct, lalu 0,15%/hari untuk semua ukuran (urutan Layer 1)', async () => {
+  for (const capacityM3 of [1000, 7500, 40000, 174000]) assert.equal(borPctDayOf({ capacityM3, borPctDay: null }), 0.15);
+  assert.equal(borPctDayOf({ capacityM3: 7500, borPctDay: null }, 0.002), 0.2);
+  assert.equal(borPctDayOf({ capacityM3: 7500, borPctDay: 0.1 }, 0.002), 0.1);
+  const empty = await run({ ...milk, vessel: ship('K', 7500, { borPctDay: null }) }), filled = await run(milk);
   assert.equal(empty.kpi.bogVesselM3, filled.kpi.bogVesselM3);
+});
+
+test('BOG sepanjang siklus seperti Layer 1: kapasitas × BOR × (berlayar bermuatan + kosong + sandar)', async () => {
+  const s = await run({ ...milk, weather: calm, params: { maintenance_days: 0 } }), h = s.idle.hours;
+  const perHour = (7500 * 0.0015) / 24;
+  near(s.idle.bogM3.sailing / (h.sailing * perHour), 1, 0.03, 'berlayar, termasuk kosong');
+  near(s.idle.bogM3.berth / (h.berth * perHour), 1, 0.03, 'muat dan bongkar');
+});
+
+test('tangki kapal habis 0% = gagal, dengan kapal, waktu, dan kegiatannya', async () => {
+  const ok = await run({ ...milk, weather: calm });
+  assert.deepEqual(ok.tankEmpty, []);
+  const s = await run({ ...milk, weather: calm, vessel: ship('K', 7500, { borPctDay: 20 }) });
+  assert.ok(s.tankEmpty.length > 0 && !s.pass && s.passReasons.includes('VESSEL_TANK_EMPTY'));
+  const e = s.tankEmpty[0];
+  assert.ok(e.unit && e.label && e.site && e.tH > 0 && e.tH <= s.horizon.hours);
+  const [row] = buildComparison([{ vessel: 'K', l1: { rank: 1, costUsdMmbtu: 15, sc: 'x', topology: 'milk-run' }, sim: s }], 0.8, {}, MMBTU);
+  assert.equal(row.l2.mainReason.code, 'L2-VESSEL-TANK-EMPTY');
 });

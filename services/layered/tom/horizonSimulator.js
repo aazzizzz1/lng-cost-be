@@ -43,15 +43,17 @@ function resolveHorizon(body = {}) {
 /**
  * L2-09: Keputusan lulus operasional Layer 2 — SATU fungsi dipakai sim, snapshot/Excel, dan tabel komparasi,
  * agar aplikasi, Excel, dan playback tidak memberi status berbeda. LULUS bila:
- *   service level SETIAP lokasi ≥ target  DAN  tidak ada compatibility hold  DAN  tidak ada port call aborted.
+ *   service level SETIAP lokasi ≥ target  DAN  tidak ada compatibility hold  DAN  tidak ada port call aborted
+ *   DAN  tangki kapal tidak pernah habis menguap sampai 0%.
  * serviceLevel = service level lokasi terendah (siteServiceLevel). Total energi semua lokasi hanya dilaporkan.
  */
-function evaluatePass({ serviceLevel, target, compatHold = false, aborted = 0 }) {
+function evaluatePass({ serviceLevel, target, compatHold = false, aborted = 0, tankEmpty = 0 }) {
   const reasons = [];
   if (serviceLevel == null) reasons.push('SERVICE_LEVEL_UNAVAILABLE'); // tidak ada demand → tidak boleh dianggap 100%
   else if (!(serviceLevel >= target)) reasons.push('SERVICE_LEVEL_BELOW_TARGET');
   if (compatHold) reasons.push('COMPATIBILITY_HOLD');
   if (aborted > 0) reasons.push('PORT_CALL_ABORTED');
+  if (tankEmpty > 0) reasons.push('VESSEL_TANK_EMPTY');
   return { pass: reasons.length === 0, reasons };
 }
 
@@ -264,7 +266,7 @@ async function simulateHorizon(cfg) {
   // sebelumnya (satu vesselSpec untuk semua kapal) sehingga angka tidak berubah tanpa fleetPartitions.
   const specAttrs = (spec) => {
     const c = Number(spec.capacityM3) || 5000;
-    return { cap: c, borDay: borPctDayOf(spec) / 100, loadM3: c * p.filling_pct, heelOnboard: c * p.unpumpable_pct, qShip: getCappedVesselPumpRate(spec) };
+    return { cap: c, borDay: borPctDayOf(spec, p.bog_pct) / 100, loadM3: c * p.filling_pct, heelOnboard: c * p.unpumpable_pct, qShip: getCappedVesselPumpRate(spec) };
   };
   const baseAttr = specAttrs(vesselSpec);
   const cap = baseAttr.cap, borDay = baseAttr.borDay, loadM3 = baseAttr.loadM3, heelOnboard = baseAttr.heelOnboard, qShip = baseAttr.qShip;
@@ -276,7 +278,7 @@ async function simulateHorizon(cfg) {
     maintenanceDone: p.maintenance_days <= 0, segments: [], trips: 0, p2pIndex: i,
     // L2-08 trip reliability: plannedTrips = siklus yang diselesaikan, disruptedTrips = siklus dengan abort/stop/shelter/tunda.
     plannedTrips: 0, disruptedTrips: 0, _tripBad: false,
-    bogLossM3: 0, // L2-12: akumulasi BOG kapal (susut kargo selama berlayar laden)
+    bogLossM3: 0, // L2-12: akumulasi BOG kapal (susut kargo sepanjang siklus)
   });
   // cfg.fleetPartitions (opsional): armada HETEROGEN — tiap partisi { vessel, count, stops[], label }:
   //   vessel = spec kapal partisi (bawaan vesselSpec), count = jumlah kapal, stops = subset NAMA lokasi (rute dedikasi),
@@ -302,7 +304,7 @@ async function simulateHorizon(cfg) {
     vessels = Array.from({ length: nV }, (_, i) => mkVessel(i, vesselSpec, baseAttr, null, null));
   }
   const fleetSizeEff = vessels.length;
-  const { agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail, idle, afterTransfer } = createFleetOps({ cfg, terminal, nodes: sites, zeroDev });
+  const { tankEmpty, agg, keyEvents, pushEvt, abortsByReason, tomCalls, vwrmLegs, playbackRoutes, legOf, portCall, sail, idle, afterTransfer } = createFleetOps({ cfg, terminal, nodes: sites, zeroDev });
   let loadedTotalM3 = 0; // L2-12 neraca: total volume termuat ke kapal di terminal (dalam horizon)
 
   const projectedCover = (s, t) => { advance(s, Math.min(t, H)); return s.demandM3h > 0 ? (s.inv - s.heelM3) / s.demandM3h : Infinity; };
@@ -475,7 +477,7 @@ async function simulateHorizon(cfg) {
   const compatHold = sites.some((s) => s.profile.compatibility === 'UNKNOWN' && (tomOpt.unknownPolicy === 'HOLD'));
   const aborted = agg.tom.aborted || 0;
   // L2-09: keputusan lulus TUNGGAL dipakai bersama (snapshot/Excel pakai sim.pass; layerComparison pakai passDecision).
-  const passDecision = evaluatePass({ serviceLevel, target, compatHold, aborted });
+  const passDecision = evaluatePass({ serviceLevel, target, compatHold, aborted, tankEmpty: tankEmpty.length });
   const pass = passDecision.pass;
 
   return {
@@ -522,6 +524,7 @@ async function simulateHorizon(cfg) {
     tom: { ...r1({ ...agg.tom, assumedDataPct: agg.tom.steps ? 100 * agg.tom.assumedSteps / agg.tom.steps : 0 }), ocimf: roundOc(agg.tom.ocimf) }, vwrm: { ...r1(agg.vwrm), zoneH: r1(agg.vwrm.zoneH), policy: agg.vwrm.policy, mode: cfg.vwrmPolicy?.mode || 'LEGACY' }, abortsByReason,
     terminalProfile: { profileId: termProfile.profileId, status: termProfile.status, domainCheck: termProfile.domainCheck, ocimf: agg.ocimfTerminal ? roundOc(agg.ocimfTerminal) : null },
     cargo: cfg.recordTrack === false ? null : buildCargoSeries(vessels, H), // muatan tiap kapal per 3 jam
+    tankEmpty, // kejadian tangki kapal habis menguap (0%)
     sites: siteKpi, keyEvents, notes, tomCalls, vwrmLegs, exceedAction: cfg.vwrmPolicy?.exceedAction || 'AUTO',
     playback: { exceedAction: cfg.vwrmPolicy?.exceedAction || 'AUTO', exceedActions: require('./exceedResponses').responsesFor(cfg.vwrmPolicy || {}).list, routes: playbackRoutes, vessels: vessels.map((v) => ({ id: v.id, name: v.name, segments: v.segments })), locations: [{ name: terminal.name, lat: terminal.lat, lon: terminal.lon, type: 'terminal' }, ...sites.map((s) => ({ name: s.name, lat: s.lat, lon: s.lon, type: 'plant' }))], daily: siteKpi.map((s) => ({ name: s.name, tankCapM3: s.tankCapM3, series: s.daily })) },
   };

@@ -78,12 +78,13 @@ function weatherImpact(sim) {
 const OUTPUT_CLASS = { 'point-to-point': 'P2P', 'milk-run': 'MR', 'hub-spoke': 'H&S', 'hybrid': 'HYB' };
 
 // Rule 2 (handoff): klasifikasi funnel OTORITATIF dari passReasons engine horizonSimulator
-// (pass/passReasons: SERVICE_LEVEL_BELOW_TARGET | COMPATIBILITY_HOLD | PORT_CALL_ABORTED) — bukan tebakan.
+// (pass/passReasons: SERVICE_LEVEL_BELOW_TARGET | COMPATIBILITY_HOLD | PORT_CALL_ABORTED | VESSEL_TANK_EMPTY) — bukan tebakan.
 function funnelStatus(sim, l2status) {
   if (sim && sim.pass) return 'L2_PASS';
   const R = (sim && sim.passReasons) || [];
   if (R.includes('PORT_CALL_ABORTED')) return 'L2_FAIL_TOM';          // operabilitas maritim/port (TOM/VWRM) menggagalkan port call
   if (R.includes('COMPATIBILITY_HOLD')) return 'L2_FAIL_COMPAT';      // mismatch kapal↔jetty/FSRU
+  if (R.includes('VESSEL_TANK_EMPTY')) return 'L2_FAIL_TANK';        // tangki kapal habis menguap sampai 0%
   if (R.includes('SERVICE_LEVEL_UNAVAILABLE')) return 'L2_NO_SL';     // tidak ada demand → service level tidak tersedia
   if (R.includes('SERVICE_LEVEL_BELOW_TARGET')) return 'L2_FAIL_SL';  // service level di bawah target
   if (l2status && /lolos/i.test(l2status)) return 'L2_PASS';
@@ -365,6 +366,7 @@ function buildL1SchemaRecords(out, c) {
     L2_FAIL_SL: 'Service level di bawah target',
     L2_FAIL_TOM: 'Port call gagal (operabilitas maritim TOM/VWRM)',
     L2_FAIL_COMPAT: 'Inkompatibel kapal↔jetty/FSRU',
+    L2_FAIL_TANK: 'Tangki kapal habis menguap',
     L2_NO_SL: 'Service level tidak tersedia',
     L2_ERROR: 'Error eksekusi kandidat',
   };
@@ -477,7 +479,7 @@ async function runCombo(dir) {
       kpi = {
         ...kpi, scenarioId: combo.scenarioId, outputClass: OUTPUT_CLASS[combo.topology] || combo.topology,
         funnelPool: fc.funnelPool, l2Pass: fc.L2_PASS || 0, l2FailSL: fc.L2_FAIL_SL || 0,
-        l2FailTOM: fc.L2_FAIL_TOM || 0, l2FailCompat: fc.L2_FAIL_COMPAT || 0, l2Err: fc.L2_ERROR || 0,
+        l2FailTOM: fc.L2_FAIL_TOM || 0, l2FailCompat: fc.L2_FAIL_COMPAT || 0, l2FailTank: fc.L2_FAIL_TANK || 0, l2Err: fc.L2_ERROR || 0,
       };
     } catch (e) { fs.writeFileSync(path.join(dir, 'funnel-error.txt'), String(e.stack || e)); }
     // #6: JSONL skema-Layer1 (satu baris per kapal) → l1schema.jsonl (diagregasi sweep jadi results_l2.jsonl)
